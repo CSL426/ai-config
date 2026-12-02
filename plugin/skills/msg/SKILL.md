@@ -28,7 +28,6 @@ acg msg send "<名稱、id 或 pid>" "<訊息>" --wait
 - ○ 表示收不到:Claude 要用 `claude-msg` 開;Codex 和 Antigravity 要在 herdr 的窗格裡開。`acg msg setup`
   會把一段區塊寫進 `~/.bashrc`(Windows 是 PowerShell 的 `$PROFILE`),只定義 `claude-msg`;
   平常的 `claude` 不動,因為掛 channel 的 Claude 每次啟動都要按一次確認。已經開著的要重開。
-  acg 不再替 Codex 加 `--remote unix://`,舊版裝的 `codex` 函式在 apply 或 update 時會自動拿掉。
   對方不在 herdr 裡時,改用 `codex exec` / `agy -p` 另開一輪問,不要叫使用者重開 Codex。
 - 在 herdr 窗格裡跑的 agent 會列成「<工具> herdr」,用它的名字或窗格編號(如 `w1:p1`)送;
   herdr 會把訊息打進它的終端機,所以 **Codex 與 Antigravity 在 herdr 裡都收得到**。
