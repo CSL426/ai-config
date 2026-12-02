@@ -333,6 +333,24 @@ jobs:
           -Launcher release\ai-config-launcher-windows-x86_64.exe
           -Portable release\acg.exe -Installer install.ps1 -NoGui
 
+      # 用裝好的執行檔跑實際功能:兩台機器同步 repo、herdr hook 留在本機、
+      # 記憶規則區塊;Windows 另外驗 keepalive 換時間後只留一個排程。
+      # 上面兩步成功後會刪掉自己的 scratch,這裡用 layout 那一步裝的
+      - name: End-to-end features
+        if: runner.os != 'Windows'
+        env:
+          AI_CONFIG_SHARE_DIR: ${{ steps.layout.outputs.share }}
+          ENTRY: ${{ steps.layout.outputs.entry }}
+        run: bash scripts/e2e-features.sh "$ENTRY"
+
+      - name: End-to-end features (Windows)
+        if: runner.os == 'Windows'
+        env:
+          AI_CONFIG_SHARE_DIR: ${{ steps.layout.outputs.share }}
+          ENTRY: ${{ steps.layout.outputs.entry }}
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\e2e-features.ps1 -Acg $env:ENTRY
+
       # 用真的執行檔當 git 的 credential helper 跑一遍:python.exe 測不到
       # onefile 主控台判斷之類只有打包後才會發生的事
       - name: Verify the executable as a git credential helper
