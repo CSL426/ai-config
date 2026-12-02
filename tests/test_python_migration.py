@@ -688,6 +688,68 @@ def test_init_codex_drops_local_marketplace_paths(tmp_path: Path) -> None:
     assert "codex-runtimes" not in stored
 
 
+_EGM = (
+    "[marketplaces.egm]\n"
+    'source = "/home/someone/.codex/plugins/cache/egm"\n\n'
+    '[plugins."egm@egm"]\nenabled = true\n'
+)
+
+
+def test_init_codex_leaves_out_plugins_from_a_marketplace_only_this_machine_added(
+    tmp_path: Path,
+) -> None:
+    """`codex plugin marketplace add` stays here, so its plugins must too.
+
+    The marketplace block was already machine-local, but the plugin block
+    was gathered, so another machine would enable a plugin it never installed.
+    """
+    repo_dir, home_dir = make_repo(tmp_path)
+    (repo_dir / "claude").mkdir(exist_ok=True)
+    write(repo_dir / "codex/config.toml", '[plugins."shared@team"]\nenabled = true\n')
+    write(
+        home_dir / ".codex/config.toml",
+        'personality = "x"\n\n'
+        '[plugins."shared@team"]\nenabled = true\n\n'
+        '[plugins."other@team"]\nenabled = true\n\n'
+        '[plugins."github@openai-curated"]\nenabled = true\n\n'
+        + _EGM,
+    )
+
+    result = run_ai_config(repo_dir, home_dir, "init", "codex")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    stored = (repo_dir / "codex/config.toml").read_text()
+    assert "egm" not in stored
+    # 已經在 repo 裡的 marketplace、OpenAI 的精選目錄照常同步
+    assert '[plugins."shared@team"]' in stored
+    assert '[plugins."other@team"]' in stored
+    assert '[plugins."github@openai-curated"]' in stored
+
+
+def test_apply_codex_keeps_plugins_from_a_marketplace_only_this_machine_added(
+    tmp_path: Path,
+) -> None:
+    repo_dir, home_dir = make_repo(tmp_path)
+    write(
+        repo_dir / "codex/config.toml",
+        'personality = "shared"\n\n[plugins."shared@team"]\nenabled = true\n',
+    )
+    write(
+        home_dir / ".codex/config.toml",
+        'personality = "local"\n\n[plugins."dropped@team"]\nenabled = true\n\n' + _EGM,
+    )
+
+    result = run_ai_config(repo_dir, home_dir, "apply", "codex")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    config = (home_dir / ".codex/config.toml").read_text()
+    assert '[plugins."egm@egm"]' in config
+    assert "[marketplaces.egm]" in config
+    assert '[plugins."shared@team"]' in config
+    # repo 已經同步這個 marketplace 的外掛,所以它不在 repo 裡就照 repo 移除
+    assert "dropped@team" not in config
+
+
 def test_codex_model_choice_stays_on_each_machine() -> None:
     """Which model a machine runs is picked there, often just for one question.
 
@@ -710,7 +772,7 @@ def test_codex_model_choice_stays_on_each_machine() -> None:
         "[features]\nx = false\n"
     )
 
-    gathered = filter_codex_config(shared)
+    gathered = filter_codex_config(shared, declared=frozenset())
     assert "model =" not in gathered
     assert "model_reasoning_effort" not in gathered
     assert 'personality = "pragmatic"' in gathered
@@ -745,7 +807,7 @@ def test_codex_hook_trust_stays_on_each_machine() -> None:
         'trusted_hash = "sha256:windows"\n'
     )
 
-    gathered = filter_codex_config(shared)
+    gathered = filter_codex_config(shared, declared=frozenset())
     assert "hooks.state" not in gathered
     assert "[features]" in gathered
 
@@ -828,7 +890,7 @@ def test_codex_ui_state_stays_on_each_machine() -> None:
         '[tui.model_availability_nux]\n"gpt-5.5" = 4\n\n'
         "[features]\nx = true\n"
     )
-    gathered = filter_codex_config(shared)
+    gathered = filter_codex_config(shared, declared=frozenset())
     assert "model_availability_nux" not in gathered
     assert "model_migrations" not in gathered
     assert "screen_reader_detection_done" not in gathered

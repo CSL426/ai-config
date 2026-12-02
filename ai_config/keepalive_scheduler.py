@@ -215,20 +215,31 @@ def _delete_tasks(tool: str, hhmm) -> None:
         )
 
 
-def _enable_schtasks(times, tool: str = keepalive_settings.DEFAULT_TOOL) -> list:
-    lines = []
-    for argv in schtasks_argv(times, tool):
+def _enable_schtasks(
+    times, tool: str = keepalive_settings.DEFAULT_TOOL, previous=(),
+) -> "tuple[bool, list]":
+    """Create one task per time; on a failure, undo this call's new tasks.
+
+    /F overwrites, so a time that already had a task keeps it: deleting it
+    would take away a schedule that worked before this call. `previous` are
+    the saved times, standing in for the query when it fails.
+    """
+    before = _task_times(tool)
+    if before is None:
+        before = [at.replace(":", "") for at in previous]
+    created = []
+    for at, argv in zip(times, schtasks_argv(times, tool), strict=True):
         done = subprocess.run(argv, capture_output=True, text=True, **NATIVE, check=False)
         if done.returncode != 0:
-            lines.append(f"建立排程失敗:{(done.stderr or '').strip()}")
-            return lines
+            _delete_tasks(tool, [hhmm for hhmm in created if hhmm not in before])
+            return False, [f"建立排程失敗:{(done.stderr or '').strip()}"]
+        created.append(at.replace(":", ""))
     # 換時間後舊的工作會繼續點火;查得到就清掉不在新時間裡的,查不到就不動
     existing = _task_times(tool)
     if existing is not None:
-        keep = {at.replace(":", "") for at in times}
+        keep = set(created)
         _delete_tasks(tool, [at for at in existing if at not in keep])
-    lines.append(f"已排定每天 {', '.join(times)}")
-    return lines
+    return True, [f"已排定每天 {', '.join(times)}"]
 
 
 def enable(times=(), replace_ccs: bool = False, tool: str = keepalive_settings.DEFAULT_TOOL) -> tuple:
@@ -267,16 +278,23 @@ def enable(times=(), replace_ccs: bool = False, tool: str = keepalive_settings.D
         lines.extend(_remove_ccs())
 
     settings = keepalive_settings.load(tool)
+    previous = settings.times if keepalive_settings.config_path(tool).is_file() else ()
     settings.times = tuple(parsed.times)
-    keepalive_settings.save(settings, tool)
 
     platform = platform_name()
+    if platform == "windows":
+        # 先排再存:建立失敗時設定不能記下沒有工作的時間
+        ok, created = _enable_schtasks(settings.times, tool, previous)
+        lines.extend(created)
+        if not ok:
+            return 1, lines
+        keepalive_settings.save(settings, tool)
+        return 0, lines
+    keepalive_settings.save(settings, tool)
     if platform == "linux":
         lines.extend(_enable_systemd(settings.times, tool))
-    elif platform == "macos":
-        lines.extend(_enable_launchd(settings.times, tool))
     else:
-        lines.extend(_enable_schtasks(settings.times, tool))
+        lines.extend(_enable_launchd(settings.times, tool))
     return 0, lines
 
 

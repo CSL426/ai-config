@@ -25,7 +25,9 @@ from .subproc import UTF8
 TYPES = ("feat", "fix", "refactor", "docs", "test", "chore", "perf", "ci")
 MAX_SUBJECT = 72
 
-_SUBJECT = re.compile(rf"^(?:{'|'.join(TYPES)})(?:\([a-z0-9._-]+\))?: .+")
+_SCOPE = r"[a-z0-9._-]+"
+# 一個 commit 動到兩個範圍時寫 fix(keepalive,hooks):逗號分隔、不留空白
+_SUBJECT = re.compile(rf"^(?:{'|'.join(TYPES)})(?:\({_SCOPE}(?:,{_SCOPE})*\))?: .+")
 _HEREDOC = re.compile(
     r"<<-?\s*(['\"]?)(\w+)\1\s*\n(.*?)\n\s*\2\s*$", re.DOTALL | re.MULTILINE,
 )
@@ -101,7 +103,8 @@ def problems(subject: str) -> list[str]:
     found = []
     if not _SUBJECT.match(subject):
         found.append(
-            f"主旨要寫成 type(scope): description。可用的 type:{', '.join(TYPES)}。"
+            "主旨要寫成 type(scope): description,多個 scope 用逗號分隔、"
+            f"不留空白,例如 fix(a,b)。可用的 type:{', '.join(TYPES)}。"
         )
     if len(subject) > MAX_SUBJECT:
         found.append(f"主旨 {len(subject)} 字元,超過 {MAX_SUBJECT}。")

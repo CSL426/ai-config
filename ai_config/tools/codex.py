@@ -48,9 +48,9 @@ _PROJECTS_HEADER = re.compile(r"^\[projects\.")
 # 啟動時寫進 config.toml,版本不同內容就不同;跟 [projects.*] 一樣屬於機器本地,
 # 不進 repo、apply 時原樣保留,否則 Codex 寫回 → apply 刪掉 → 永遠報漂移。
 CODEX_MANAGED_MARKETPLACES = ("openai-bundled", "openai-primary-runtime")
-_MANAGED_PLUGIN_HEADER = re.compile(
-    r'^\[plugins\."[^"]*@(' + "|".join(CODEX_MANAGED_MARKETPLACES) + r')"\]'
-)
+# OpenAI 自己的精選目錄,每台 Codex 都有,不必 `marketplace add`;這裡的外掛照常同步
+CODEX_CURATED_MARKETPLACES = ("openai-curated",)
+_PLUGIN_HEADER = re.compile(r'^\[plugins\."([^"]*)"\]', re.MULTILINE)
 # marketplace 區塊帶的是這台機器上的絕對路徑(cache 目錄),
 # 同步到別台只會指向不存在的位置,所以和 [projects.*] 一樣不進 repo。
 _MARKETPLACE_HEADER = re.compile(r"^\[marketplaces\.")
@@ -72,10 +72,38 @@ _TABLE_NAME = re.compile(r"^\[([A-Za-z0-9_.-]+)\]\s*$")
 _ANY_HEADER = re.compile(r"^\[")
 
 
-def _is_machine_local_header(line: str) -> bool:
+def declared_marketplaces(repo_text: str) -> frozenset:
+    """Marketplaces whose plugins sync: OpenAI's curated one, and those the
+    repository's own codex/config.toml already has plugins from.
+
+    [marketplaces.*] never reaches the repository, so a plugin block there is
+    the only sign that every machine is expected to have that marketplace.
+    """
+    return frozenset(CODEX_CURATED_MARKETPLACES) | {
+        key.rsplit("@", 1)[-1]
+        for key in _PLUGIN_HEADER.findall(repo_text)
+        if "@" in key
+    }
+
+
+def is_machine_local_plugin(key: str, declared: frozenset) -> bool:
+    """A plugin this machine added on its own, or one Codex ships itself.
+
+    A plugin from a marketplace only this machine added (`codex plugin
+    marketplace add ...`) would be enabled on machines that never installed
+    it, and its marketplace block, which says where it lives, stays here.
+    """
+    marketplace = key.rsplit("@", 1)[-1] if "@" in key else ""
+    return marketplace in CODEX_MANAGED_MARKETPLACES or (
+        bool(marketplace) and marketplace not in declared
+    )
+
+
+def _is_machine_local_header(line: str, declared: frozenset) -> bool:
+    plugin = _PLUGIN_HEADER.match(line)
     return bool(
         _PROJECTS_HEADER.match(line)
-        or _MANAGED_PLUGIN_HEADER.match(line)
+        or (plugin and is_machine_local_plugin(plugin.group(1), declared))
         or _MARKETPLACE_HEADER.match(line)
         or _HOOK_STATE_HEADER.match(line)
         or _UI_STATE_HEADER.match(line)
@@ -120,14 +148,18 @@ def _insert_top_level_statements(text: str, statements: list[str]) -> str:
     return "\n".join(merged) + "\n"
 
 
-def filter_codex_config(text: str) -> str:
-    """Remove machine-local settings, [projects.*] and Codex-managed plugin blocks."""
+def filter_codex_config(text: str, *, declared: frozenset) -> str:
+    """Remove machine-local settings, [projects.*] and machine-local plugin blocks.
+
+    `declared` is declared_marketplaces() of the repository's config: plugins
+    from any other marketplace stay on the machine that has them.
+    """
     out: list[str] = []
     skip = False
     in_table = False
     table = ""
     for line in text.splitlines():
-        if _is_machine_local_header(line):
+        if _is_machine_local_header(line, declared):
             skip = True
             in_table = True
             continue
@@ -209,11 +241,12 @@ def _tidy_hook_trust(lines: list[str]) -> list[str]:
 
 def merge_codex_config(source_text: str, target_text: str) -> str:
     """Replace shared settings while preserving machine-local target values."""
+    declared = declared_marketplaces(source_text)
     machine_local = _top_level_machine_local_statements(target_text)
     projects: list[str] = []
     in_projects = False
     for line in target_text.splitlines():
-        if _is_machine_local_header(line):
+        if _is_machine_local_header(line, declared):
             in_projects = True
             projects.append(line)
             continue
@@ -224,7 +257,7 @@ def merge_codex_config(source_text: str, target_text: str) -> str:
             projects.append(line)
 
     projects = _tidy_hook_trust(projects)
-    result = filter_codex_config(source_text).rstrip("\n")
+    result = filter_codex_config(source_text, declared=declared).rstrip("\n")
     result = _insert_table_statements(result, _table_machine_local_statements(target_text))
     block = "\n".join(projects).rstrip("\n")
     if block:
@@ -310,8 +343,10 @@ def init() -> bool:
         source = src / "config.toml"
         target = dst / "config.toml"
         source_stat = source.stat()
+        stored = target.read_text(encoding="utf-8-sig") if target.is_file() else ""
         filtered = filter_codex_config(
-            source.read_text(encoding="utf-8-sig")
+            source.read_text(encoding="utf-8-sig"),
+            declared=declared_marketplaces(stored),
         )
         _write_config(target, filtered, source_stat)
         log_success("config.toml (filtered, no machine-local settings)")
@@ -446,10 +481,11 @@ def apply_internal(src: Path, dst: Path, *, category: str = "all") -> None:
                 _write_config(target, merged, source_stat)
                 log_success(
                     "config.toml (merged, preserved [projects.*], [windows], "
-                    "Codex Desktop tables and Codex-managed plugins)"
+                    "Codex Desktop tables and machine-local plugins)"
                 )
             else:
-                filtered = filter_codex_config(source.read_text(encoding="utf-8"))
+                text = source.read_text(encoding="utf-8")
+                filtered = filter_codex_config(text, declared=declared_marketplaces(text))
                 _write_config(target, filtered, source_stat)
                 log_success("config.toml (fresh copy, filtered machine-local settings)")
 

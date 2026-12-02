@@ -360,11 +360,11 @@ def status_tool(tool: str) -> None:
                 continue
 
             if tool == "codex" and rel_text == "config.toml":
-                repo_config = codex.filter_codex_config(
-                    ai_bytes.decode("utf-8", errors="replace")
-                )
+                repo_text = ai_bytes.decode("utf-8", errors="replace")
+                declared = codex.declared_marketplaces(repo_text)
+                repo_config = codex.filter_codex_config(repo_text, declared=declared)
                 filtered = codex.filter_codex_config(
-                    home_bytes.decode("utf-8", errors="replace")
+                    home_bytes.decode("utf-8", errors="replace"), declared=declared,
                 )
                 if repo_config == filtered:
                     continue

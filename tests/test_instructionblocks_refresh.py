@@ -67,3 +67,56 @@ def test_gather_with_no_stored_block_uses_this_release() -> None:
 
     live = b"<!-- acg:memory:begin -->\nold\n<!-- acg:memory:end -->\n"
     assert gather_memory_block(live, b"") == RULES_BLOCK.strip().encode() + b"\n"
+
+
+_BEGIN, _END = memory_paths.BLOCK_BEGIN, memory_paths.BLOCK_END
+
+
+def test_a_crlf_live_block_does_not_make_an_lf_file_mixed() -> None:
+    """A Windows machine had 56 CRLF lines, all inside the block, in an LF file.
+
+    The block's ending came from live's block, the rest from the source, so
+    once a block was CRLF it stayed CRLF and status reported the file as
+    different with identical text.
+    """
+    source = f"# Global\n\nrules\n\n{_BEGIN}\nx\n{_END}\n".encode()
+    live = f"# Global\n\nrules\n\n{_BEGIN}\r\nx\r\n{_END}\n".encode()
+
+    merged = preserve_memory_block(source, live)
+
+    assert b"\r\n" not in merged
+    assert memory_paths.RULES_BLOCK.strip().encode() in merged
+
+
+def test_an_all_crlf_source_keeps_a_crlf_block() -> None:
+    source = f"# Global\r\n\r\n{_BEGIN}\r\nx\r\n{_END}\r\n".encode()
+    live = f"# Global\n{_BEGIN}\nx\n{_END}\n".encode()
+
+    merged = preserve_memory_block(source, live)
+
+    assert b"\r\n" in merged
+    assert b"\n" not in merged.replace(b"\r\n", b"")
+
+
+def test_an_appended_block_follows_the_source_endings() -> None:
+    live = f"# Global\n{_BEGIN}\nx\n{_END}\n".encode()
+
+    merged = preserve_memory_block(b"# Global\r\nrules", live)
+
+    assert merged.startswith(b"# Global\r\nrules\r\n")
+    assert b"\n" not in merged.replace(b"\r\n", b"")
+
+
+def test_gather_follows_the_line_endings_around_the_live_block() -> None:
+    from ai_config.instructionblocks import gather_memory_block
+
+    stored_crlf = f"# x\r\n{_BEGIN}\r\nnew\r\n{_END}\r\n".encode()
+    stored_lf = f"# x\n{_BEGIN}\nnew\n{_END}\n".encode()
+    mixed_live = f"# mine\n{_BEGIN}\r\nold\r\n{_END}\n".encode()
+    crlf_live = f"# mine\r\n{_BEGIN}\nold\n{_END}\r\n".encode()
+
+    lf = gather_memory_block(mixed_live, stored_crlf)
+    crlf = gather_memory_block(crlf_live, stored_lf)
+
+    assert lf == f"# mine\n{_BEGIN}\nnew\n{_END}\n".encode()
+    assert crlf == f"# mine\r\n{_BEGIN}\r\nnew\r\n{_END}\r\n".encode()

@@ -52,7 +52,18 @@ def test_a_broken_config_falls_back_to_defaults(state: Path) -> None:
 
 
 def test_the_call_names_the_model_and_prompt(state: Path) -> None:
-    keepalive_settings.save(keepalive_settings.Settings(model="haiku", prompt="hi", claude_path="/c"))
+    keepalive_settings.save(
+        keepalive_settings.Settings(model="claude-sonnet-5-5", prompt="hi", claude_path="/c")
+    )
+
+    assert keepalive_settings.run_args() == [
+        "/c", "--model", "claude-sonnet-5-5", "-p", "hi",
+    ]
+
+
+def test_the_default_model_is_the_haiku_alias(state: Path) -> None:
+    """A pinned id kept calling an older, pricier Haiku after a cheaper one shipped."""
+    keepalive_settings.save(keepalive_settings.Settings(prompt="hi", claude_path="/c"))
 
     assert keepalive_settings.run_args() == ["/c", "--model", "haiku", "-p", "hi"]
 
@@ -897,6 +908,84 @@ def test_windows_falls_back_to_known_times_when_the_query_fails(
     assert keepalive_scheduler.enable(("09:00",))[0] == 0
 
 
+def _failing_schtasks(
+    monkeypatch: pytest.MonkeyPatch, names: "list[str] | None", fail_at: str,
+) -> "tuple[list, list]":
+    """Windows where creating the task for `fail_at` (HHMM) fails; returns (created, deleted)."""
+    import subprocess
+
+    created, deleted = [], []
+    present = None if names is None else list(names)
+    monkeypatch.setattr(keepalive_scheduler, "platform_name", lambda: "windows")
+
+    def run(argv, **kwargs):
+        name = argv[argv.index("/TN") + 1] if "/TN" in argv else ""
+        if argv[1] == "/Query":
+            if present is None:
+                return subprocess.CompletedProcess(argv, 1, "", "boom")
+            rows = "".join(f'"\\{task}","N/A","Ready"\n' for task in present)
+            return subprocess.CompletedProcess(argv, 0, rows, "")
+        if argv[1] == "/Create":
+            if name.endswith(fail_at):
+                return subprocess.CompletedProcess(argv, 1, "", "ERROR: Access is denied.")
+            created.append(name)
+            if present is not None and name not in present:
+                present.append(name)
+        if argv[1] == "/Delete":
+            deleted.append(name)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(keepalive_scheduler.subprocess, "run", run)
+    monkeypatch.setattr(keepalive_scheduler, "existing_ccs", lambda: "")
+    return created, deleted
+
+
+def test_windows_a_failed_create_fails_enable_and_leaves_nothing_behind(
+    state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The failure line was printed under exit code 0 and the earlier tasks stayed."""
+    created, deleted = _failing_schtasks(monkeypatch, [], fail_at="2215")
+
+    code, lines = keepalive_scheduler.enable(("07:00", "12:05", "22:15"))
+
+    assert code != 0
+    assert any("建立排程失敗" in line and "Access is denied" in line for line in lines)
+    assert sorted(deleted) == sorted(created) == ["acg keepalive 0700", "acg keepalive 1205"]
+    assert not keepalive_settings.config_path().is_file()
+
+
+def test_windows_a_failed_create_keeps_the_tasks_that_were_there_before(
+    state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """/F overwrites: a time that already had a task must keep it, and its settings."""
+    before = keepalive_settings.load()
+    before.times = ("07:00",)
+    keepalive_settings.save(before)
+    saved = keepalive_settings.config_path().read_bytes()
+    _, deleted = _failing_schtasks(monkeypatch, ["acg keepalive 0700"], fail_at="2215")
+
+    code, _ = keepalive_scheduler.enable(("07:00", "12:05", "22:15"))
+
+    assert code != 0
+    assert deleted == ["acg keepalive 1205"]
+    assert keepalive_settings.config_path().read_bytes() == saved
+
+
+def test_windows_a_failed_create_with_no_query_spares_the_saved_times(
+    state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = keepalive_settings.load()
+    before.times = ("07:00",)
+    keepalive_settings.save(before)
+    _, deleted = _failing_schtasks(monkeypatch, None, fail_at="2215")
+
+    code, _ = keepalive_scheduler.enable(("07:00", "12:05", "22:15"))
+
+    assert code != 0
+    assert deleted == ["acg keepalive 1205"]
+    assert keepalive_settings.load().times == ("07:00",)
+
+
 @pytest.mark.parametrize("platform", ["macos", "windows"])
 def test_replace_ccs_installs_nothing_where_it_cannot_remove(
     state: Path, monkeypatch: pytest.MonkeyPatch, platform: str
@@ -913,3 +1002,19 @@ def test_replace_ccs_installs_nothing_where_it_cannot_remove(
     assert any("ccs remove" in line for line in lines)
     assert installed == []
     assert not keepalive_settings.config_path().is_file()
+
+
+def test_a_model_saved_by_an_old_default_follows_the_new_default(tmp_path, monkeypatch):
+    """Old releases wrote the then-default model into every settings file; that was never a choice."""
+    import json
+
+    from ai_config import keepalive_settings
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    path = keepalive_settings.config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"times": ["04:00"], "model": "claude-haiku-4-5-20251001"}), encoding="utf-8")
+    assert keepalive_settings.load().model == keepalive_settings.DEFAULT_MODEL
+
+    path.write_text(json.dumps({"times": ["04:00"], "model": "claude-sonnet-5-5"}), encoding="utf-8")
+    assert keepalive_settings.load().model == "claude-sonnet-5-5"
