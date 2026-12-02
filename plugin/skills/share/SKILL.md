@@ -17,8 +17,9 @@ allowed-tools: Bash(acg share:*), Bash(ai-config share:*), Bash(acg unshare:*), 
 Antigravity,不需要分享。分享是給「只想給 Codex 或 Antigravity」或「外掛帶的技能」用的。
 
 預設分享給兩邊,用 `--to codex` 或 `--to agy` 可以只給一邊。分享只是把來源複製進資料庫的
-共用區;要讓其他工具真的讀到,還要執行 `acg apply --category skills`,那會寫入其他工具的
-家目錄,先問過使用者。
+共用區;要讓其他工具真的讀到,還要對收到的工具執行 `acg apply codex --category skills` 或
+`acg apply agy --category skills`,那會寫入它們的家目錄,先問過使用者。不要省略工具名:
+那會連 Claude 一起套用,而 Claude 的技能目錄是完整鏡像,還沒推進資料庫的技能會被刪掉。
 
 取消分享用 `acg unshare <名稱>`,它只移除共用副本,`~/.claude/skills/` 底下的原檔會留著。
 

@@ -102,10 +102,16 @@ Run `apply` once on each machine after updating acg when that appears.
 
 `status` also lists skill directories that exist in a tool's live skills
 directory but were never deployed by ai-config (hand-installed skills, or
-leftovers from an earlier migration). They are reported only: `apply` never
-prunes them, because deleting a skill the user installed themselves would be
-worse than leaving a stale one. Explicitly remove an unwanted standalone skill
-with `skill remove <name>` after reviewing its listed paths.
+leftovers from an earlier migration). For Codex and Antigravity they are
+reported only: `apply` never prunes them, because deleting a skill the user
+installed themselves would be worse than leaving a stale one. Explicitly remove
+an unwanted standalone skill with `skill remove <name>` after reviewing its
+listed paths. Claude's `~/.claude/skills` is different: it is an exact mirror of
+the repository, so a skill deleted on another machine is deleted here too, and
+`status` marks a live-only skill "apply removes". Push such a skill before any
+`apply` that includes Claude, or apply only `codex`/`agy`
+(`apply codex --category skills`); apply backs up first, so a skill removed by
+mistake can be restored from `~/.ai-config-backup/<timestamp>/claude/skills/`.
 
 The old skills folders are different: Codex still reads `~/.codex/skills` next
 to `~/.agents/skills`, so a skill acg wrote there before the move loads twice.
