@@ -23,6 +23,16 @@ def _block_span(content: bytes) -> tuple[int, int] | None:
     return begin, end + len(_END)
 
 
+def _newline_around(content: bytes, span: "tuple[int, int] | None") -> bytes:
+    """The line ending of the text the block goes into, never the block's own.
+
+    Taking it from the block kept a CRLF block CRLF forever once a Windows
+    machine had written one, inside a file whose other lines are LF.
+    """
+    outside = content[:span[0]] + content[span[1]:] if span else content
+    return b"\r\n" if b"\r\n" in outside else b"\n"
+
+
 def preserve_memory_block(source: bytes, live: bytes) -> bytes:
     """Use source rules, with the memory block only where the machine has one.
 
@@ -35,15 +45,15 @@ def preserve_memory_block(source: bytes, live: bytes) -> bytes:
 
     source_span, live_span = _block_span(source), _block_span(live)
     block = RULES_BLOCK.strip().encode("utf-8") if live_span else b""
-    if live_span and b"\r\n" in live[live_span[0]:live_span[1]]:
-        # Windows 上的 live 檔是 CRLF;區塊跟著用,檔案才不會混兩種換行
-        block = block.replace(b"\n", b"\r\n")
+    # 區塊跟著它要放進去的文字換行(source 那一份),檔案才不會混兩種換行
+    newline = _newline_around(source, source_span)
+    block = block.replace(b"\n", newline)
     if source_span:
         return source[:source_span[0]] + block + source[source_span[1]:]
     if not block:
         return source
-    separator = b"" if not source or source.endswith(b"\n") else b"\n"
-    return source + separator + block + b"\n"
+    separator = b"" if not source or source.endswith(b"\n") else newline
+    return source + separator + block + newline
 
 
 def gather_memory_block(live: bytes, stored: bytes) -> bytes:
@@ -64,8 +74,7 @@ def gather_memory_block(live: bytes, stored: bytes) -> bytes:
         block = stored[stored_span[0]:stored_span[1]].replace(b"\r\n", b"\n")
     else:
         block = RULES_BLOCK.strip().encode("utf-8")
-    if b"\r\n" in live[live_span[0]:live_span[1]]:
-        block = block.replace(b"\n", b"\r\n")
+    block = block.replace(b"\n", _newline_around(live, live_span))
     return live[:live_span[0]] + block + live[live_span[1]:]
 
 

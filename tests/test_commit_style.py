@@ -20,6 +20,9 @@ def judge(command: str) -> "list[str] | None":
     'git commit -m"feat(gui): add a button"',
     'git commit --message="docs: explain the hook"',
     'git -C /repo commit -m "ci: pin the runner image"',
+    # 這個 repo 自己的歷史就這樣寫:一個 commit 動到兩個範圍
+    'git commit -m "fix(keepalive,hooks): report a failed task"',
+    'git commit -m "fix(a,b,c.d): x"',
 ])
 def test_a_conventional_subject_passes(command: str) -> None:
     assert judge(command) == []
@@ -30,6 +33,13 @@ def test_a_conventional_subject_passes(command: str) -> None:
     'git commit -m "fix memory clock"',
     'git commit -m "style: reformat"',
     'git commit -m "fix(memory): keep the clock local."',
+    'git commit -m "fix(): empty scope"',
+    'git commit -m "fix(a,): trailing comma"',
+    'git commit -m "fix(,a): leading comma"',
+    'git commit -m "fix(a,,b): empty middle scope"',
+    'git commit -m "fix(a, b): space after the comma"',
+    'git commit -m "fix( a): space inside"',
+    'git commit -m "style(a,b): unknown type"',
 ])
 def test_a_subject_off_convention_is_refused(command: str) -> None:
     assert judge(command)

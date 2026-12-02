@@ -59,7 +59,7 @@ slot = "04:10"          # autopush 的，不受影響
 
 [keepalive]
 times = ["07:00", "12:05", "17:10", "22:15"]
-model = "claude-haiku-4-5-20251001"
+model = "haiku"            # Claude Code 的別名,指向目前的 Haiku
 prompt = "reply with only the word: hi"
 ```
 

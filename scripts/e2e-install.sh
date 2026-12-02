@@ -34,6 +34,12 @@ installed="$(printf "%s" "$target" | sed -E "s#.*/versions/([^/]+)/.*#\1#")"
 
 # 退回一個只有單一執行檔的舊版(走那一版自己的安裝腳本),再切回來
 "$bin/acg" update 1.0.97 >"$root/down.log" 2>&1
+# 這一步要從網路下載那一版,CI 偶爾在這裡斷線;只重試這一步,而且只一次
+if ! "$bin/acg" --version 2>/dev/null | grep -q 1.0.97; then
+    echo "  downgrade did not take, retrying once in 15 s (first attempt: $root/down.log)"
+    sleep 15
+    "$bin/acg" update 1.0.97 >"$root/down-retry.log" 2>&1
+fi
 check "pinned downgrade to 1.0.97 succeeds" '"$bin/acg" --version | grep -q 1.0.97'
 check "1.0.97 is a single file" '[[ -f "$versions/1.0.97/ai-config" && ! -d "$versions/1.0.97/_internal" ]]'
 # 舊版(1.0.97)切回來:它看不到 app/ 裡的 onedir,應改用那一版的安裝腳本,

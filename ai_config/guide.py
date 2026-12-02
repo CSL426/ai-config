@@ -248,7 +248,14 @@ Pull still downloads the entire repository, including shared memory.
   tables `[desktop]` and `[mcp_servers.node_repl]`, and top-level `notify`, `model` and
   `model_reasoning_effort` are preserved** on the target machine; apply
   updates only general settings. Which model a machine runs is picked
-  there, like Claude's `model`.
+  there, like Claude's `model`. Codex plugins sync only from
+  `openai-curated` and from marketplaces the data repo's
+  `codex/config.toml` already has a plugin from; Codex's own bundled
+  plugins, `[marketplaces.*]` blocks and plugins from a marketplace only
+  this machine added (`codex plugin marketplace add ...`) stay on it:
+  gather leaves them out, apply keeps them, status does not report them.
+  To sync the first plugin of a new marketplace, add its
+  `[plugins."<name>@<marketplace>"]` block to the repo by hand.
 - **`push` refuses to run with pre-staged changes** so it cannot commit an
   unreviewed diff. It also aborts on detached HEAD or an in-progress
   merge/rebase, and rolls back if the staged tree changes mid-flight. On cancel,
@@ -606,7 +613,8 @@ claude` writes (it runs `~/.claude/hooks/herdr-agent-state.sh` by absolute path)
 is treated the same way: it stays on the machine that installed it.
 
 Registered today: `commit-style` refuses a `git commit` subject that is not
-`type(scope): description`, handing the reason back so the model rewrites
+`type(scope): description` (several scopes are comma-separated with no
+spaces, `fix(a,b): ...`), handing the reason back so the model rewrites
 it. `command-guard` refuses a Bash command that starts one of the rules in
 the database's `claude/command-guard.json` and hands back the rule's reason.
 The rules travel with the database; the hook does not, so enable it on each

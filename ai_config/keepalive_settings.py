@@ -24,7 +24,10 @@ from pathlib import Path
 from .paths import HOME
 
 DEFAULT_TIMES = ("07:00", "12:05", "17:10", "22:15")
-DEFAULT_MODEL = "claude-haiku-4-5-20251001"
+# 別名跟著 Claude Code 指向目前的 Haiku;寫死版本號的模型退役或變貴時排程不會知道
+DEFAULT_MODEL = "haiku"
+# 舊版每次 save 都把當時的預設寫進設定檔;這個值是自動寫的,不是使用者選的,讀到就換成現在的預設
+_LEGACY_DEFAULT_MODELS = frozenset({"claude-haiku-4-5-20251001"})
 DEFAULT_PROMPT = "reply with only the word: hi"
 MAX_TIMES = 8
 DEFAULT_TOOL = "claude"
@@ -122,7 +125,10 @@ def load(tool: str = DEFAULT_TOOL) -> Settings:
     claude_path = raw.get("claude_path")
     return Settings(
         times=tuple(parsed.times) or DEFAULT_TIMES,
-        model=model if isinstance(model, str) and model else DEFAULT_MODEL,
+        model=(
+            model if isinstance(model, str) and model and model not in _LEGACY_DEFAULT_MODELS
+            else DEFAULT_MODEL
+        ),
         prompt=prompt if isinstance(prompt, str) and prompt else DEFAULT_PROMPT,
         claude_path=claude_path if isinstance(claude_path, str) else "",
     )
