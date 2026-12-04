@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .console import CYAN, NC, log_info, log_success, log_warn
 from .paths import HOME, SCRIPT_DIR, tilde
+from .skills import SHARED_ITEMS
 
 
 def _yaml_scalar(value: str) -> str:
@@ -43,7 +44,47 @@ def _content_hash(path: Path) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _differs_from_skill(copy: Path, skill: Path) -> bool:
+    names = {
+        p.relative_to(root).as_posix()
+        for root in (copy, skill)
+        for p in root.rglob("*")
+        if p.is_file() and p.relative_to(root).parts[0] in SHARED_ITEMS
+    }
+    for name in names:
+        a, b = copy / name, skill / name
+        if not (a.is_file() and b.is_file()) or _content_hash(a) != _content_hash(b):
+            return True
+    return False
+
+
+def check_shared_both_copies() -> int:
+    """Warn about shared/both copies that lag their Claude skill.
+
+    Projection applies shared/both after claude/skills, so a lagging copy is
+    what Codex and Antigravity get. `push claude` re-copies it.
+    """
+    shared_both = SCRIPT_DIR / "claude" / "shared" / "both"
+    skills = SCRIPT_DIR / "claude" / "skills"
+    if not shared_both.is_dir():
+        return 0
+    stale = 0
+    for copy in sorted(shared_both.iterdir()):
+        skill = skills / copy.name
+        if not (copy / "SKILL.md").is_file() or not (skill / "SKILL.md").is_file():
+            continue
+        if _differs_from_skill(copy, skill):
+            log_warn(
+                f"shared copy behind: shared/both/{copy.name} — differs from "
+                f"skills/{copy.name}; Codex and Antigravity get the shared copy"
+            )
+            print("    push claude to refresh it")
+            stale += 1
+    return stale
+
+
 def check_shared_mirrors() -> None:
+    lagging = check_shared_both_copies()
     shared_root = SCRIPT_DIR / "claude" / "shared"
     if not shared_root.is_dir():
         # 標題底下什麼都沒有,看起來像檢查沒跑
@@ -85,7 +126,7 @@ def check_shared_mirrors() -> None:
             )
             stale += 1
 
-    if checked == 0:
+    if checked == 0 and lagging == 0:
         log_info("No shared skill mirrors")
-    elif stale == 0:
+    elif checked and stale == 0:
         log_success(f"All {checked} mirrored shared skills up to date")

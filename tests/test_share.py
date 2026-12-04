@@ -73,3 +73,42 @@ def test_share_rejects_unknown_skill_target_and_usage(tmp_path: Path) -> None:
         == 1
     )
     assert run_ai_config(repo_dir, home_dir, "share").returncode == 1
+
+
+def test_gather_refreshes_the_both_copy_of_a_claude_skill(tmp_path: Path) -> None:
+    # 共用副本的投射順序在 claude/skills 之後:舊快照會蓋掉新版,Codex 與 agy 一直讀到舊的
+    repo_dir, home_dir = make_repo(tmp_path)
+    skill = "---\nname: wiki\ndescription: d\n---\n"
+    write(repo_dir / "claude/skills/wiki/SKILL.md", skill + "v1\n")
+    write(repo_dir / "claude/shared/both/wiki/SKILL.md", skill + "v1\n")
+    write(repo_dir / "claude/shared/both/wiki/references/old.md", "old\n")
+    # shared/codex、shared/agy 是刻意改寫過的版本,不能被收集蓋掉
+    write(repo_dir / "claude/shared/codex/wiki/SKILL.md", skill + "codex variant\n")
+    write(home_dir / ".claude/skills/wiki/SKILL.md", skill + "v2\n")
+    write(home_dir / ".claude/skills/wiki/references/new.md", "new\n")
+
+    result = run_ai_config(repo_dir, home_dir, "init", "claude")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    both = repo_dir / "claude/shared/both/wiki"
+    assert (both / "SKILL.md").read_text() == skill + "v2\n"
+    assert (both / "references/new.md").is_file()
+    assert not (both / "references/old.md").exists()
+    variant = repo_dir / "claude/shared/codex/wiki/SKILL.md"
+    assert variant.read_text() == skill + "codex variant\n"
+
+    applied = run_ai_config(repo_dir, home_dir, "apply", "agy", "--category", "skills")
+    assert applied.returncode == 0, applied.stderr + applied.stdout
+    live = home_dir / ".gemini/config/skills/wiki/SKILL.md"
+    assert "v2" in live.read_text()
+
+
+def test_gather_leaves_both_copies_of_plugin_skills_alone(tmp_path: Path) -> None:
+    repo_dir, home_dir = make_repo(tmp_path)
+    write(repo_dir / "claude/shared/both/eli5/SKILL.md", "# eli5\n")
+    write(home_dir / ".claude/skills/wiki/SKILL.md", "# wiki\n")
+
+    result = run_ai_config(repo_dir, home_dir, "init", "claude")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert (repo_dir / "claude/shared/both/eli5/SKILL.md").read_text() == "# eli5\n"

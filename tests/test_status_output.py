@@ -217,3 +217,29 @@ def test_no_shared_mirrors_is_said_not_left_blank(
     (tmp_path / "claude" / "shared").mkdir(parents=True)
     mirrors.check_shared_mirrors()
     assert "No shared skill mirrors" in capsys.readouterr().out
+
+
+def test_a_both_copy_behind_its_claude_skill_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ai_config import mirrors
+
+    monkeypatch.setattr(mirrors, "SCRIPT_DIR", tmp_path)
+    claude = tmp_path / "claude"
+    (claude / "skills/kb").mkdir(parents=True)
+    (claude / "skills/kb/SKILL.md").write_bytes(b"v2\n")
+    (claude / "shared/both/kb").mkdir(parents=True)
+    (claude / "shared/both/kb/SKILL.md").write_bytes(b"v1\n")
+    # 刻意改寫的 Codex 版本不算落後
+    (claude / "shared/codex/kb").mkdir(parents=True)
+    (claude / "shared/codex/kb/SKILL.md").write_bytes(b"variant\n")
+
+    mirrors.check_shared_mirrors()
+    out = capsys.readouterr().out
+    assert "shared/both/kb" in out
+    assert "shared/codex" not in out
+
+    # 只差在換行字元(Windows checkout)不算落後
+    (claude / "shared/both/kb/SKILL.md").write_bytes(b"v2\r\n")
+    mirrors.check_shared_mirrors()
+    assert "behind" not in capsys.readouterr().out

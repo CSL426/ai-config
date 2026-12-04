@@ -62,6 +62,7 @@ def usage() -> None:
     print("                  --remove  take back what deploy put in (unchanged files only)")
     print("  share <skill>   Copy a Claude skill (or plugin skill) into claude/shared/")
     print("                  --to <both|codex|agy> pick the target tools (default both)")
+    print("                  a both copy of a ~/.claude/skills skill follows it on push")
     print("  unshare <skill> Remove a skill from claude/shared/ (undoes share)")
     print("  ignore-skills [tool]")
     print("                  Stop reporting the tool's own bundled skills")

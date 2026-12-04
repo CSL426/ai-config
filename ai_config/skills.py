@@ -70,6 +70,60 @@ def sync_skills(src_skills: Path, dst_skills: Path) -> None:
                 shutil.copy2(entry, dst_skill / entry.name)
 
 
+# `acg share` 只搬這些項目;收集時更新共用副本也照同一份清單
+SHARED_ITEMS = ("SKILL.md", "examples", "references", "scripts", "agents")
+
+
+def copy_shared_items(source: Path, dest: Path) -> int:
+    copied = 0
+    for item in SHARED_ITEMS:
+        src = source / item
+        if src.is_file():
+            shutil.copy2(src, dest / item)
+            copied += 1
+        elif src.is_dir():
+            shutil.copytree(src, dest / item)
+            copied += sum(1 for f in (dest / item).rglob("*") if f.is_file())
+    return copied
+
+
+def refresh_shared_both_copies() -> "list[str]":
+    """Re-copy claude/shared/both/<name> from claude/skills/<name>.
+
+    Projection applies shared/both after claude/skills, so a snapshot taken by
+    `share` would shadow every later edit of the Claude skill in Codex and
+    Antigravity. A both copy of a Claude skill is never a variant (variants go
+    to shared/codex or shared/agy, which this leaves alone), so it follows the
+    skill. Returns the names whose copy changed.
+    """
+    shared_both = SCRIPT_DIR / "claude" / "shared" / "both"
+    skills = SCRIPT_DIR / "claude" / "skills"
+    if not shared_both.is_dir() or not skills.is_dir():
+        return []
+    changed = []
+    for copy in sorted(shared_both.iterdir()):
+        source = skills / copy.name
+        if not (copy / "SKILL.md").is_file() or not (source / "SKILL.md").is_file():
+            continue
+        if copy.is_symlink() or source.is_symlink():
+            raise RuntimeError(f"Refusing symlink in shared skill: {copy}")
+        before = _tree_bytes(copy)
+        shutil.rmtree(copy)
+        copy.mkdir()
+        copy_shared_items(source, copy)
+        if _tree_bytes(copy) != before:
+            changed.append(copy.name)
+    return changed
+
+
+def _tree_bytes(root: Path) -> "dict[str, bytes]":
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
 def sync_shared_skills(tool: str, dst_skills: Path) -> None:
     """Project shared skills (claude/shared/{both,<tool>}) into a tool's skills
     dir. Source is ALWAYS the repo, never live ~/.claude/."""

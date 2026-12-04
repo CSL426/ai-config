@@ -28,6 +28,7 @@ from ..paths import (
     claude_source_dir,
 )
 from ..safety import assert_managed_paths_safe
+from ..skills import refresh_shared_both_copies
 
 # Values that are per-machine by nature: permission allowlists grow locally,
 # and env carries paths like CODEX_HOME that name a specific home directory.
@@ -157,6 +158,9 @@ def init() -> bool:
         elif (dst / name).is_dir():
             shutil.rmtree(dst / name)
             log_info(f"{name}/ removed (no longer in {src})")
+
+    for name in refresh_shared_both_copies():
+        log_success(f"shared/both/{name} (follows skills/{name})")
 
     log_success("Claude init complete")
     return True
