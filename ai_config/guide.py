@@ -82,8 +82,9 @@ with frontmatter normalized for their stricter parsers. Tool-specific
 Claude agents, tool-specific skills, Claude skills, shared/both, shared/tool
 (later sources win). Shared-only skills need `claude/shared/{{both,codex,agy}}/`.
 Because shared/both wins, a `shared/both` copy of a skill that is also in
-`claude/skills/` is re-copied from it on every Claude gather (`push claude`,
-`init claude`), and `status` warns while it lags. `shared/codex` and
+`claude/skills/` is re-copied from it, whole folder, on every Claude gather
+(`push claude`, `init claude`), and `status` warns while it lags. A copy whose
+`SKILL.md` carries `metadata.mirror-of` is a tracked rewrite and is left alone. `shared/codex` and
 `shared/agy` copies are per-tool variants and are never rewritten.
 Projection copies the whole skill directory, `SKILL.md` rewritten for the
 tool; credential files are left out and a symlink is refused.

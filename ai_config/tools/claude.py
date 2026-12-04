@@ -19,6 +19,7 @@ from ..localsettings import (
     shared_settings,
     write_settings,
 )
+from ..mirrors import refresh_shared_both_copies
 from ..paths import (
     CLAUDE_HOME,
     CLAUDE_MANAGED_DIRS,
@@ -28,7 +29,6 @@ from ..paths import (
     claude_source_dir,
 )
 from ..safety import assert_managed_paths_safe
-from ..skills import refresh_shared_both_copies
 
 # Values that are per-machine by nature: permission allowlists grow locally,
 # and env carries paths like CODEX_HOME that name a specific home directory.

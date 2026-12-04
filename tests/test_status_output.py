@@ -243,3 +243,9 @@ def test_a_both_copy_behind_its_claude_skill_is_reported(
     (claude / "shared/both/kb/SKILL.md").write_bytes(b"v2\r\n")
     mirrors.check_shared_mirrors()
     assert "behind" not in capsys.readouterr().out
+
+    # 白名單以外的檔案也會投射出去,少了也算落後
+    (claude / "skills/kb/templates").mkdir()
+    (claude / "skills/kb/templates/t.md").write_bytes(b"t\n")
+    mirrors.check_shared_mirrors()
+    assert "shared/both/kb" in capsys.readouterr().out
