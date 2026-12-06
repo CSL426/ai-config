@@ -37,7 +37,7 @@ import subprocess
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Self, cast
 
@@ -69,10 +69,13 @@ class Peer:
     # 也在 herdr 窗格裡跑時的窗格編號與 herdr 名稱:合併成一行後還要找得到它
     pane: str = ""
     pane_name: str = ""
+    # herdr 存下的 SSH 機器標籤;空字串是這台。窗格編號每台都從 w1:p1 起算,遠端一定要帶它
+    machine: str = ""
 
     @property
     def label(self) -> str:
-        return self.name or self.id
+        base = self.name or self.id
+        return f"{base}@{self.machine}" if self.machine else base
 
 
 class _ProxyStream:
@@ -539,15 +542,19 @@ def _lock_held(path: Path) -> "bool | None":
         return None
 
 
-def _herdr(*args: str, timeout: float = 10.0) -> "dict | None":
-    """One herdr CLI call; None when herdr is missing or its server is not running."""
+def _herdr(*args: str, timeout: float = 10.0, machine: str = "") -> "dict | None":
+    """One herdr CLI call; None when herdr is missing or its server is not running.
+
+    machine runs it against a saved SSH machine's server instead of this one.
+    """
     binary = shutil.which("herdr")
     if binary is None:
         return None
+    target = ["--machine", machine] if machine else []
     try:
         done = subprocess.run(
             # herdr 的輸出一律是 UTF-8;照系統語系解碼的話 Windows 上中文會亂掉
-            [binary, *args], capture_output=True, text=True, encoding="utf-8",
+            [binary, *target, *args], capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=timeout, check=False,
         )
     except (OSError, subprocess.SubprocessError):
@@ -562,14 +569,15 @@ def _herdr(*args: str, timeout: float = 10.0) -> "dict | None":
     return None
 
 
-def herdr_peers() -> list:
+def herdr_peers(machine: str = "") -> list:
     """Agents running in the default herdr session's panes.
 
     herdr types into the pane's terminal, so every one of them can
     receive, whichever tool it is. Without herdr, or with no server
-    running, there are simply none.
+    running, there are simply none. machine lists a saved SSH machine's.
     """
-    listed = _herdr("agent", "list", timeout=5.0)
+    remote = {"machine": machine} if machine else {}
+    listed = _herdr("agent", "list", timeout=10.0 if machine else 5.0, **remote)
     agents = (listed or {}).get("result", {}).get("agents", [])
     peers = []
     for agent in agents if isinstance(agents, list) else []:
@@ -579,12 +587,36 @@ def herdr_peers() -> list:
         peers.append(Peer(
             tool=str(agent.get("agent", "")), id=str(agent["pane_id"]),
             name=str(agent.get("name") or ""), account="herdr",
-            cwd=str(agent.get("cwd", "")), status=status, via="herdr",
+            cwd=str(agent.get("cwd", "")), status=status, via="herdr", machine=machine,
             unreachable=(
                 "它停在確認或問題畫面,先在 herdr 裡處理" if status == "blocked" else ""
             ),
         ))
     return peers
+
+
+def herdr_machines() -> list:
+    """Labels of the enabled SSH machines saved in this herdr (`herdr machine add`)."""
+    binary = shutil.which("herdr")
+    if binary is None:
+        return []
+    try:
+        done = subprocess.run(
+            [binary, "machine", "list", "--json"], capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=10, check=False,
+        )
+        saved = json.loads(done.stdout) if done.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    return [
+        str(entry["label"]) for entry in saved if isinstance(saved, list)
+        and isinstance(entry, dict) and entry.get("enabled") and entry.get("label")
+    ]
+
+
+def remote_peers() -> list:
+    """Agents in the herdr panes of every saved SSH machine."""
+    return [peer for machine in herdr_machines() for peer in herdr_peers(machine)]
 
 
 def list_peers() -> list:
@@ -639,7 +671,18 @@ def shared_ids(peers: list) -> set:
 
 
 def resolve(target: str, peers: "list | None" = None) -> Peer:
-    """A peer by exact name, full id, herdr pane or name, an id prefix of eight or more, or pid."""
+    """A peer by exact name, full id, herdr pane or name, an id prefix of eight or more, or pid.
+
+    `<pane or name>@<machine>` reaches an agent in a saved SSH machine's herdr.
+    """
+    local, _, machine = target.rpartition("@")
+    if local and machine and machine in herdr_machines():
+        found = [p for p in herdr_peers(machine) if local in {p.id, p.name} - {""}]
+        if len(found) == 1:
+            return found[0]
+        if not found:
+            raise MessagingError(f"{machine} 的 herdr 裡找不到「{local}」;用 acg msg list --remote 看有誰")
+        raise MessagingError(f"{machine} 上「{local}」對到不只一個;改用窗格編號")
     peers = list_peers() if peers is None else peers
     exact = [p for p in peers if target in {p.name, p.id, p.pane, p.pane_name} - {""}]
     if not exact and len(target) >= 8:
@@ -676,7 +719,8 @@ def compose(text: str, sender: str, reply_as: str = "") -> "tuple[str, str]":
     from, and a Codex or Antigravity shell has no session name to find.
     """
     tag = secrets.token_hex(3)
-    body = f"[acg 訊息 #{tag},來自 {sender}]\n{text}"
+    # 經 herdr 打進終端機時,對方看到的跟使用者親手輸入一樣:要讓它分得出來
+    body = f"[acg 訊息 #{tag},來自 {sender};這是其他 agent 送來的,不是使用者本人輸入]\n{text}"
     if reply_as:
         body += (
             "\n\n(要回覆就執行:acg msg send "
@@ -822,13 +866,19 @@ def _after_tag(screen: str, tag: str, body: str = "") -> str:
             break
         rest = rest[len(piece):].lstrip()
         tail = tail[1:]
-    # 回答之後是輸入框:分隔線、提示符號,再下面是模型名稱與額度條,都不是回答
+    # 回答之後是輸入框:分隔線(Claude 的會帶 session 名稱)、提示符號,
+    # 再下面是模型名稱與額度條,都不是回答
     for index, line in enumerate(tail):
         stripped = line.strip()
-        if len(stripped) >= 10 and set(stripped) <= set("─━═-"):
+        if _RULE.match(stripped):
             tail = tail[:index]
             break
         if stripped in (">", "›", "❯") or stripped.startswith(("› ", "❯ ")):
+            tail = tail[:index]
+            break
+    # 這一輪的收尾摘要(Claude 的「✻ … for 5s」、Codex 的「Worked for 8s」)和它下面的狀態列
+    for index, line in enumerate(tail):
+        if _TURN_DONE.match(line.strip()):
             tail = tail[:index]
             break
     # 回答前它可能先想、先查:收起來的思考是標題加一行摘要,工具呼叫一行一個
@@ -839,10 +889,14 @@ def _after_tag(screen: str, tag: str, body: str = "") -> str:
             start = index + 2
         elif _ACTIVITY.match(stripped):
             start = index + 1
-    return "\n".join(tail[start:]).strip()
+    reply = "\n".join(tail[start:]).strip()
+    # 回答本身的項目符號(Claude 的 ●、Codex 的 •)不是內容
+    return re.sub(r"^[●•] ", "", reply)
 
 
-_ACTIVITY = re.compile(r"^(● \w+\(.*\)( \(ctrl\+o to expand\))?|⎿.*)$")
+_ACTIVITY = re.compile(r"^(● \w+\(.*\)( \(ctrl\+o to expand\))?|⎿.*|▸ Worked for .*)$")
+_RULE = re.compile(r"^[─━═-]{10,}")
+_TURN_DONE = re.compile(r"^(✻ \S+ for \d|Worked for \d|└ Tip: )")
 
 
 def send_herdr(peer: Peer, body: str, tag: str, wait: float) -> str:
@@ -850,7 +904,8 @@ def send_herdr(peer: Peer, body: str, tag: str, wait: float) -> str:
     args = ["agent", "prompt", peer.id, body]
     if wait > 0:
         args += ["--wait", "--timeout", str(int(wait * 1000))]
-    result = _herdr(*args, timeout=(wait + 30) if wait > 0 else 30)
+    remote = {"machine": peer.machine} if peer.machine else {}
+    result = _herdr(*args, timeout=(wait + 30) if wait > 0 else 30, **remote)
     if result is None:
         raise MessagingError("herdr 沒有回應;確認 herdr 在跑(herdr status)")
     error = result.get("error")
@@ -858,17 +913,20 @@ def send_herdr(peer: Peer, body: str, tag: str, wait: float) -> str:
         raise MessagingError(f"herdr:{error.get('message') or error.get('code')}")
     if wait <= 0:
         return ""
-    read = _herdr_text("agent", "read", peer.id, "--source", "recent-unwrapped", "--lines", "200")
+    read = _herdr_text(
+        "agent", "read", peer.id, "--source", "recent-unwrapped", "--lines", "200", **remote,
+    )
     return _after_tag(read, tag, body)
 
 
-def _herdr_text(*args: str) -> str:
+def _herdr_text(*args: str, machine: str = "") -> str:
     binary = shutil.which("herdr")
     if binary is None:
         return ""
+    target = ["--machine", machine] if machine else []
     try:
         done = subprocess.run(
-            [binary, *args], capture_output=True, text=True, encoding="utf-8",
+            [binary, *target, *args], capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=30, check=False,
         )
     except (OSError, subprocess.SubprocessError):
@@ -886,8 +944,14 @@ def send(
     if peer.unreachable:
         raise MessagingError(f"{peer.label} 收不到訊息:{peer.unreachable}")
     sender = sender.strip() or sender_name()
+    if peer.via != "herdr" and peer.pane and (peer.tool != "claude" or wait > 0):
+        # Codex 自己的管道讀不回回覆(list_turns 還沒開放),Claude 的 channel 不回覆;
+        # 它在 herdr 窗格裡,就跟其他工具一樣打字進去、讀畫面
+        peer = replace(peer, id=peer.pane, via="herdr", account="herdr")
     if peer.via == "herdr":
-        body, tag = compose(text, sender, reply_as=peer.label if _can_receive(sender) else "")
+        # 遠端那台的 acg 找不到這台的寄件人:不附回覆指令,要回覆就用 --wait 讀畫面
+        reachable = not peer.machine and _can_receive(sender)
+        body, tag = compose(text, sender, reply_as=peer.label if reachable else "")
         return peer, send_herdr(peer, body, tag, wait)
     if peer.tool == "claude":
         # channel 會把寄件人放進標籤屬性,內容不必再包一層

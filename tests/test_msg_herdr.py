@@ -290,3 +290,102 @@ def test_the_herdr_session_is_the_one_herdr_itself_would_use(
     monkeypatch.setattr(messaging, "_herdr", lambda *a, timeout=10.0: sessions)
 
     assert messaging._herdr_socket() == expected
+
+
+def test_a_codex_in_a_herdr_pane_is_reached_through_herdr(herdr, monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-12-06: Codex's own channel delivered, then --wait failed on list_turns."""
+    thread = messaging.Peer("codex", "01a10f73-cf7a-7a91-84c8-595668f1e519", "", "set", "/w", "idle")
+    monkeypatch.setattr(messaging, "codex_peers", lambda: [thread])
+    monkeypatch.setattr(messaging, "_codex_clients", lambda socket_path: [("w1:p2", 1791260609.79)])
+    idle = {"result": {"agents": [
+        {"agent": "codex", "agent_status": "idle", "cwd": "/w", "pane_id": "w1:p2"},
+    ]}}
+    calls: list = []
+
+    def fake(*args, timeout=10.0):
+        calls.append(args)
+        return idle if args[:2] == ("agent", "list") else {"result": {}}
+
+    monkeypatch.setattr(messaging, "_herdr", fake)
+    monkeypatch.setattr(messaging, "send_codex", lambda *a: pytest.fail("used Codex's own channel"))
+    monkeypatch.setattr(messaging, "_herdr_text", lambda *a: "")
+
+    peer, _reply = messaging.send("w1:p2", "hello", wait=30, sender="tester")
+
+    assert peer.via == "herdr"
+    assert next(call for call in calls if call[:2] == ("agent", "prompt"))[2] == "w1:p2"
+
+
+def test_a_herdr_message_says_it_is_not_the_user_typing() -> None:
+    body, tag = messaging.compose("hello", "tester")
+
+    assert f"#{tag}" in body.splitlines()[0]
+    assert "不是使用者本人輸入" in body.splitlines()[0]
+
+
+CLAUDE_SCREEN = """❯ [acg 訊息 #abc123,來自 tester]
+  Reply with: got it
+  ⎿  10 agent types available
+
+● got it, Claude Code
+
+  word
+
+✻ Sautéed for 5s · done 4:49 PM
+                                                                        [ console ] [-]
+
+──────────────────────────────────────────────────────────────── some-session ─
+❯
+────────────────────────────────────────────────────────────────────────────────
+  Model | 89% left
+"""
+
+CODEX_SCREEN = """› [acg 訊息 #abc123,來自 tester]
+  Reply with: got it
+• got it
+  word
+  Worked for 8s • 4:48 PM
+  └ Tip: Use /rename with no arguments to get a suggested name.
+› Ask Codex to do anything
+  model · Context 95% left
+"""
+
+
+@pytest.mark.parametrize("screen", [CLAUDE_SCREEN, CODEX_SCREEN], ids=["claude", "codex"])
+def test_a_reply_ends_before_the_turn_summary_and_status_lines(screen: str) -> None:
+    reply = messaging._after_tag(screen, "abc123", "[acg 訊息 #abc123]\nReply with: got it")
+
+    assert reply.splitlines()[0].startswith("got it")
+    assert reply.splitlines()[-1].strip() == "word"
+
+
+def test_an_agent_on_a_saved_machine_is_reached_with_its_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list = []
+
+    def fake(*args, timeout=10.0, machine=""):
+        calls.append((machine, args))
+        if args[:2] == ("agent", "list"):
+            return {"result": {"agents": [
+                {"agent": "codex", "agent_status": "idle", "cwd": "/h", "name": "far", "pane_id": "w1:p1"},
+            ]}}
+        return {"result": {}}
+
+    monkeypatch.setattr(messaging, "_herdr", fake)
+    monkeypatch.setattr(messaging, "herdr_machines", lambda: ["box"])
+    monkeypatch.setattr(messaging, "_herdr_text", lambda *a, machine="": "")
+    monkeypatch.setattr(messaging, "list_peers", lambda: pytest.fail("listed this machine"))
+
+    peer, _reply = messaging.send("w1:p1@box", "hello", sender="tester")
+
+    assert (peer.machine, peer.label) == ("box", "far@box")
+    machine, prompt = next(call for call in calls if call[1][:2] == ("agent", "prompt"))
+    assert machine == "box"
+    # 遠端那台找不到這台的寄件人:不附回覆指令
+    assert "acg msg send" not in prompt[3]
+    assert messaging.resolve("far@box").id == "w1:p1"
+
+
+def test_a_pane_id_without_a_saved_machine_stays_local(herdr, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(messaging, "herdr_machines", lambda: ["box"])
+    with pytest.raises(messaging.MessagingError, match="找不到"):
+        messaging.resolve("w1:p1@elsewhere")

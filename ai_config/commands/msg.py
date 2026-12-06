@@ -8,13 +8,15 @@ from ..console import log_error, log_info, log_success
 from ..paths import ENTRYPOINT
 
 _USAGE = (
-    "Usage: {entry} msg list | setup [--print] | send <名稱、id 或 pid> <訊息> [--wait [秒]] [--from <我的名稱>]"
+    "Usage: {entry} msg list [--remote] | setup [--print] | "
+    "send <名稱、id、pid 或 窗格@機器> <訊息> [--wait [秒]] [--from <我的名稱>]"
 )
 _DEFAULT_WAIT = 300.0
 
 
-def _list() -> int:
-    peers = messaging.list_peers()
+def _list(remote: bool = False) -> int:
+    # 遠端機器要連 SSH:只有明講 --remote 才列
+    peers = [*messaging.list_peers(), *(messaging.remote_peers() if remote else [])]
     if not peers:
         log_info("沒有找到在線上的 session")
         log_info("Codex 與 Antigravity 要在 herdr 的窗格裡開才收得到")
@@ -29,6 +31,8 @@ def _list() -> int:
         ident = f"{peer.id[:13]} pid {peer.pid}" if peer.id in shared and peer.pid else peer.id[:13]
         if peer.pane:
             ident += f" · herdr {peer.pane}"
+        if peer.machine:
+            ident = f"{peer.id}@{peer.machine}"
         print(f"  {mark} {tool:<10} {name}  [{ident}]  {peer.status}{where}")
     if any(peer.unreachable for peer in peers):
         log_info("● 收得到訊息;○ 目前收不到,送給它會說明原因")
@@ -127,8 +131,8 @@ def run_msg(args: list) -> int:
         log_info(_USAGE.format(entry=ENTRYPOINT))
         return 0
     try:
-        if action == "list" and len(args) <= 1:
-            return _list()
+        if action == "list" and args[1:] in ([], ["--remote"]):
+            return _list(remote=args[1:] == ["--remote"])
         if action == "setup" and args[1:] in ([], ["--print"]):
             return _setup(print_only=args[1:] == ["--print"])
         if action == "send":
