@@ -16,7 +16,10 @@ _DEFAULT_WAIT = 300.0
 
 def _list(remote: bool = False) -> int:
     # 遠端機器要連 SSH:只有明講 --remote 才列
-    peers = [*messaging.list_peers(), *(messaging.remote_peers() if remote else [])]
+    far, silent = messaging.remote_peers() if remote else ([], [])
+    for machine in silent:
+        log_info(f"{machine} 沒有回應(herdr 存的 SSH 機器);用 herdr machine status 檢查")
+    peers = [*messaging.list_peers(), *far]
     if not peers:
         log_info("沒有找到在線上的 session")
         log_info("Codex 與 Antigravity 要在 herdr 的窗格裡開才收得到")
