@@ -70,6 +70,23 @@ def sync_skills(src_skills: Path, dst_skills: Path) -> None:
                 shutil.copy2(entry, dst_skill / entry.name)
 
 
+# `acg share` 只搬這些項目
+SHARED_ITEMS = ("SKILL.md", "examples", "references", "scripts", "agents")
+
+
+def copy_shared_items(source: Path, dest: Path) -> int:
+    copied = 0
+    for item in SHARED_ITEMS:
+        src = source / item
+        if src.is_file():
+            shutil.copy2(src, dest / item)
+            copied += 1
+        elif src.is_dir():
+            shutil.copytree(src, dest / item)
+            copied += sum(1 for f in (dest / item).rglob("*") if f.is_file())
+    return copied
+
+
 def sync_shared_skills(tool: str, dst_skills: Path) -> None:
     """Project shared skills (claude/shared/{both,<tool>}) into a tool's skills
     dir. Source is ALWAYS the repo, never live ~/.claude/."""
