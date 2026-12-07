@@ -116,6 +116,8 @@ Write-Host '== switching versions'
 $releases = Invoke-RestMethod -UseBasicParsing -Uri 'https://api.github.com/repos/CSL426/ai-config/releases?per_page=5'
 $old = @($releases | ForEach-Object { $_.tag_name -replace '^v', '' } | Where-Object { $_ -ne $Active })[0]
 Write-Host "  downgrade target: $old"
+# The local build is installed through these for the whole script; the downgrade must download
+Remove-Item Env:AI_CONFIG_BINARY_PATH, Env:AI_CONFIG_LAUNCHER_PATH -ErrorAction SilentlyContinue
 & $Entry update $old *> "$Root\down.log"
 if (-not ((& $Entry --version) -like "*$old*")) {
     # This step downloads that release and CI sometimes drops here: retry this step once
@@ -125,6 +127,7 @@ if (-not ((& $Entry --version) -like "*$old*")) {
 Check "pinned downgrade to the previous release $old succeeds" { (& $Entry --version) -like "*$old*" -and (Get-Content "$Versions\active" -Raw).Trim() -eq $old }
 Check 'launcher still on PATH after the switch' { (Get-Item $Entry).Length -lt 4MB }
 # Switch back with this build's code
+$env:AI_CONFIG_BINARY_PATH = $Zip; $env:AI_CONFIG_LAUNCHER_PATH = $LauncherFile
 & "$Versions\$Active\app\ai-config.exe" update $Active *> "$Root\switch-back.log"
 Check "switch back to $Active with the new code" { (Get-Content "$Versions\active" -Raw).Trim() -eq $Active -and (& $Entry --version) -like "*$Active*" -and (Get-Item $Entry).Length -lt 4MB }
 
