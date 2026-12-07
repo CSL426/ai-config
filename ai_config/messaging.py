@@ -585,9 +585,9 @@ def _herdr_agents(machine: str = "") -> "list | None":
     """herdr_peers, but None when that machine's herdr did not answer at all."""
     remote = {"machine": machine} if machine else {}
     listed = _herdr("agent", "list", timeout=10.0 if machine else 5.0, **remote)
-    if listed is None:
+    if listed is None or "error" in listed:
         return None
-    agents = (listed or {}).get("result", {}).get("agents", [])
+    agents = listed.get("result", {}).get("agents", [])
     peers = []
     for agent in agents if isinstance(agents, list) else []:
         if not isinstance(agent, dict) or not agent.get("pane_id"):
@@ -696,7 +696,10 @@ def resolve(target: str, peers: "list | None" = None) -> Peer:
     peers = list_peers() if peers is None else peers
     named_here = [p for p in peers if target in {p.name, p.pane_name} - {""}]
     if local and machine and not named_here and machine in herdr_machines():
-        found = [p for p in herdr_peers(machine) if local in {p.id, p.name} - {""}]
+        listed = _herdr_agents(machine)
+        if listed is None:
+            raise MessagingError(f"連不到 {machine} 的 herdr;用 herdr machine status 檢查")
+        found = [p for p in listed if local in {p.id, p.name} - {""}]
         if len(found) == 1:
             return found[0]
         if not found:
@@ -920,16 +923,22 @@ _TURN_DONE = re.compile(r"^(?:✻ \S+ for \d+[smh](?: \d+s)? · |Worked for \d+[
 
 def send_herdr(peer: Peer, body: str, tag: str, wait: float) -> str:
     """Have herdr type the message into the agent's pane; with wait, read its reply."""
-    if wait > 0 and peer.status == "working":
-        # 打進忙碌中的終端機會排隊;herdr 的 --wait 卻可能把正在跑的那一輪當成回覆
-        raise MessagingError(f"{peer.label} 正在忙;等它停下再送,或不加 --wait")
+    remote = {"machine": peer.machine} if peer.machine else {}
+    if wait > 0:
+        # 列表的狀態可能已經舊了:送之前再問一次。打進忙碌中的終端機會排隊,
+        # herdr 的 --wait 卻可能把正在跑的那一輪當成回覆
+        now = (_herdr("agent", "get", peer.id, timeout=10.0, **remote) or {}).get("result", {})
+        status = (now.get("agent") or {}).get("agent_status", peer.status) if isinstance(now, dict) else peer.status
+        if status == "working":
+            raise MessagingError(f"{peer.label} 正在忙;等它停下再送,或不加 --wait")
     args = ["agent", "prompt", peer.id, body]
     if wait > 0:
         args += ["--wait", "--timeout", str(int(wait * 1000))]
-    remote = {"machine": peer.machine} if peer.machine else {}
     result = _herdr(*args, timeout=(wait + 30) if wait > 0 else 30, **remote)
     if result is None:
-        raise MessagingError("herdr 沒有回應;確認 herdr 在跑(herdr status)")
+        where = f"{peer.machine} 的 herdr(或連過去的 SSH)" if peer.machine else "herdr(herdr status)"
+        # 逾時不代表沒送到:重送前先看對方畫面,免得同一件事做兩次
+        raise MessagingError(f"{where} 沒有回應;訊息可能已經送到,重送前先看對方畫面")
     error = result.get("error")
     if isinstance(error, dict):
         raise MessagingError(f"herdr:{error.get('message') or error.get('code')}")

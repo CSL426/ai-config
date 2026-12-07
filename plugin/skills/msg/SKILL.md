@@ -3,7 +3,7 @@ name: msg
 description: 傳話給另一個正在跑的 Codex / Claude session,或列出 Claude、Codex、Antigravity 誰在線上
 argument-hint: '[名稱、id、pid 或 窗格@機器] [訊息]'
 disable-model-invocation: true
-allowed-tools: Bash(acg msg list), Bash(ai-config msg list)
+allowed-tools: Bash(acg msg list), Bash(ai-config msg list), Bash(acg msg list --remote), Bash(ai-config msg list --remote)
 ---
 
 # msg:傳話給另一個正在跑的 session

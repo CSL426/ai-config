@@ -450,7 +450,10 @@ checks the box again, then types `/acg:pickup` (with the thread when the
 session has no name). It refuses outside herdr, for an agent that is not
 Claude, and when no thread is waiting (this session's own, or the named one
 is missing or already taken); when it cannot go on it types nothing more and
-leaves a line in acg's hook log. It is for continuing in the same pane: a
+leaves a line in acg's hook log. One restart runs per pane at a time, the
+thread is checked again right before `/clear`, and each command is typed
+only after re-reading that the pane holds the expected conversation. It is
+for continuing in the same pane: a
 thread meant for another session would be claimed back by this one.
 Inside a Claude session a thread belongs to the project the session was
 started in (read from Claude Code's session record), not the directory its
@@ -539,8 +542,10 @@ listens on a named pipe; listing and sending work the same way.
   through herdr when it is a Codex addressed by its pane id or herdr name
   (Codex's own channel cannot read a reply back; addressed by its thread it
   keeps that channel, since the pane is matched only by start time), or a
-  Claude when `--wait` is asked (its channel does not answer). `--wait` on an
-  agent that is still working is refused before anything is typed.
+  Claude when `--wait` is asked (its channel does not answer). Through herdr,
+  `--wait` on an agent that is still working (asked again right before
+  sending) is refused before anything is typed; a herdr timeout says the
+  message may already have arrived.
 - Other machines: `herdr machine add <ssh target> --label <label>` saves an
   SSH machine in herdr; `{entrypoint} msg list --remote` then also lists the
   agents in its herdr panes as `<pane>@<label>`, and `msg send
