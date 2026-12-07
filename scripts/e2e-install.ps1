@@ -110,20 +110,21 @@ Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host '== switching versions'
-# 退回上一個還存在的 release(走那一版自己的安裝腳本),再切回來。以前固定用 1.0.97 測
-# 單檔版遷移成資料夾版;所有機器都已遷移，那個 release 也因定期清理而不在了(Linux 版在 #106 已改)
+# Downgrade to the newest other release (through that release's own installer) and back.
+# This used to download 1.0.97 to test the onefile-to-onedir migration; every machine has
+# migrated and that release was pruned (the Linux script changed the same way in #106).
 $releases = Invoke-RestMethod -UseBasicParsing -Uri 'https://api.github.com/repos/CSL426/ai-config/releases?per_page=5'
 $old = @($releases | ForEach-Object { $_.tag_name -replace '^v', '' } | Where-Object { $_ -ne $Active })[0]
 Write-Host "  downgrade target: $old"
 & $Entry update $old *> "$Root\down.log"
 if (-not ((& $Entry --version) -like "*$old*")) {
-    # 這一步要從網路下載那一版,CI 偶爾在這裡斷線;只重試這一步，而且只一次
+    # This step downloads that release and CI sometimes drops here: retry this step once
     Start-Sleep -Seconds 15
     & $Entry update $old *> "$Root\down-retry.log"
 }
 Check "pinned downgrade to the previous release $old succeeds" { (& $Entry --version) -like "*$old*" -and (Get-Content "$Versions\active" -Raw).Trim() -eq $old }
 Check 'launcher still on PATH after the switch' { (Get-Item $Entry).Length -lt 4MB }
-# 用這次建置的新程式切回來
+# Switch back with this build's code
 & "$Versions\$Active\app\ai-config.exe" update $Active *> "$Root\switch-back.log"
 Check "switch back to $Active with the new code" { (Get-Content "$Versions\active" -Raw).Trim() -eq $Active -and (& $Entry --version) -like "*$Active*" -and (Get-Item $Entry).Length -lt 4MB }
 
