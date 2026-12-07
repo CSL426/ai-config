@@ -254,6 +254,20 @@ def _announce_failed_autoupdate(value: dict) -> None:
     )
 
 
+def _session_name(value: dict) -> None:
+    """Remind an unnamed long-running session to take a name; keep herdr's pane name in step."""
+    from . import session_naming
+
+    try:
+        line = session_naming.nudge(value)
+        if line:
+            print(line)
+        session_naming.sync_herdr(value)
+    except (OSError, ValueError):
+        # 取名只是提醒,失敗不能擋住日誌入口的修復
+        pass
+
+
 def _announce_failed_repos(value: dict) -> None:
     """A repo the nightly sync stopped on stays stopped until someone looks."""
     if value.get("hook_event_name") != "SessionStart":
@@ -291,6 +305,7 @@ def run(args: list[str]) -> int:
         _announce_held_notes(value)
         _announce_failed_autoupdate(value)
         _announce_failed_repos(value)
+        _session_name(value)
         root = Path(value["cwd"])
         if not root.is_absolute() or not root.is_dir():
             return 0

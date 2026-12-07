@@ -73,9 +73,13 @@ def schedule(thread: str = "") -> str:
         raise RestartError(f"herdr 讀不到窗格 {pane} 的 Claude session;請自己 /clear")
     _require_pending(thread)
     _take_lock(pane)
-    environment = dict(os.environ)
     # 清空前要確認窗格裡還是寫交接的這段對話:等的時候使用者可能 /exit 又 resume 了別段
-    args = [COMMAND, pane, session, thread]
+    return spawn([COMMAND, pane, session, thread], pane)
+
+
+def spawn(args: list, pane: str) -> str:
+    """Start acg's hidden command `args` detached; frees the pane's lock if it cannot start."""
+    environment = dict(os.environ)
     if getattr(sys, "frozen", False):
         command, cwd = [sys.executable, *args], os.path.expanduser("~")
         # 單檔版:父行程結束會刪掉解壓目錄,子行程要自己解一份

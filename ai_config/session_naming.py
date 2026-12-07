@@ -1,0 +1,198 @@
+"""Naming the long-running Claude sessions, and keeping herdr's pane name in step.
+
+A project usually has at least one session that runs for days; that one is
+a colleague, worth a name. A one-off task or a subagent is not. Handoffs tie
+a thread to the session's name, and herdr shows the pane's name, so the two
+should agree. Claude Code has no setting or hook output that names a
+session: it takes `/rename <name>` typed in, which herdr can do for a
+session in its pane once the turn is over.
+"""
+
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+from .paths import CLAUDE_HOME
+
+# 第一則就提醒:這個專案還沒有取名的長期 session;已經有的話,聊到第幾則還沒取名再提醒
+NUDGE_WHEN_FIRST = 1
+NUDGE_WHEN_OTHERS = 10
+MAX_NAME = 40
+_NAME = re.compile(r"^[^\s/\\\x00-\x1f][^\x00-\x1f]*$")
+
+
+def _records() -> list:
+    """(pid, record) for each Claude session record whose process is alive."""
+    root = CLAUDE_HOME / "sessions"
+    found = []
+    for path in root.glob("*.json") if root.is_dir() else []:
+        try:
+            pid = int(path.stem)
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict) and _alive(pid):
+            found.append((pid, record))
+    return found
+
+
+def _alive(pid: int) -> bool:
+    if sys.platform == "win32":
+        return True  # 記錄檔在 Windows 上由 Claude Code 自己清;判斷不了就當它還在
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def record_of(session_id: str) -> dict:
+    for _pid, record in _records():
+        if record.get("sessionId") == session_id:
+            return record
+    return {}
+
+
+def chosen_name(record: dict) -> str:
+    """The name someone gave the session; "" for none or Claude Code's default.
+
+    An unnamed session gets a display name from its directory and a short
+    suffix (ai-config-46): that is not a name anyone chose.
+    """
+    name = str(record.get("name") or "").strip()
+    folder = Path(str(record.get("cwd") or "")).name
+    if not name or (folder and re.fullmatch(rf"{re.escape(folder)}-[0-9a-f]{{1,6}}", name)):
+        return ""
+    return name
+
+
+def _named_elsewhere(record: dict) -> bool:
+    """Another live, named, interactive session in the same project."""
+    return any(
+        other.get("sessionId") != record.get("sessionId")
+        and other.get("cwd") == record.get("cwd")
+        and chosen_name(other)
+        and other.get("kind", "interactive") == "interactive"
+        for _pid, other in _records()
+    )
+
+
+def _count_path(session_id: str) -> Path:
+    from .autoupdate import state_dir
+
+    return state_dir() / "session-prompts" / f"{re.sub(r'[^A-Za-z0-9-]', '_', session_id)}.count"
+
+
+def _prompt_number(session_id: str) -> int:
+    path = _count_path(session_id)
+    try:
+        seen = int(path.read_text(encoding="utf-8").strip() or "0")
+    except (OSError, ValueError):
+        seen = 0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(str(seen + 1), encoding="utf-8")
+    return seen + 1
+
+
+def nudge(value: dict) -> str:
+    """What to tell an unnamed long-running session, once or twice; "" otherwise."""
+    if value.get("hook_event_name") != "UserPromptSubmit":
+        return ""
+    session_id = str(value.get("session_id") or "")
+    record = record_of(session_id) if session_id else {}
+    if not record or record.get("kind", "interactive") != "interactive":
+        return ""
+    if record.get("entrypoint", "cli") != "cli" or chosen_name(record):
+        return ""
+    others = _named_elsewhere(record)
+    number = _prompt_number(session_id)
+    if number != (NUDGE_WHEN_OTHERS if others else NUDGE_WHEN_FIRST):
+        return ""
+    project = Path(str(record.get("cwd") or ".")).name
+    how = "acg memory handoff name <名稱>"
+    if others:
+        return (
+            f"acg:這個 session 還沒有名字,{project} 已經有取了名的長期 session。這個若也會持續好幾天"
+            f"(不是一次性的小任務或測試),用 `{how}` 取一個工作線名稱;臨時的不用取。"
+        )
+    return (
+        f"acg:這個 session 還沒有名字,{project} 目前也沒有取了名的長期 session,這個很可能就是。"
+        f"它若會持續好幾天,用 `{how}` 取名(例如 {project}-main,或照它在做的工作線命名);"
+        "只是一次性的小任務、子 agent 或測試就不用取。"
+    )
+
+
+def sync_herdr(value: dict) -> None:
+    """Give the herdr pane the session's name when they differ."""
+    pane = os.environ.get("HERDR_PANE_ID", "").strip()
+    session_id = str(value.get("session_id") or "")
+    if not pane or not session_id:
+        return
+    name = chosen_name(record_of(session_id))
+    if not name:
+        return
+    from .messaging import _herdr
+
+    agent = ((_herdr("agent", "get", pane, timeout=5.0) or {}).get("result") or {}).get("agent")
+    if not isinstance(agent, dict) or agent.get("agent") != "claude" or agent.get("name") == name:
+        return
+    _herdr("agent", "rename", pane, name, timeout=5.0)
+
+
+def valid(name: str) -> str:
+    """The name, or "" when it would not work as a session and pane name."""
+    name = name.strip()
+    if not name or len(name) > MAX_NAME or not _NAME.match(name):
+        return ""
+    return name
+
+
+def rename_now(pane: str, session: str, name: str) -> None:
+    """The detached half: once the turn ends, type /rename and name the pane."""
+    from . import handoff_restart as hr
+    from .messaging import _herdr
+
+    agent = hr._wait_stopped(pane, hr.TURN_LIMIT)
+    if agent.get("agent") != "claude" or hr._session(agent) != session:
+        raise hr.RestartError(f"窗格 {pane} 裡已經不是要取名的那段對話;沒有改名")
+    hr._box_empty(pane, "改名,請自己 /rename")
+    hr._still(pane, session)
+    hr._type(pane, f"/rename {name}")
+    _herdr("agent", "rename", pane, name, timeout=10.0)
+
+
+COMMAND = "__session-rename"
+
+
+def schedule(name: str) -> str:
+    """Name this session: through herdr when in a pane; returns the pane, "" outside herdr."""
+    from . import handoff_restart as hr
+
+    pane = os.environ.get("HERDR_PANE_ID", "").strip()
+    if not pane:
+        return ""
+    agent = hr._agent(pane)
+    if agent.get("agent") != "claude" or not hr._session(agent):
+        return ""
+    hr._take_lock(pane)
+    return hr.spawn([COMMAND, pane, hr._session(agent), name], pane)
+
+
+def run_detached(args: list[str]) -> int:
+    if len(args) != 3 or not valid(args[2]):
+        return 1
+    from . import handoff_restart as hr
+    from .shared_hooks import _log
+
+    try:
+        rename_now(*args)
+    except hr.RestartError as exc:
+        _log(COMMAND, str(exc))
+        return 1
+    finally:
+        hr._lock_path(args[0]).unlink(missing_ok=True)
+    return 0
