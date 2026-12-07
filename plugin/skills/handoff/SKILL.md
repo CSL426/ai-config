@@ -76,8 +76,9 @@ acg memory handoff write "<名稱>" "<內容>"
 
 ## 在 herdr 裡就自動清空接手
 
-使用者要交接(說「交接」或打 `/acg handoff`),而這個 session 跑在 herdr 窗格裡(環境變數
-`HERDR_PANE_ID` 有值)時，寫完交接接著執行:
+使用者要交接、而且是要**這個 session 清空後自己接回來**(說「交接」或打 `/acg handoff`,
+沒說要交給別的 session),而這個 session 跑在 herdr 窗格裡(環境變數 `HERDR_PANE_ID` 有值)時，
+寫完交接接著執行:
 
 ```
 acg memory handoff restart
@@ -86,7 +87,9 @@ acg memory handoff restart
 session 沒有名稱時要帶線名:`acg memory handoff restart "<名稱>"`。它會在這一輪結束後
 自己打 `/clear` 和 `/acg:pickup`,接手的那一輪照 pickup 的規則先跟使用者確認接手點才動工。
 告訴使用者這一輪結束後會自動清空並接手；輸入框有他打到一半的字就不會動作。
-context 快滿是你自己判斷要交接時，不要執行 restart:寫完交接告訴使用者，由他決定什麼時候清空。
+不要執行 restart 的情況：使用者要把這條線交給**別的** session 或別台機器(清空後這格會把線搶回來);
+context 快滿是你自己判斷要交接、使用者沒開口;`write` 失敗或被拒(例如線已經被接走)。
+這些情況寫完交接告訴使用者，由他決定什麼時候清空。
 
 不在 herdr 裡，或 restart 失敗時，把結果回報給使用者，告訴他可以 `/clear`,
 之後打 `/acg pickup` 或說「接著做」就能接回來。

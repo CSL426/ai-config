@@ -439,11 +439,14 @@ from, and `write` mentions the session's other open threads so a renamed
 topic is not left behind as a second one), `handoff done <thread>` to close one nobody will pick up.
 A Claude session running in a herdr pane can finish the cycle itself:
 `handoff restart [thread]` starts a detached process that waits until the
-turn has ended, checks the pane's input box holds no draft, types `/clear`,
-waits for the new conversation, then types `/acg:pickup` (with the thread
-when the session has no name). It refuses outside herdr, for an agent that
-is not Claude, and when this session left no thread; when it cannot go on
-it types nothing more and leaves a line in acg's hook log.
+turn has ended, checks the pane still holds the same conversation and its
+input box holds no draft, types `/clear`, waits for a new conversation id,
+checks the box again, then types `/acg:pickup` (with the thread when the
+session has no name). It refuses outside herdr, for an agent that is not
+Claude, and when no thread is waiting (this session's own, or the named one
+is missing or already taken); when it cannot go on it types nothing more and
+leaves a line in acg's hook log. It is for continuing in the same pane: a
+thread meant for another session would be claimed back by this one.
 Inside a Claude session a thread belongs to the project the session was
 started in (read from Claude Code's session record), not the directory its
 shell has moved to, e.g. a repository cloned inside the workspace; `write`

@@ -8,6 +8,7 @@ it, and /clear would not run), then types the two commands.
 """
 
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -23,6 +24,7 @@ QUIET_POLLS = 2
 TURN_LIMIT = 1800.0
 STEP_LIMIT = 120.0
 _STOPPED = {"idle", "done"}
+_RULE = re.compile(r"^[─━═]{10,}")
 
 
 class RestartError(Exception):
@@ -59,21 +61,25 @@ def schedule(thread: str = "") -> str:
     agent = _agent(pane)
     if agent.get("agent") != "claude":
         raise RestartError(f"herdr 窗格 {pane} 裡不是 Claude Code;只有 Claude 能這樣清空接手")
-    if not thread:
-        from . import handoff as hand
-
-        if not hand.own_threads():
-            raise RestartError("這個 session 沒有待接的交接;先寫交接再清空")
+    session = _session(agent)
+    if not session:
+        raise RestartError(f"herdr 讀不到窗格 {pane} 的 Claude session;請自己 /clear")
+    _require_pending(thread)
     pickup = pickup_command(thread)
+    environment = dict(os.environ)
+    # 清空前要確認窗格裡還是寫交接的這段對話:等的時候使用者可能 /exit 又 resume 了別段
+    args = [COMMAND, pane, session, pickup]
     if getattr(sys, "frozen", False):
-        command, cwd = [sys.executable, COMMAND, pane, pickup], os.path.expanduser("~")
+        command, cwd = [sys.executable, *args], os.path.expanduser("~")
+        # 單檔版:父行程結束會刪掉解壓目錄,子行程要自己解一份
+        environment["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
     else:
         # 從原始碼跑時:在這份套件的上一層執行,`-m ai_config` 才會是同一份,不是使用者站著的那個 repo
-        command = [sys.executable, "-m", "ai_config", COMMAND, pane, pickup]
+        command = [sys.executable, "-m", "ai_config", *args]
         cwd = str(Path(__file__).resolve().parent.parent)
     kwargs: dict = {
         "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
-        "stdin": subprocess.DEVNULL, "cwd": cwd,
+        "stdin": subprocess.DEVNULL, "cwd": cwd, "env": environment,
     }
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS
@@ -81,6 +87,22 @@ def schedule(thread: str = "") -> str:
         kwargs["start_new_session"] = True
     subprocess.Popen(command, **kwargs)
     return pane
+
+
+def _require_pending(thread: str) -> None:
+    """Refuse to clear when there is nothing waiting to be picked up."""
+    from . import handoff as hand
+
+    if not thread:
+        if not hand.own_threads():
+            raise RestartError("這個 session 沒有待接的交接;先寫交接再清空")
+        return
+    try:
+        note = hand._load_or_fail(thread)
+    except ValueError as exc:
+        raise RestartError(f"{exc};沒有清空") from exc
+    if note.state == hand.DONE:
+        raise RestartError(f"「{thread}」已經結案或被接走了;沒有清空")
 
 
 def _wait_stopped(pane: str, limit: float) -> dict:
@@ -99,12 +121,17 @@ def _wait_stopped(pane: str, limit: float) -> dict:
 
 
 def input_empty(screen: str) -> bool:
-    """Whether the last prompt line on the screen holds no draft."""
-    for line in reversed(screen.splitlines()):
-        stripped = line.strip()
-        if stripped.startswith("❯"):
-            return not stripped[1:].strip()
-    return False
+    """Whether the input box (the last prompt line and what follows it up to its rule) holds no draft."""
+    lines = screen.splitlines()
+    starts = [index for index, line in enumerate(lines) if line.strip().startswith("❯")]
+    if not starts:
+        return False
+    box = [lines[starts[-1]].strip()[1:]]
+    for line in lines[starts[-1] + 1:]:
+        if _RULE.match(line.strip()):
+            break
+        box.append(line)
+    return not any(part.strip() for part in box)
 
 
 def _type(pane: str, text: str) -> None:
@@ -116,30 +143,42 @@ def _type(pane: str, text: str) -> None:
     _herdr("pane", "send-keys", pane, "Enter", timeout=10.0)
 
 
-def restart(pane: str, pickup: str) -> None:
+def _box_empty(pane: str, what: str) -> None:
     from .messaging import _herdr_text
 
-    before = _session(_wait_stopped(pane, TURN_LIMIT))
     if not input_empty(_herdr_text("pane", "read", "--source", "visible", pane)):
-        raise RestartError(f"窗格 {pane} 的輸入框有還沒送出的字;沒有清空,請自己 /clear")
+        raise RestartError(f"窗格 {pane} 的輸入框有還沒送出的字;沒有{what}")
+
+
+def restart(pane: str, session: str, pickup: str) -> None:
+    agent = _wait_stopped(pane, TURN_LIMIT)
+    if agent.get("agent") != "claude" or _session(agent) != session:
+        raise RestartError(f"窗格 {pane} 裡已經不是寫交接的那段對話;沒有清空")
+    _box_empty(pane, "清空,請自己 /clear")
     _type(pane, CLEAR)
     deadline = time.monotonic() + STEP_LIMIT
-    while _session(_agent(pane)) == before:
+    while True:
+        # 讀失敗(空字串)不算換新:不然 /clear 沒生效也會接著打 pickup
+        now = _session(_agent(pane))
+        if now and now != session:
+            break
         if time.monotonic() > deadline:
             raise RestartError(f"窗格 {pane} 打了 {CLEAR} 但對話沒有換新;沒有接著 pickup")
         time.sleep(POLL_SECONDS)
     _wait_stopped(pane, STEP_LIMIT)
+    # 清空後使用者可能馬上開始打字:草稿會跟 pickup 黏成同一則送出
+    _box_empty(pane, f"打 {PICKUP},請自己接手")
     _type(pane, pickup)
 
 
 def run_detached(args: list[str]) -> int:
     """The detached half: wait for the turn to end, then clear and pick up."""
-    if len(args) != 2 or not args[1].startswith(PICKUP):
+    if len(args) != 3 or not args[2].startswith(PICKUP):
         return 1
     from .shared_hooks import _log
 
     try:
-        restart(args[0], args[1])
+        restart(*args)
     except RestartError as exc:
         _log(COMMAND, str(exc))
         return 1
