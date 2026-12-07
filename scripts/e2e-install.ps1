@@ -3,7 +3,7 @@
 # with USERPROFILE pointed at it, so the machine's own install, PATH, profile
 # and ~/.claude are never touched. CI runs it with -NoGui; on a real machine
 # run it without, and it also opens and closes the desktop window a few times.
-# Needs network: the migration step downloads the 1.0.97 release.
+# Needs network: it downgrades to the previous release and back.
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\e2e-install.ps1 `
 #          -Archive <zip> -Launcher <launcher exe> -Portable <acg.exe> -Installer install.ps1 [-NoGui]
 # Keep this file ASCII, like install.ps1.
@@ -109,48 +109,21 @@ $windows | Stop-Process -Force
 Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
 }
 
-Write-Host '== replacing a running onefile copy on PATH (the migration)'
-Remove-Item -Recurse -Force $Bin, $env:AI_CONFIG_SHARE_DIR
-New-Item -ItemType Directory -Force -Path $Bin | Out-Null
-# A real older onefile (a different version, so it does not share a version directory with this build)
-$ProgressPreference = 'SilentlyContinue'
-Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/CSL426/ai-config/releases/download/v1.0.97/ai-config-windows-x86_64.exe' -OutFile $Entry
-# Something must be running from the old path while the installer replaces it:
-# the desktop window on a real machine, a long hidden command in CI
-$running = if ($NoGui) {
-    # __channel reads its own console's input until closed
-    Start-Process $Entry -ArgumentList '__channel' -PassThru -WindowStyle Hidden
-} else {
-    Start-Process $Entry -ArgumentList 'gui', '--wait' -PassThru -WindowStyle Hidden
-}
-Start-Sleep -Seconds 8
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Root\install.ps1" *> "$Root\migrate.log"
-Check 'installer succeeds while the old exe runs' { $LASTEXITCODE -eq 0 }
-Check 'launcher replaced the running copy' { (Get-Item $Entry).Length -lt 4MB }
-Check 'the running old process was not interrupted' { -not $running.HasExited }
-Check 'the old copy was adopted into versions\1.0.97' { Test-Path "$Versions\1.0.97\ai-config.exe" }
-Check 'installer warned about the one-time exit error' { Select-String -Path "$Root\migrate.log" -Pattern 'decompressing' -Quiet }
-# A onefile build runs as two processes and the child may still report the
-# original path, so end everything started from under the scratch root
-$running | Stop-Process -Force -ErrorAction SilentlyContinue; Gui-Processes | Stop-Process -Force
-Get-CimInstance Win32_Process | Where-Object {
-    ("$($_.ExecutablePath)" -like "$Root*") -or ("$($_.CommandLine)" -like "*$Root*")
-} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-# A killed process releases its image a moment later; every start tries again
-$cleaned = $false
-for ($attempt = 0; $attempt -lt 10 -and -not $cleaned; $attempt++) {
-    Start-Sleep -Seconds 1
-    & $Entry version | Out-Null
-    $cleaned = @(Get-ChildItem "$Bin\ai-config.exe.old-*" -ErrorAction SilentlyContinue).Count -eq 0
-}
-Check 'the moved-aside copy is cleaned on a later start' { $cleaned }
-
 Write-Host '== switching versions'
-$adopted = '1.0.97'
-& $Entry update $adopted *> "$Root\switch.log"
-Check "switch to the adopted $adopted on disk, no download" { $LASTEXITCODE -eq 0 -and -not (Select-String -Path "$Root\switch.log" -Pattern 'Fetching|Downloading' -Quiet) -and ((Get-Content "$Versions\active" -Raw).Trim() -eq $adopted) }
+# 退回上一個還存在的 release(走那一版自己的安裝腳本),再切回來。以前固定用 1.0.97 測
+# 單檔版遷移成資料夾版;所有機器都已遷移，那個 release 也因定期清理而不在了(Linux 版在 #106 已改)
+$releases = Invoke-RestMethod -UseBasicParsing -Uri 'https://api.github.com/repos/CSL426/ai-config/releases?per_page=5'
+$old = @($releases | ForEach-Object { $_.tag_name -replace '^v', '' } | Where-Object { $_ -ne $Active })[0]
+Write-Host "  downgrade target: $old"
+& $Entry update $old *> "$Root\down.log"
+if (-not ((& $Entry --version) -like "*$old*")) {
+    # 這一步要從網路下載那一版,CI 偶爾在這裡斷線;只重試這一步，而且只一次
+    Start-Sleep -Seconds 15
+    & $Entry update $old *> "$Root\down-retry.log"
+}
+Check "pinned downgrade to the previous release $old succeeds" { (& $Entry --version) -like "*$old*" -and (Get-Content "$Versions\active" -Raw).Trim() -eq $old }
 Check 'launcher still on PATH after the switch' { (Get-Item $Entry).Length -lt 4MB }
-# Switch back with the new code: this build reports 1.0.98 like the release, so 1.0.97 would download the release instead
+# 用這次建置的新程式切回來
 & "$Versions\$Active\app\ai-config.exe" update $Active *> "$Root\switch-back.log"
 Check "switch back to $Active with the new code" { (Get-Content "$Versions\active" -Raw).Trim() -eq $Active -and (& $Entry --version) -like "*$Active*" -and (Get-Item $Entry).Length -lt 4MB }
 
