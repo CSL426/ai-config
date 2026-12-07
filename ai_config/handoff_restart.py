@@ -130,12 +130,16 @@ def _require_pending(thread: str) -> None:
     from . import handoff as hand
 
     if not thread:
-        if not hand.own_threads():
+        try:
+            waiting = hand.own_threads()
+        except (OSError, ValueError) as exc:
+            raise RestartError(f"{exc};沒有清空") from exc
+        if not waiting:
             raise RestartError("這個 session 沒有待接的交接;先寫交接再清空")
         return
     try:
         note = hand._load_or_fail(thread)
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         raise RestartError(f"{exc};沒有清空") from exc
     # 檔名是線名轉出來的:api-v2 和 api/v2 會落在同一個檔,要確定是同一條線
     if note.thread != thread:
@@ -211,6 +215,8 @@ def _still(pane: str, session: str) -> None:
     agent = _agent(pane)
     if agent.get("agent") != "claude" or _session(agent) != session:
         raise RestartError(f"窗格 {pane} 裡已經不是預期的那段對話;沒有再打字")
+    if agent.get("agent_status") not in _STOPPED:
+        raise RestartError(f"窗格 {pane} 又開始跑了;沒有再打字")
 
 
 def _box_empty(pane: str, what: str) -> None:

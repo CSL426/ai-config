@@ -22,7 +22,7 @@ def herdr(monkeypatch: pytest.MonkeyPatch) -> list:
         calls.append(args)
         if args[:2] == ("agent", "list"):
             return AGENTS
-        if args[:2] == ("agent", "prompt"):
+        if args[:2] in (("agent", "prompt"), ("agent", "get")):
             return {"result": {"agent": {"agent_status": "idle"}}}
         return None
 
@@ -304,6 +304,8 @@ def test_a_codex_in_a_herdr_pane_is_reached_through_herdr(herdr, monkeypatch: py
 
     def fake(*args, timeout=10.0):
         calls.append(args)
+        if args[:2] == ("agent", "get"):
+            return {"result": {"agent": {"agent_status": "idle"}}}
         return idle if args[:2] == ("agent", "list") else {"result": {}}
 
     monkeypatch.setattr(messaging, "_herdr", fake)
@@ -465,6 +467,7 @@ def test_waiting_on_a_busy_agent_is_refused_before_typing(monkeypatch: pytest.Mo
 
     def fake(*args, **kwargs):
         if args[:2] == ("agent", "get"):
+            assert args[2] == "w1:p1"
             return {"result": {"agent": {"agent_status": "working"}}}
         pytest.fail("typed into a busy pane")
 
@@ -493,3 +496,12 @@ def test_only_enabled_saved_machines_are_used(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(messaging.shutil, "which", lambda name: "/bin/herdr")
     monkeypatch.setattr(messaging.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, listed, ""))
     assert messaging.herdr_machines() == ["on"]
+
+
+def test_an_unreadable_status_is_not_taken_for_idle(monkeypatch: pytest.MonkeyPatch) -> None:
+    listed_idle = messaging.Peer("agy", "w1:p1", "a", "herdr", "/w", "idle", via="herdr")
+    monkeypatch.setattr(messaging, "_herdr", lambda *a, **k: (
+        {"error": {"code": "x"}} if a[:2] == ("agent", "get") else pytest.fail("typed")
+    ))
+    with pytest.raises(messaging.MessagingError, match="讀不到"):
+        messaging.send_herdr(listed_idle, "body", "abc123", wait=30)

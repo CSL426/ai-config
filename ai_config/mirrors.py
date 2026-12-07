@@ -101,22 +101,32 @@ def refresh_shared_both_copies() -> "list[str]":
         if _skill_tree(copy) == _skill_tree(skill):
             continue
         staging = Path(tempfile.mkdtemp(prefix="acg-shared-", dir=_staging_root()))
+        old = staging / "old"
+        keep = False
         try:
-            fresh, old = staging / "fresh", staging / "old"
+            fresh = staging / "fresh"
             mirror_dir(skill, fresh)
             copy.rename(old)
             try:
                 fresh.rename(copy)
             except OSError:
-                old.rename(copy)
+                try:
+                    old.rename(copy)
+                except OSError:
+                    # 放不回去:舊副本只剩暫存區這一份,不能跟著刪
+                    keep = True
                 raise
             changed.append(copy.name)
         except (OSError, RuntimeError) as exc:
-            log_warn(f"{rel} not refreshed, the old copy is kept: {exc}")
+            if keep:
+                log_warn(f"{rel} could not be restored; the old copy is in {tilde(old)}")
+            else:
+                log_warn(f"{rel} not refreshed, the old copy is kept: {exc}")
         finally:
-            shutil.rmtree(staging, ignore_errors=True)
-            if staging.exists():
-                log_warn(f"leftover staging folder, delete it by hand: {tilde(staging)}")
+            if not keep:
+                shutil.rmtree(staging, ignore_errors=True)
+                if staging.exists():
+                    log_warn(f"leftover staging folder, delete it by hand: {tilde(staging)}")
     return changed
 
 

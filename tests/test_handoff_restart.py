@@ -239,3 +239,18 @@ def test_a_refused_send_stops_before_enter(monkeypatch: pytest.MonkeyPatch) -> N
     with pytest.raises(hr.RestartError, match="沒能送出"):
         hr._type("w1:p1", "/clear")
     assert calls == [("pane", "send-text")]
+
+
+def test_the_detached_half_runs_a_valid_request_and_frees_the_pane(monkeypatch: pytest.MonkeyPatch) -> None:
+    ran: list = []
+    monkeypatch.setattr(hr, "restart", lambda pane, session, thread: ran.append((pane, session, thread)))
+    hr._lock_path("w1:p1").touch()
+    assert hr.run_detached(["w1:p1", "s1", ""]) == 0
+    assert ran == [("w1:p1", "s1", "")]
+    assert not hr._lock_path("w1:p1").exists()
+
+
+def test_a_pane_that_started_working_again_gets_nothing_typed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hr, "_agent", lambda pane: _agent("working"))
+    with pytest.raises(hr.RestartError, match="又開始跑"):
+        hr._still("w1:p1", "s1")

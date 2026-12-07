@@ -928,7 +928,10 @@ def send_herdr(peer: Peer, body: str, tag: str, wait: float) -> str:
         # 列表的狀態可能已經舊了:送之前再問一次。打進忙碌中的終端機會排隊,
         # herdr 的 --wait 卻可能把正在跑的那一輪當成回覆
         now = (_herdr("agent", "get", peer.id, timeout=10.0, **remote) or {}).get("result", {})
-        status = (now.get("agent") or {}).get("agent_status", peer.status) if isinstance(now, dict) else peer.status
+        agent = now.get("agent") if isinstance(now, dict) else None
+        if not isinstance(agent, dict):
+            raise MessagingError(f"讀不到 {peer.label} 現在的狀態;沒有送出")
+        status = agent.get("agent_status", "")
         if status == "working":
             raise MessagingError(f"{peer.label} 正在忙;等它停下再送,或不加 --wait")
     args = ["agent", "prompt", peer.id, body]
