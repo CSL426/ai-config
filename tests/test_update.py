@@ -741,6 +741,16 @@ def _fake_github(monkeypatch: pytest.MonkeyPatch, *replies: object) -> list:
     return seen
 
 
+@pytest.fixture(autouse=True)
+def _channel_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Each test gets its own channel setting, never this machine's."""
+    from ai_config.commands import update
+
+    path = tmp_path / "update-channel"
+    monkeypatch.setattr(update, "channel_path", lambda: path)
+    return path
+
+
 _API_REPLY = b'{"tag_name": "v1.0.9"}'
 _PAGE_URL = "https://github.com/CSL426/ai-config/releases/tag/v1.0.9"
 
@@ -863,3 +873,55 @@ def test_no_pause_after_the_last_api_attempt(monkeypatch: pytest.MonkeyPatch) ->
 
     assert update._latest_release_version() == "1.0.9"
     assert pauses == [5]
+
+
+_RELEASES_REPLY = (
+    b'[{"tag_name": "v1.0.9", "prerelease": false, "draft": false},'
+    b' {"tag_name": "v1.0.11", "prerelease": true, "draft": false},'
+    b' {"tag_name": "v1.0.12", "prerelease": true, "draft": true},'
+    b' {"tag_name": "v1.0.10", "prerelease": true, "draft": false}]'
+)
+
+
+def test_the_stable_channel_follows_githubs_latest(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ai_config.commands import update
+
+    seen = _fake_github(monkeypatch, _FakeResponse(_API_REPLY))
+    assert update.update_channel() == "stable"
+    assert update._latest_release_version() == "1.0.9"
+    assert seen[0][0].endswith("/releases/latest")
+
+
+def test_the_preview_channel_takes_the_highest_published_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config.commands import update
+
+    update.set_update_channel("preview")
+    seen = _fake_github(monkeypatch, _FakeResponse(_RELEASES_REPLY))
+    # 草稿不算;版號比大小,不看 API 回傳的順序
+    assert update._latest_release_version() == "1.0.11"
+    assert "/releases?per_page=" in seen[0][0]
+
+
+def test_preview_falls_back_to_stable_when_the_list_is_unreachable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config.commands import update
+
+    update.set_update_channel("preview")
+    _fake_github(
+        monkeypatch, URLError("timed out"), URLError("timed out"), _FakeResponse(url=_PAGE_URL),
+    )
+    assert update._latest_release_version() == "1.0.9"
+
+
+def test_an_unknown_channel_is_refused_and_a_broken_file_means_stable(
+    _channel_file: Path,
+) -> None:
+    from ai_config.commands import update
+
+    with pytest.raises(ValueError, match="stable, preview"):
+        update.set_update_channel("nightly")
+    _channel_file.write_text("garbage\n", encoding="utf-8")
+    assert update.update_channel() == "stable"
