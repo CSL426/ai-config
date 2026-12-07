@@ -142,7 +142,18 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
     if cmd == "update":
         if args[1:] in (["--help"], ["-h"]):
             # 不攔的話 --help 會被當成版本號,真的去下載一個叫 --help 的版本
-            log_info(f"Usage: {ENTRYPOINT} update [version]")
+            log_info(f"Usage: {ENTRYPOINT} update [version] | update channel [stable|preview]")
+            return 0
+        if args[1:2] == ["channel"] and len(args) <= 3:
+            from .commands.update import set_update_channel, update_channel
+
+            if len(args) == 3:
+                try:
+                    set_update_channel(args[2])
+                except ValueError as exc:
+                    log_error(str(exc))
+                    return 1
+            log_info(f"update channel: {update_channel()} (stable: tested releases; preview: every new one)")
             return 0
         if len(args) > 2:
             log_error(f"Usage: {ENTRYPOINT} update [version]")

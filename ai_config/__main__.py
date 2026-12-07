@@ -153,6 +153,8 @@ def usage() -> None:
     print("  completion      Print Bash or PowerShell completion script")
     print("  update [version] Install the latest release, or a specific version,")
     print("                  and bring the Claude Code plugin along")
+    print("  update channel [stable|preview]")
+    print("                  stable (default): tested releases; preview: every new one")
     print("  version         Show the installed version")
     print("  help            Show this help")
     print()

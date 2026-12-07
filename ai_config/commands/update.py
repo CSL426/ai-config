@@ -77,6 +77,55 @@ def _latest_tag_from_api(timeout: int) -> object:
     return document.get("tag_name") if isinstance(document, dict) else None
 
 
+CHANNELS = ("stable", "preview")
+
+
+def channel_path() -> Path:
+    from ..autoupdate import state_dir
+
+    return state_dir() / "update-channel"
+
+
+def update_channel() -> str:
+    """Which releases this machine follows: stable (GitHub's latest) or preview (any newest).
+
+    New versions are published as prereleases and promoted to latest once
+    they have held up, so installs that nobody watches stay on a tested one.
+    """
+    try:
+        value = channel_path().read_text(encoding="utf-8").strip()
+    except OSError:
+        return "stable"
+    return value if value in CHANNELS else "stable"
+
+
+def set_update_channel(value: str) -> None:
+    if value not in CHANNELS:
+        raise ValueError(f"channel must be one of {', '.join(CHANNELS)}")
+    path = channel_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(value + "\n", encoding="utf-8")
+
+
+def _newest_tag_from_api(timeout: int) -> object:
+    """The highest version among recent releases, prereleases included."""
+    request = Request(
+        f"https://api.github.com/repos/{_repository()}/releases?per_page=30",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "ai-config-updater",
+        },
+    )
+    with urlopen(request, timeout=timeout) as response:  # noqa: S310 固定的 https 端點
+        document = json.load(response)
+    tags: list[str] = [
+        release["tag_name"] for release in document if isinstance(release, dict)
+        and not release.get("draft") and isinstance(release.get("tag_name"), str)
+    ] if isinstance(document, list) else []
+    keyed = [(key, tag) for tag in tags if (key := _version_key(tag.removeprefix("v")))]
+    return max(keyed)[1] if keyed else None
+
+
 def _latest_tag_from_redirect(timeout: int) -> str:
     """The release page redirects to its tag, with no API rate limit to hit."""
     request = Request(
@@ -103,9 +152,11 @@ def _latest_release_version() -> str:
     """
     started = time.monotonic()
     failure: Exception | None = None
+    # preview 問不到時退回穩定版:頂多慢一點拿到新版,不會因此降版
+    lookup = _newest_tag_from_api if update_channel() == "preview" else _latest_tag_from_api
     for timeout, pause in _API_ATTEMPTS:
         try:
-            return _valid_release(_latest_tag_from_api(timeout))
+            return _valid_release(lookup(timeout))
         except _CHECK_FAILURES as exc:
             failure = exc
             # 4xx 是 rate limit 這類問題,馬上再問一次也一樣

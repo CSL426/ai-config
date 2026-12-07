@@ -2,7 +2,7 @@
 name: autoupdate
 description: 查這台機器每晚排程(自動更新 acg 與各家 AI CLI、上傳記憶)的設定與昨晚結果
 disable-model-invocation: true
-allowed-tools: Bash(acg autoupdate status), Bash(ai-config autoupdate status), Bash(acg memory autopush status), Bash(ai-config memory autopush status)
+allowed-tools: Bash(acg autoupdate status), Bash(ai-config autoupdate status), Bash(acg update channel), Bash(ai-config update channel), Bash(acg memory autopush status), Bash(ai-config memory autopush status)
 ---
 
 # autoupdate:查每天自動更新
@@ -20,6 +20,10 @@ allowed-tools: Bash(acg autoupdate status), Bash(ai-config autoupdate status), B
 `claude update`、`codex update`、`agy update`,最後是 `acg update`(它會順便更新 /acg
 plugin),然後才用剛裝好的 acg 上傳記憶。所以白天發布的修正,當晚上傳就會用到。這台沒裝的
 工具直接略過;一個失敗不會擋住其他的,也不會擋住上傳。
+
+acg 跟的是哪個管道由 `acg update channel` 決定(每台各自設定):預設 `stable` 只拿測過一週、
+升成正式版的版本;`preview` 每個新版一發就拿。新版一律先以預覽版(prerelease)發布，每週由
+GitHub 的排程把放了一週的那版升成正式版，並刪掉最新 20 版以外的 release(標籤保留)。
 
 有裝 herdr 的機器也會更新 herdr(acg 從不安裝它)。但 `herdr update` 會重開 server、中斷窗格裡的
 agent,所以只要有 herdr session 在跑就不更新;這時若真的有新版,會標 ⚠ 請使用者方便時自己跑

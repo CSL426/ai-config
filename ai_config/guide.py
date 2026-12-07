@@ -46,6 +46,7 @@ project, status, pull, push, and sync.
 | `gui [--shortcut\\|--browser\\|--port <n>]` | open the desktop app: a window on Windows, the same page in the browser on Linux and macOS or without a display; `--port` only prints the URL, for `ssh -L`; `--shortcut` puts acg on the desktop and in the app menu (Windows, Linux; the Windows installer does it on first install) |
 | `setup` | configure the data repo remote and verify push access |
 | `update [version]` | install the latest release, or a pinned one (also downgrades); refuses to start while another update is running; also runs `claude plugin update acg@acg` so the `/acg` skill keeps up |
+| `update channel [stable\\|preview]` | which releases `update` and the nightly autoupdate follow on this machine: stable (default) is GitHub's latest, preview is the newest release including prereleases |
 | `skill` | print this guide |
 | `skill guide` | explicit alias for this guide; works before setup |
 | `skill add <local-directory>` | install into data repo and Claude home; refuses overwrite |
@@ -335,7 +336,13 @@ independent: turning on updates never turns on the memory push, the schedule
 stays while either is on, and its time is the autopush slot (change it with
 `memory autopush enable <hour>` or the desktop app). Each run asks every CLI on the
 machine to update itself — `claude update`, `codex update`, `agy update` — and
-then `acg update`, which also refreshes the /acg plugin. herdr, when installed
+then `acg update`, which also refreshes the /acg plugin. New versions are published as
+prereleases (the preview channel); a weekly workflow promotes the newest one
+that has been out a week to latest (the stable channel, what install.sh and a
+default `update` give) and deletes releases beyond the newest twenty, keeping
+their tags and never the current stable one. `update channel preview` makes
+this machine take every new release; a preview that cannot be listed falls
+back to stable, and an update never downgrades on its own. herdr, when installed
 (acg never installs it), is updated with `herdr update` only while no herdr
 session is running, because that command restarts the server and ends the
 agents in its panes; with one running and a newer version out

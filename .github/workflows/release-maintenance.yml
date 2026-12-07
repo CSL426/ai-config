@@ -1,0 +1,56 @@
+name: Release maintenance
+
+# New versions are published as prereleases (the preview channel). Once a
+# week, the newest preview that has been out for PROMOTE_AFTER_DAYS without a
+# newer one replacing it is promoted to latest (the stable channel, which is
+# what install.sh and `acg update` give by default), and releases beyond the
+# newest KEEP are deleted. Tags stay, so every version's source remains; only
+# its binaries go. The current stable release is never deleted.
+
+on:
+  schedule:
+    - cron: "41 2 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-maintenance
+  cancel-in-progress: false
+
+jobs:
+  maintain:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PROMOTE_AFTER_DAYS: "7"
+      KEEP: "20"
+    steps:
+      - name: Promote and prune
+        run: |
+          set -euo pipefail
+          releases=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate \
+            --jq '.[] | select(.draft | not) | [.tag_name, (.prerelease|tostring), .published_at] | @tsv' \
+            | sort -t $'\t' -k1,1 -V -r)
+          stable=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          # 最新一個放了夠久、又比目前穩定版新的 preview:升成穩定版。
+          # 發版很勤時穩定版會晚預覽版大約一週,這是刻意的
+          now=$(date +%s)
+          printf '%s\n' "$releases" | while IFS=$'\t' read -r tag pre at; do
+            [ "$tag" = "$stable" ] && break
+            [ "$pre" = "true" ] || continue
+            age=$(( (now - $(date -d "$at" +%s)) / 86400 ))
+            if [ "$age" -ge "$PROMOTE_AFTER_DAYS" ]; then
+              gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
+              echo "promoted $tag after $age days"
+              break
+            fi
+          done
+          stable=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          printf '%s\n' "$releases" | cut -f1 | tail -n +"$((KEEP + 1))" | while read -r tag; do
+            [ -n "$tag" ] && [ "$tag" != "$stable" ] || continue
+            gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes
+            echo "deleted release $tag (tag kept)"
+          done
