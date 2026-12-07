@@ -455,6 +455,17 @@ thread is checked again right before `/clear`, and each command is typed
 only after re-reading that the pane holds the expected conversation. It is
 for continuing in the same pane: a
 thread meant for another session would be claimed back by this one.
+
+Long-running sessions carry a name (handoffs and herdr go by it). A project
+usually has at least one session that runs for days; a one-off task, a test
+or a subagent needs no name. While memory is enabled, the session-start hook
+tells an unnamed interactive Claude session on its first prompt when no
+other live session in the same project has a name (it is probably the
+long-running one), and on its tenth prompt otherwise. `handoff name <name>`
+names it: in a herdr pane it types `/rename <name>` once the turn has ended
+(same checks as `restart`) and gives the pane the same name; elsewhere it
+says what to type. The same hook gives a herdr pane the session's name
+whenever the two differ.
 Inside a Claude session a thread belongs to the project the session was
 started in (read from Claude Code's session record), not the directory its
 shell has moved to, e.g. a repository cloned inside the workspace; `write`

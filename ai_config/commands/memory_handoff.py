@@ -8,7 +8,7 @@ from ..paths import ENTRYPOINT
 
 _HANDOFF_USAGE = (
     f"Usage: {ENTRYPOINT} memory handoff "
-    "[list [專案路徑] | write <線> <內容> | restart [線] | claim [線] | done <線> | "
+    "[list [專案路徑] | write <線> <內容> | restart [線] | name <名稱> | claim [線] | done <線> | "
     "remind [status|enable [百分比]|disable]]"
 )
 _REMIND_USAGE = (
@@ -64,6 +64,24 @@ def _handoff(rest: list[str]) -> int:
             pickup = pickup_command(args[0] if args else "")
             log_success(f"這一輪結束後會在 herdr 窗格 {pane} 打 /clear,接著 {pickup}")
             log_info("輸入框有字、或這一輪 30 分鐘內沒停下,就不會動作")
+            return 0
+        if action == "name" and len(args) == 1:
+            from ..handoff_restart import RestartError
+            from ..session_naming import schedule, valid
+
+            name = valid(args[0])
+            if not name:
+                log_error("名稱要簡短(40 字以內)、不能有換行,也不能以空白或斜線開頭")
+                return 1
+            try:
+                pane = schedule(name)
+            except RestartError as exc:
+                log_error(str(exc))
+                return 1
+            if pane:
+                log_success(f"這一輪結束後會在 herdr 窗格 {pane} 打 /rename {name},窗格也改成同一個名字")
+            else:
+                log_info(f"不在 herdr 窗格裡,沒辦法自動改名;請使用者自己打:/rename {name}")
             return 0
         if action == "claim" and len(args) <= 1:
             # 不帶名稱就接這個 session 留下的每一條線。接走就結案:
