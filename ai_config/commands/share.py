@@ -11,10 +11,9 @@ from pathlib import Path
 
 from ..console import log_error, log_header, log_info, log_success, log_warn
 from ..paths import CLAUDE_HOME, ENTRYPOINT, SCRIPT_DIR, tilde
+from ..skills import copy_shared_items
 
 SHARE_TARGETS = ("both", "codex", "agy")
-# 與 shared 同步機制一致:只搬這些項目
-_SYNCED_ITEMS = ("SKILL.md", "examples", "references", "scripts", "agents")
 
 
 def shareable_skill_names() -> "list[str]":
@@ -39,19 +38,6 @@ def find_skill_source(name: str) -> "Path | None":
         if (candidate / "SKILL.md").is_file():
             return candidate
     return None
-
-
-def _copy_items(source: Path, dest: Path) -> int:
-    copied = 0
-    for item in _SYNCED_ITEMS:
-        src = source / item
-        if src.is_file():
-            shutil.copy2(src, dest / item)
-            copied += 1
-        elif src.is_dir():
-            shutil.copytree(src, dest / item)
-            copied += sum(1 for f in (dest / item).rglob("*") if f.is_file())
-    return copied
 
 
 def shared_copies(name: str) -> "list[tuple[str, Path]]":
@@ -120,7 +106,7 @@ def run_share(name: str, target: str = "both") -> int:
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
 
-    copied = _copy_items(source, dest)
+    copied = copy_shared_items(source, dest)
     log_success(f"Shared {name} from {tilde(source)}")
     log_info(f"→ {tilde(dest)} ({copied} files)")
     log_info(f"Run {ENTRYPOINT} apply to mirror it into the other tools")

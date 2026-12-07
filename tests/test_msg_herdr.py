@@ -22,7 +22,7 @@ def herdr(monkeypatch: pytest.MonkeyPatch) -> list:
         calls.append(args)
         if args[:2] == ("agent", "list"):
             return AGENTS
-        if args[:2] == ("agent", "prompt"):
+        if args[:2] in (("agent", "prompt"), ("agent", "get")):
             return {"result": {"agent": {"agent_status": "idle"}}}
         return None
 
@@ -290,3 +290,218 @@ def test_the_herdr_session_is_the_one_herdr_itself_would_use(
     monkeypatch.setattr(messaging, "_herdr", lambda *a, timeout=10.0: sessions)
 
     assert messaging._herdr_socket() == expected
+
+
+def test_a_codex_in_a_herdr_pane_is_reached_through_herdr(herdr, monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-12-06: Codex's own channel delivered, then --wait failed on list_turns."""
+    thread = messaging.Peer("codex", "01a10f73-cf7a-7a91-84c8-595668f1e519", "", "set", "/w", "idle")
+    monkeypatch.setattr(messaging, "codex_peers", lambda: [thread])
+    monkeypatch.setattr(messaging, "_codex_clients", lambda socket_path: [("w1:p2", 1791260609.79)])
+    idle = {"result": {"agents": [
+        {"agent": "codex", "agent_status": "idle", "cwd": "/w", "pane_id": "w1:p2"},
+    ]}}
+    calls: list = []
+
+    def fake(*args, timeout=10.0):
+        calls.append(args)
+        if args[:2] == ("agent", "get"):
+            return {"result": {"agent": {"agent_status": "idle"}}}
+        return idle if args[:2] == ("agent", "list") else {"result": {}}
+
+    monkeypatch.setattr(messaging, "_herdr", fake)
+    monkeypatch.setattr(messaging, "send_codex", lambda *a: pytest.fail("used Codex's own channel"))
+    monkeypatch.setattr(messaging, "_herdr_text", lambda *a: "")
+
+    resolved = messaging.resolve("w1:p2")
+    # 要確定是跟 thread 合併成一行的那份,不是 herdr 單獨列的那份
+    assert (resolved.tool, resolved.pane, resolved.via) == ("codex", "w1:p2", "")
+    peer, _reply = messaging.send("w1:p2", "hello", wait=30, sender="tester")
+
+    assert peer.via == "herdr"
+    assert next(call for call in calls if call[:2] == ("agent", "prompt"))[2] == "w1:p2"
+
+
+def test_a_herdr_message_says_it_is_not_the_user_typing() -> None:
+    body, tag = messaging.compose("hello", "tester")
+
+    assert f"#{tag}" in body.splitlines()[0]
+    assert "不是使用者本人輸入" in body.splitlines()[0]
+
+
+CLAUDE_SCREEN = """❯ [acg 訊息 #abc123,來自 tester]
+  Reply with: got it
+  ⎿  10 agent types available
+
+● got it, Claude Code
+
+  word
+
+✻ Sautéed for 5s · done 4:49 PM
+                                                                        [ console ] [-]
+
+──────────────────────────────────────────────────────────────── some-session ─
+❯
+────────────────────────────────────────────────────────────────────────────────
+  Model | 89% left
+"""
+
+CODEX_SCREEN = """› [acg 訊息 #abc123,來自 tester]
+  Reply with: got it
+• got it
+  word
+  Worked for 8s • 4:48 PM
+  └ Tip: Use /rename with no arguments to get a suggested name.
+› Ask Codex to do anything
+  model · Context 95% left
+"""
+
+
+@pytest.mark.parametrize("screen", [CLAUDE_SCREEN, CODEX_SCREEN], ids=["claude", "codex"])
+def test_a_reply_ends_before_the_turn_summary_and_status_lines(screen: str) -> None:
+    reply = messaging._after_tag(screen, "abc123", "[acg 訊息 #abc123]\nReply with: got it")
+
+    assert reply.splitlines()[0].startswith("got it")
+    assert reply.splitlines()[-1].strip() == "word"
+
+
+def test_an_agent_on_a_saved_machine_is_reached_with_its_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list = []
+
+    def fake(*args, timeout=10.0, machine=""):
+        calls.append((machine, args))
+        if args[:2] == ("agent", "list"):
+            return {"result": {"agents": [
+                {"agent": "codex", "agent_status": "idle", "cwd": "/h", "name": "far", "pane_id": "w1:p1"},
+            ]}}
+        return {"result": {}}
+
+    monkeypatch.setattr(messaging, "_herdr", fake)
+    monkeypatch.setattr(messaging, "herdr_machines", lambda: ["box"])
+    monkeypatch.setattr(messaging, "_herdr_text", lambda *a, machine="": "")
+    # 這台只查名稱,不連 SSH;遠端只問被點名的那台
+    monkeypatch.setattr(messaging, "list_peers", list)
+
+    peer, _reply = messaging.send("w1:p1@box", "hello", sender="tester")
+
+    assert (peer.machine, peer.label) == ("box", "far@box")
+    machine, prompt = next(call for call in calls if call[1][:2] == ("agent", "prompt"))
+    assert machine == "box"
+    # 遠端那台找不到這台的寄件人:不附回覆指令
+    assert "acg msg send" not in prompt[3]
+    assert messaging.resolve("far@box").id == "w1:p1"
+
+
+def test_a_pane_id_without_a_saved_machine_stays_local(herdr, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(messaging, "herdr_machines", lambda: ["box"])
+    with pytest.raises(messaging.MessagingError, match="找不到"):
+        messaging.resolve("w1:p1@elsewhere")
+
+
+def test_a_reply_is_not_cut_at_lines_that_only_look_like_the_end() -> None:
+    screen = """› [acg 訊息 #abc123,來自 tester]
+  Reply with: got it
+• Worked for 3 days on that.
+  Name        Value
+  ----------  -----
+  └ Tip: run make first
+  ---------- details ----------
+  word
+  Worked for 8s • 4:48 PM
+› Ask Codex to do anything
+"""
+    reply = messaging._after_tag(screen, "abc123", "[acg 訊息 #abc123]\nReply with: got it")
+
+    assert [line.strip() for line in reply.splitlines()] == [
+        "Worked for 3 days on that.", "Name        Value", "----------  -----",
+        "└ Tip: run make first", "---------- details ----------", "word",
+    ]
+
+
+def test_a_local_name_with_an_at_sign_stays_local(herdr, monkeypatch: pytest.MonkeyPatch) -> None:
+    here = messaging.Peer("claude", "s-1", "deploy@box", "", "/w", "idle")
+    monkeypatch.setattr(messaging, "list_peers", lambda: [here])
+    monkeypatch.setattr(messaging, "herdr_machines", lambda: pytest.fail("looked for a machine"))
+
+    assert messaging.resolve("deploy@box") is here
+
+
+def _merged_codex(monkeypatch: pytest.MonkeyPatch) -> list:
+    thread = messaging.Peer("codex", "01a10f73-cf7a-7a91-84c8-595668f1e519", "task", "set", "/w",
+                            "idle", pane="w1:p2")
+    monkeypatch.setattr(messaging, "list_peers", lambda: [thread])
+    sent: list = []
+    monkeypatch.setattr(messaging, "send_codex", lambda peer, body: sent.append(("codex", peer.id)))
+    monkeypatch.setattr(messaging, "send_herdr", lambda peer, body, tag, wait: sent.append(("herdr", peer.id)) or "")
+    return sent
+
+
+def test_a_codex_named_by_its_thread_keeps_its_own_channel(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 窗格只靠啟動時間對上;那格 /new 過後顯示的已經是另一個 thread
+    sent = _merged_codex(monkeypatch)
+    messaging.send("task", "hello", sender="tester")
+    assert sent == [("codex", "01a10f73-cf7a-7a91-84c8-595668f1e519")]
+
+
+def test_a_codex_named_by_its_pane_goes_through_the_pane(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = _merged_codex(monkeypatch)
+    messaging.send("w1:p2", "hello", sender="tester")
+    assert sent == [("herdr", "w1:p2")]
+
+
+@pytest.mark.parametrize(("wait", "route"), [(0, "channel"), (30, "herdr")])
+def test_a_claude_in_a_pane_goes_through_it_only_to_wait(
+    monkeypatch: pytest.MonkeyPatch, wait: float, route: str,
+) -> None:
+    claude = messaging.Peer("claude", "s-1", "cl", "", "/w", "idle", pid=5, pane="w1:p3")
+    monkeypatch.setattr(messaging, "list_peers", lambda: [claude])
+    sent: list = []
+    monkeypatch.setattr(messaging, "send_claude", lambda peer, sender, text: sent.append("channel"))
+    monkeypatch.setattr(messaging, "send_herdr", lambda peer, body, tag, w: sent.append("herdr") or "")
+    messaging.send("cl", "hello", wait=wait, sender="tester")
+    assert sent == [route]
+
+
+def test_waiting_on_a_busy_agent_is_refused_before_typing(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 列表時還閒著,送之前再問一次已經在忙
+    listed_idle = messaging.Peer("agy", "w1:p1", "a", "herdr", "/w", "idle", via="herdr")
+
+    def fake(*args, **kwargs):
+        if args[:2] == ("agent", "get"):
+            assert args[2] == "w1:p1"
+            return {"result": {"agent": {"agent_status": "working"}}}
+        pytest.fail("typed into a busy pane")
+
+    monkeypatch.setattr(messaging, "_herdr", fake)
+    with pytest.raises(messaging.MessagingError, match="正在忙"):
+        messaging.send_herdr(listed_idle, "body", "abc123", wait=30)
+
+
+def test_a_herdr_timeout_says_the_message_may_have_arrived(monkeypatch: pytest.MonkeyPatch) -> None:
+    far = messaging.Peer("claude", "w1:p1", "x", "herdr", "/w", "idle", via="herdr", machine="box")
+    monkeypatch.setattr(messaging, "_herdr", lambda *a, **k: None)
+    with pytest.raises(messaging.MessagingError, match=r"box.*可能已經送到"):
+        messaging.send_herdr(far, "body", "abc123", wait=0)
+
+
+def test_an_unreachable_machine_is_not_reported_as_a_missing_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(messaging, "list_peers", list)
+    monkeypatch.setattr(messaging, "herdr_machines", lambda: ["box"])
+    monkeypatch.setattr(messaging, "_herdr", lambda *a, **k: {"error": {"code": "ssh_failed"}})
+    with pytest.raises(messaging.MessagingError, match="連不到 box"):
+        messaging.resolve("w1:p1@box")
+
+
+def test_only_enabled_saved_machines_are_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    listed = '[{"label": "on", "enabled": true}, {"label": "off", "enabled": false}]'
+    monkeypatch.setattr(messaging.shutil, "which", lambda name: "/bin/herdr")
+    monkeypatch.setattr(messaging.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, listed, ""))
+    assert messaging.herdr_machines() == ["on"]
+
+
+def test_an_unreadable_status_is_not_taken_for_idle(monkeypatch: pytest.MonkeyPatch) -> None:
+    listed_idle = messaging.Peer("agy", "w1:p1", "a", "herdr", "/w", "idle", via="herdr")
+    monkeypatch.setattr(messaging, "_herdr", lambda *a, **k: (
+        {"error": {"code": "x"}} if a[:2] == ("agent", "get") else pytest.fail("typed")
+    ))
+    with pytest.raises(messaging.MessagingError, match="讀不到"):
+        messaging.send_herdr(listed_idle, "body", "abc123", wait=30)

@@ -19,6 +19,7 @@ from ..localsettings import (
     shared_settings,
     write_settings,
 )
+from ..mirrors import refresh_shared_both_copies
 from ..paths import (
     CLAUDE_HOME,
     CLAUDE_MANAGED_DIRS,
@@ -157,6 +158,9 @@ def init() -> bool:
         elif (dst / name).is_dir():
             shutil.rmtree(dst / name)
             log_info(f"{name}/ removed (no longer in {src})")
+
+    for name in refresh_shared_both_copies():
+        log_success(f"shared/both/{name} (follows skills/{name})")
 
     log_success("Claude init complete")
     return True

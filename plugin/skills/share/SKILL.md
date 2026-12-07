@@ -21,6 +21,10 @@ Antigravity,不需要分享。分享是給「只想給 Codex 或 Antigravity」�
 `acg apply agy --category skills`,那會寫入它們的家目錄,先問過使用者。不要省略工具名:
 那會連 Claude 一起套用,而 Claude 的技能目錄是完整鏡像,還沒推進資料庫的技能會被刪掉。
 
+`~/.claude/skills/` 的技能分享到 `both` 之後，每次 `acg push claude` 都會從原檔重新複製那份共用副本，
+不用再手動重跑 share;`acg status` 看到「shared copy behind」就是還沒推。`--to codex`、`--to agy`
+的副本當作那個工具專用的改寫版，收集時不會被蓋掉。
+
 取消分享用 `acg unshare <名稱>`,它只移除共用副本,`~/.claude/skills/` 底下的原檔會留著。
 
 引數:`$ARGUMENTS`

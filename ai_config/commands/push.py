@@ -4,7 +4,7 @@ The steps live in push_preflight, push_review and push_publish; this is
 the order they run in and the CLI's exit codes.
 """
 
-from .. import applied_state, push_preflight, push_publish, push_review
+from .. import applied_state, mirrors, push_preflight, push_publish, push_review
 from ..config import configured_remote_provider
 from ..console import log_error, log_header, log_info, log_success
 from ..paths import ENTRYPOINT
@@ -87,6 +87,10 @@ def _do_push(
             return 1
         # 放回資料庫版本的工具,這台的 live 仍是舊的:不能記成已一致,否則下次 push 照樣蓋回去
         behind = {path.split("/", 1)[0] for path, _ in kept}
+        if "claude" in _selected_tools(tool):
+            # 收集可能被跳過(已有未提交改動),也可能剛放回資料庫較新的技能:共用副本跟著最後的版本
+            for name in mirrors.refresh_shared_both_copies():
+                log_info(f"shared/both/{name} follows skills/{name}")
         if behind:
             log_info(f"推完請執行 {ENTRYPOINT} apply {' '.join(sorted(behind))},讓這台跟上")
 
