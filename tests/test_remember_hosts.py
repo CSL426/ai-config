@@ -89,6 +89,7 @@ def fake_snapshot_git(homes: Path, monkeypatch: pytest.MonkeyPatch):
 @pytest.fixture
 def fake_codex(homes: Path, monkeypatch: pytest.MonkeyPatch):
     calls = []
+    populated_caches: set[Path] = set()
     monkeypatch.setattr(
         hosts, "_codex_plugin_commands", lambda: frozenset({"add", "list", "marketplace", "remove"}),
     )
@@ -108,8 +109,13 @@ def fake_codex(homes: Path, monkeypatch: pytest.MonkeyPatch):
             source = Path(hosts.codex_config(home)["marketplaces"]["remember-dev"]["source"])
             manifest = json.loads((source / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8"))
             cache = home / "plugins" / "cache" / "remember-dev" / "remember" / manifest["version"]
-            assert not cache.parent.exists()
+            resolved_parent = cache.parent.resolve()
+            if resolved_parent in populated_caches and cache.parent.exists():
+                shutil.rmtree(cache.parent)
+            else:
+                assert not cache.parent.exists()
             shutil.copytree(source, cache)
+            populated_caches.add(resolved_parent)
             migrated = cache / ".codex-plugin" / "migrated-command-skills"
             migrated.mkdir()
             (migrated / "generated.md").write_text("migrated", encoding="utf-8")
@@ -446,3 +452,191 @@ def test_a_codex_whose_plugin_only_manages_marketplaces_is_stopped_first(
     with pytest.raises(RuntimeError, match=r"0.125.0.*升級 Codex.*npm"):
         hosts.install_codex()
     assert calls == []
+
+
+def test_codex_cache_groups_resolves_symlinked_home_ancestor_and_rejects_escape(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path.resolve()
+    real_home = root / "real-home"
+    (real_home / ".codex" / "plugins").mkdir(parents=True)
+    (real_home / ".codex-work").mkdir(parents=True)
+    link_home = root / "link-home"
+    outside = root / "outside-plugins"
+    outside.mkdir()
+    try:
+        link_home.symlink_to(real_home, target_is_directory=True)
+        (real_home / ".codex-work" / "plugins").symlink_to(
+            real_home / ".codex" / "plugins", target_is_directory=True,
+        )
+    except OSError:
+        pytest.skip("symlinks unavailable on this platform")
+
+    via_default = link_home / ".codex"
+    via_work = link_home / ".codex-work"
+    groups = hosts._codex_cache_groups(
+        [via_default, via_work], {via_default: {}, via_work: {}},
+    )
+    expected_cache = real_home / ".codex" / "plugins" / "cache" / "remember-dev" / "remember"
+    assert groups == {expected_cache: [via_default, via_work]}
+
+    # Pointing plugins outside known homes must still be rejected.
+    (real_home / ".codex-work" / "plugins").unlink()
+    (real_home / ".codex-work" / "plugins").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(RuntimeError, match="未指向已知設定目錄"):
+        hosts._codex_cache_groups([via_default, via_work], {via_work: {}})
+
+
+def test_config_home_handles_windows_extended_prefix_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path.resolve()
+    default = root / ".codex"
+    work = root / ".codex-work"
+    default.mkdir()
+    work.mkdir()
+    cfg_default = default / "config.toml"
+    cfg_default.write_text("model = 'demo'\n", encoding="utf-8")
+    cfg_work = work / "config.toml"
+
+    orig_is_symlink = Path.is_symlink
+    orig_readlink = Path.readlink
+
+    def fake_is_symlink(self: Path) -> bool:
+        if self == cfg_work:
+            return True
+        return orig_is_symlink(self)
+
+    def fake_readlink(self: Path) -> Path:
+        if self == cfg_work:
+            return Path(f"\\\\?\\{cfg_default}")
+        return orig_readlink(self)
+
+    monkeypatch.setattr(Path, "is_symlink", fake_is_symlink)
+    monkeypatch.setattr(Path, "readlink", fake_readlink)
+
+    assert hosts._config_home(work, [default, work]) == default
+
+
+@pytest.mark.parametrize("shared_plugins", [False, True])
+def test_codex_multi_home_install_and_state_agree(
+    homes: Path, fake_snapshot_git, fake_codex, shared_plugins: bool,
+) -> None:
+    default = homes / ".codex"
+    work = homes / ".codex-work"
+    (default / "plugins").mkdir(parents=True)
+    (default / "config.toml").write_text("", encoding="utf-8")
+    work.mkdir()
+    (work / "config.toml").write_text("", encoding="utf-8")
+    if shared_plugins:
+        try:
+            (work / "plugins").symlink_to(default / "plugins", target_is_directory=True)
+        except OSError:
+            pytest.skip("symlinks unavailable on this platform")
+
+    assert hosts.state("codex").installed is False
+    lines = hosts.install_codex()
+    assert hosts.CODEX_REVIEW_HINT in lines
+
+    after = hosts.state("codex")
+    assert after.installed is True
+    assert after.version == "0.47.0"
+    assert after.trusted is False
+
+    # installed_only=True must still leave a brand-new disabled third home alone.
+    third = homes / ".codex-disabled"
+    third.mkdir()
+    (third / "config.toml").write_text(f"{_PLUGIN_SECTION}\nenabled = false\n", encoding="utf-8")
+    assert hosts.install_codex(installed_only=True) == []
+    assert hosts.codex_state(third).installed is False
+
+
+@pytest.mark.parametrize("malformed", [
+    {},
+    {"enabled": True},
+    {"enabled": True, "SessionStart": []},
+    {"enabled": True, "SessionStart": 123},
+    {"enabled": True, "SessionStart": ["not-a-dict"]},
+    {"enabled": True, "SessionStart": [{"command": "bash '/unclosed"}]},
+    {"enabled": True, "SessionStart": [{"command": "onlyone"}]},
+    {"enabled": True, "SessionStart": [{"command": 42}]},
+    {
+        "enabled": True,
+        "SessionStart": [{"command": "bash /tmp/0.32.0/scripts/a.sh"}],
+        "PreInvocation": [{"command": "bash /tmp/0.32.0/scripts/b.sh"}],
+    },
+])
+def test_agy_state_handles_malformed_entries_without_crashing(
+    homes: Path, malformed: dict,
+) -> None:
+    hosts.AGY_HOOKS.parent.mkdir(parents=True, exist_ok=True)
+    hosts.AGY_HOOKS.write_text(json.dumps({"remember": malformed}), encoding="utf-8")
+    found = hosts.agy_state()
+    assert found.installed is False
+    assert "格式不符" in found.detail
+
+
+def test_codex_cache_rollback_on_keyboard_interrupt_and_stale_recovery(
+    homes: Path, fake_snapshot_git, fake_codex,
+) -> None:
+    default = homes / ".codex"
+    cache = default / "plugins" / "cache" / "remember-dev" / "remember"
+    (cache / "0.46.0").mkdir(parents=True)
+    (cache / "0.46.0" / "marker.txt").write_text("previous", encoding="utf-8")
+
+    # 1. KeyboardInterrupt inside _preserve_cache restores cache immediately.
+    with pytest.raises(KeyboardInterrupt), hosts._preserve_cache(cache):
+        (cache / "0.47.0").mkdir(parents=True)
+        (cache / "0.47.0" / "partial.txt").write_text("partial", encoding="utf-8")
+        raise KeyboardInterrupt
+    assert (cache / "0.46.0" / "marker.txt").read_text(encoding="utf-8") == "previous"
+    assert not (cache / "0.47.0").exists()
+    assert list(cache.parent.glob(".remember-rollback-*")) == []
+
+    # 2. Hard-interrupted .remember-rollback-* left on disk is detected and recovered on next run.
+    stale = cache.parent / ".remember-rollback-interrupted"
+    stale.mkdir()
+    cache.rename(stale / "previous")
+    (cache / "0.47.0").mkdir(parents=True)
+    (cache / "0.47.0" / "partial.txt").write_text("half-written", encoding="utf-8")
+    assert hosts._recover_cache_rollbacks(cache) is True
+    assert (cache / "0.46.0" / "marker.txt").read_text(encoding="utf-8") == "previous"
+    assert not (cache / "0.47.0").exists()
+    assert not stale.exists()
+
+    # 3. install_codex() also recovers a stranded .remember-rollback-* automatically on next run.
+    hosts.install_codex()
+    stale_full = cache.parent / ".remember-rollback-crash"
+    stale_full.mkdir()
+    cache.rename(stale_full / "previous")
+    assert not cache.exists()
+    assert hosts.install_codex(installed_only=True) == []
+    assert (cache / "0.47.0" / "hook.sh").is_file()
+    assert not stale_full.exists()
+
+    # 4. Committed rollback directory is cleaned up without overwriting current cache.
+    committed = cache.parent / ".remember-rollback-done"
+    (committed / "previous" / "0.45.0").mkdir(parents=True)
+    (committed / "committed").write_text("ok\n", encoding="utf-8")
+    assert hosts._recover_cache_rollbacks(cache) is False
+    assert (cache / "0.47.0" / "hook.sh").is_file()
+    assert not committed.exists()
+
+    # 5. Symlinked rollback dir is refused.
+    outside = homes / "outside-rollback"
+    outside.mkdir()
+    try:
+        (cache.parent / ".remember-rollback-evil").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable on this platform")
+    with pytest.raises(RuntimeError, match="不安全的 Remember 回滾目錄"):
+        hosts._recover_cache_rollbacks(cache)
+
+
+def test_remember_snapshot_managed_source_accepts_extended_prefix(tmp_path: Path) -> None:
+    root = tmp_path.resolve() / "store"
+    digest = "a" * 64
+    assert remember_snapshot.managed_source(root, root / digest) is True
+    assert remember_snapshot.managed_source(root, Path(f"\\\\?\\{root / digest}")) is True
+    assert remember_snapshot.managed_source(root, root / "not-a-digest") is False
+    assert remember_snapshot.managed_source(root, tmp_path / "other" / digest) is False

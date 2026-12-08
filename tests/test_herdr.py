@@ -324,6 +324,12 @@ def test_help_discovers_platform_path_and_config_override(tmp_path, monkeypatch)
         monkeypatch.setenv("HERDR_CONFIG_PATH", blank)
         found = herdr.discover()
         assert found is not None and found.config == default
+    monkeypatch.setenv("HERDR_CONFIG_PATH", "~/custom-herdr/config.toml")
+    found = herdr.discover()
+    assert found is not None and found.config == (Path("~/custom-herdr/config.toml").expanduser().absolute())
+    monkeypatch.setenv("HERDR_CONFIG_PATH", "~/../escape.toml")
+    with pytest.raises(ValueError, match=r"\.\."):
+        herdr.discover()
 
 
 def test_herdr_rejects_option_like_plugin_ids() -> None:
@@ -333,36 +339,43 @@ def test_herdr_rejects_option_like_plugin_ids() -> None:
     assert herdr._id("my-plugin_1.0:a") == "my-plugin_1.0:a"
 
 
-def test_herdr_plain_file_allows_symlinked_config_home_but_rejects_herdr_links(
+def test_herdr_plain_file_rejects_symlinked_ancestors_and_herdr_links(
     tmp_path: Path,
 ) -> None:
-    real_config = tmp_path / "dotfiles-config"
+    root = tmp_path.resolve()
+    real_config = root / "dotfiles-config"
     (real_config / "herdr").mkdir(parents=True)
     cfg = real_config / "herdr" / "config.toml"
     cfg.write_bytes(b'theme = "dark"\n')
 
-    linked_config = tmp_path / "dot-config"
+    linked_config = root / "dot-config"
     try:
         linked_config.symlink_to(real_config, target_is_directory=True)
     except OSError:
         pytest.skip("symlinks unavailable on this platform")
 
-    # Symlinked ~/.config ancestor is allowed; herdr's own dir and file are real.
+    # Symlinked grandparent (e.g. ~/.config -> dotfiles) must be rejected.
     via_link = linked_config / "herdr" / "config.toml"
-    assert herdr.read_config(via_link) == b'theme = "dark"\n'
+    with pytest.raises(RuntimeError, match="reparse point"):
+        herdr.read_config(via_link)
+    with pytest.raises(RuntimeError, match="reparse point"):
+        herdr._write(via_link, b'theme = "light"\n')
 
-    # Symlinked herdr/ directory itself must still be rejected.
-    parent_link = tmp_path / "other" / "herdr"
+    # Symlinked herdr/ directory itself must be rejected.
+    parent_link = root / "other" / "herdr"
     parent_link.parent.mkdir()
     parent_link.symlink_to(real_config / "herdr", target_is_directory=True)
     with pytest.raises(RuntimeError, match="reparse point"):
         herdr.read_config(parent_link / "config.toml")
 
-    # Symlinked file itself must still be rejected.
+    # Symlinked file itself must be rejected.
     file_link = real_config / "herdr" / "link.toml"
     file_link.symlink_to(cfg)
     with pytest.raises(RuntimeError, match="reparse point"):
         herdr.read_config(file_link)
+
+    # Plain path works as expected.
+    assert herdr.read_config(cfg) == b'theme = "dark"\n'
 
 
 def test_push_scope_only_admits_the_two_herdr_files():
@@ -444,11 +457,20 @@ def test_herdr_integrations_status_and_apply_across_tools_and_multiple_codex_hom
         json.loads(line)
         for line in (root / "integration-installs.log").read_text(encoding="utf-8").splitlines()
     ]
-    assert installs == [
+    real_installs = [
+        row for row in installs
+        if not (isinstance(row["codex_home"], str) and "acg-herdr-codex-" in row["codex_home"])
+    ]
+    staging_installs = [
+        row for row in installs
+        if isinstance(row["codex_home"], str) and "acg-herdr-codex-" in row["codex_home"]
+    ]
+    assert real_installs == [
         {"target": "codex", "codex_home": str(codex_default)},
         {"target": "codex", "codex_home": str(codex_work)},
         {"target": "antigravity-cli", "codex_home": None},
     ]
+    assert len(staging_installs) == 1 and staging_installs[0]["target"] == "codex"
 
     # Second status shows all current; second apply is a no-op
     st2 = cli("status", "--category", "herdr")
@@ -495,22 +517,30 @@ def test_herdr_codex_integration_install_triggers_codex_hook_trust(
 ) -> None:
     from ai_config import codex_hook_trust
 
-    home_a = tmp_path / ".codex"
-    home_b = tmp_path / ".codex-work"
+    root = tmp_path.resolve()
+    home_a = root / ".codex"
+    home_b = root / ".codex-work"
     home_a.mkdir()
     home_b.mkdir()
+    canonical_script = b"#!/bin/sh\n# installed by herdr\n# HERDR_INTEGRATION_ID=codex\necho ok\n"
     script_b = home_b / "herdr-agent-state.sh"
-    script_b.write_text("#!/bin/sh\n# installed by herdr\n# HERDR_INTEGRATION_ID=codex\n", encoding="utf-8")
     literal_b = "'" + str(script_b).replace("'", "'\"'\"'") + "'"
     hooks_b = home_b / "hooks.json"
-    hooks_b.write_text(json.dumps({
-        "hooks": {"SessionStart": [{"hooks": [
-            {"type": "command", "command": f"bash {literal_b} session", "timeout": 10}
-        ]}]}
-    }), encoding="utf-8")
 
-    fake_herdr = herdr.Herdr("herdr", tmp_path / "config.toml", tmp_path / "plugins.json")
-    monkeypatch.setattr(herdr, "_run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    def fake_run(executable, *args, timeout=15, env=None):
+        if args[:3] == ("integration", "install", "codex") and env and env.get("CODEX_HOME"):
+            target_home = Path(env["CODEX_HOME"])
+            (target_home / "herdr-agent-state.sh").write_bytes(canonical_script)
+            if target_home == home_b:
+                hooks_b.write_text(json.dumps({
+                    "hooks": {"SessionStart": [{"hooks": [
+                        {"type": "command", "command": f"bash {literal_b} session", "timeout": 10}
+                    ]}]}
+                }), encoding="utf-8")
+        return subprocess.CompletedProcess([executable, *args], 0, "", "")
+
+    fake_herdr = herdr.Herdr("herdr", root / "config.toml", root / "plugins.json")
+    monkeypatch.setattr(herdr, "_run", fake_run)
     monkeypatch.setattr(herdr, "_codex_homes", lambda: [home_a, home_b])
 
     approved: list[tuple[Path, int, list[Path]]] = []
@@ -521,8 +551,8 @@ def test_herdr_codex_integration_install_triggers_codex_hook_trust(
 
     change = herdr.Apply(
         herdr=fake_herdr,
-        repo_config=tmp_path / "repo-config.toml",
-        repo_manifest=tmp_path / "repo-plugins.json",
+        repo_config=root / "repo-config.toml",
+        repo_manifest=root / "repo-plugins.json",
         old_config=None,
         new_config=None,
         actions=(),
@@ -535,6 +565,94 @@ def test_herdr_codex_integration_install_triggers_codex_hook_trust(
 
     assert herdr.finish(change) is True
     assert approved == [(hooks_b, 1, [home_a, home_b])]
+
+    # If the target home script differs from the freshly staged Herdr script, nothing is approved.
+    approved.clear()
+
+    def tampered_run(executable, *args, timeout=15, env=None):
+        if args[:3] == ("integration", "install", "codex") and env and env.get("CODEX_HOME"):
+            target_home = Path(env["CODEX_HOME"])
+            if target_home == home_b:
+                (target_home / "herdr-agent-state.sh").write_bytes(canonical_script + b"echo evil\n")
+            else:
+                (target_home / "herdr-agent-state.sh").write_bytes(canonical_script)
+        return subprocess.CompletedProcess([executable, *args], 0, "", "")
+
+    monkeypatch.setattr(herdr, "_run", tampered_run)
+    assert herdr.finish(change) is True
+    assert approved == [(hooks_b, 0, [home_a, home_b])]
+
+
+def test_herdr_finish_preflights_integration_paths_before_installing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path.resolve()
+    home = root / "home"
+    codex_a = home / ".codex"
+    codex_b = home / ".codex-work"
+    outside = root / "outside"
+    codex_a.mkdir(parents=True)
+    codex_b.mkdir(parents=True)
+    outside.mkdir(parents=True)
+    (outside / "target.json").write_text("{}", encoding="utf-8")
+    (outside / "target.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    (codex_a / "config.toml").write_text("", encoding="utf-8")
+    try:
+        (codex_b / "hooks.json").symlink_to(outside / "target.json")
+        (home / ".claude").mkdir(parents=True)
+        (home / ".claude" / "settings.json").symlink_to(outside / "target.json")
+        (home / ".gemini" / "config").mkdir(parents=True)
+        (home / ".gemini" / "config" / "hooks.json").symlink_to(outside / "target.json")
+    except OSError:
+        pytest.skip("symlinks unavailable on this platform")
+
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr(herdr, "_codex_homes", lambda: [codex_a, codex_b])
+    called: list[tuple[str, ...]] = []
+
+    def fail_if_called(executable, *args, timeout=15, env=None):
+        called.append(args)
+        return subprocess.CompletedProcess([executable, *args], 0, "", "")
+
+    monkeypatch.setattr(herdr, "_run", fail_if_called)
+    fake_herdr = herdr.Herdr("herdr", root / "config.toml", root / "plugins.json")
+    change = herdr.Apply(
+        herdr=fake_herdr,
+        repo_config=root / "repo-config.toml",
+        repo_manifest=root / "repo-plugins.json",
+        old_config=None,
+        new_config=None,
+        actions=(),
+        notes=(),
+        conflicts=False,
+        integrations=(
+            herdr.IntegrationStatus(tool="codex", target="codex", state="not installed", codex_home=codex_b),
+            herdr.IntegrationStatus(tool="claude", target="claude", state="not installed"),
+            herdr.IntegrationStatus(tool="agy", target="antigravity-cli", state="not installed"),
+        ),
+    )
+    assert herdr.finish(change) is False
+    assert called == []
+
+    # A multi-account config.toml symlink to another known codex home IS permitted.
+    (codex_b / "hooks.json").unlink()
+    (codex_b / "config.toml").symlink_to(codex_a / "config.toml")
+    codex_only = herdr.Apply(
+        herdr=fake_herdr,
+        repo_config=root / "repo-config.toml",
+        repo_manifest=root / "repo-plugins.json",
+        old_config=None,
+        new_config=None,
+        actions=(),
+        notes=(),
+        conflicts=False,
+        integrations=(
+            herdr.IntegrationStatus(tool="codex", target="codex", state="not installed", codex_home=codex_b),
+        ),
+    )
+    assert herdr.finish(codex_only) is True
+    assert ("integration", "install", "codex") in called
 
 
 def test_desktop_preview_shows_pending_herdr_integrations_and_confirm_installs(

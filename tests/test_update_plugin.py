@@ -896,3 +896,218 @@ def test_extract_plugin_from_tarball_enforces_size_and_file_limits(
             tar.addfile(info, io.BytesIO(payload))
     with pytest.raises(ValueError, match="exceeds 2 files"):
         claude_plugin._extract_plugin_from_tarball(many_archive, tmp_path / "out2")
+
+
+def test_codex_plugin_homes_rejects_symlinks_escaping_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = tmp_path / "home"
+    outside = tmp_path / "outside"
+    home.mkdir()
+    outside.mkdir()
+    (outside / "config.toml").write_text("", encoding="utf-8")
+    (outside / "plugins").mkdir()
+
+    good = home / ".codex"
+    good.mkdir()
+    (good / "config.toml").write_text("", encoding="utf-8")
+
+    bad_dir = home / ".codex-link"
+    bad_cfg = home / ".codex-badcfg"
+    bad_plug = home / ".codex-badplug"
+    bad_cfg.mkdir()
+    bad_plug.mkdir()
+    (bad_plug / "config.toml").write_text("", encoding="utf-8")
+    try:
+        bad_dir.symlink_to(outside, target_is_directory=True)
+        (bad_cfg / "config.toml").symlink_to(outside / "config.toml")
+        (bad_plug / "plugins").symlink_to(outside / "plugins", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable on this platform")
+
+    monkeypatch.setattr(claude_plugin, "HOME", home)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    assert claude_plugin.codex_plugin_homes() == [good]
+
+    # When default ~/.codex itself escapes $HOME and no valid homes remain, return [].
+    import shutil
+    shutil.rmtree(good)
+    good.symlink_to(outside, target_is_directory=True)
+    assert claude_plugin.codex_plugin_homes() == []
+
+    # Explicit CODEX_HOME symlink pointing outside $HOME is also rejected.
+    explicit_link = tmp_path / "explicit-link"
+    explicit_link.symlink_to(outside, target_is_directory=True)
+    monkeypatch.setenv("CODEX_HOME", str(explicit_link))
+    assert claude_plugin.codex_plugin_homes() == []
+
+
+def test_local_plugin_source_rejects_symlinks_escaping_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = tmp_path / "home"
+    outside_plugin = _write_plugin_dir(tmp_path / "outside-plugin", "1.0.178")
+    home.mkdir()
+    claude_parent = home / ".claude" / "plugins" / "cache" / "acg" / "acg"
+    claude_parent.mkdir(parents=True)
+    try:
+        (claude_parent / "1.0.178").symlink_to(outside_plugin, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable on this platform")
+
+    monkeypatch.setattr(claude_plugin, "HOME", home)
+    monkeypatch.setattr(claude_plugin.sys, "frozen", True, raising=False)
+    monkeypatch.delattr(claude_plugin.sys, "_MEIPASS", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    assert claude_plugin._local_plugin_source("1.0.178") is None
+
+    # A plain cache directory containing an escaping file symlink must also be rejected.
+    (claude_parent / "1.0.178").unlink()
+    local_copy = _write_plugin_dir(claude_parent / "1.0.178", "1.0.178")
+    outside_secret = tmp_path / "secret.md"
+    outside_secret.write_text("secret", encoding="utf-8")
+    (local_copy / "escape.md").symlink_to(outside_secret)
+    assert claude_plugin._local_plugin_source("1.0.178") is None
+
+    # Removing the escaping file symlink makes it valid again.
+    (local_copy / "escape.md").unlink()
+    assert claude_plugin._local_plugin_source("1.0.178") == local_copy
+
+
+@pytest.mark.parametrize("bad_repo", [
+    "", "onlyone", "a/b/c", "owner/../../other", "owner/repo?x=1",
+    "https://github.com/a/b", "-owner/repo", "owner/-repo", "./repo", "owner/..",
+])
+def test_download_plugin_source_rejects_invalid_repository(tmp_path: Path, bad_repo: str) -> None:
+    with pytest.raises(ValueError, match="invalid plugin repository"):
+        claude_plugin._download_plugin_source(bad_repo, "v1.0.178", tmp_path)
+
+
+def test_download_plugin_source_rejects_invalid_ref(tmp_path: Path) -> None:
+    for bad_ref in ("../main", "v1/../../x", "v1?q=1", "-v1"):
+        with pytest.raises(ValueError, match="invalid plugin release ref"):
+            claude_plugin._download_plugin_source("example/repo", bad_ref, tmp_path)
+
+
+def test_fetch_tarball_refuses_https_to_http_redirect_downgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from urllib.request import Request
+
+    handler = claude_plugin._HttpsOnlyRedirectHandler()
+    req = Request("https://github.com/example/repo/archive/HEAD.tar.gz")
+    for bad_target in (
+        "http://evil.example/archive.tar.gz",
+        "ftp://evil.example/archive.tar.gz",
+        "file:///etc/passwd",
+    ):
+        with pytest.raises(ValueError, match="non-HTTPS redirect"):
+            handler.redirect_request(req, io.BytesIO(), 302, "Found", {}, bad_target)
+
+    ok_req = handler.redirect_request(
+        req, io.BytesIO(), 302, "Found", {}, "https://codeload.github.com/example/repo/tar.gz/HEAD",
+    )
+    assert ok_req is not None and ok_req.full_url.startswith("https://codeload.github.com/")
+
+    with pytest.raises(ValueError, match="non-HTTPS"):
+        claude_plugin._HTTPS_OPENER.open(Request("http://example.com/a.tar.gz"))
+
+    class DowngradedResponse:
+        def __init__(self) -> None:
+            self.headers: dict[str, str] = {}
+
+        def geturl(self) -> str:
+            return "http://downgraded.example/a.tar.gz"
+
+        def read(self, n: int = -1) -> bytes:
+            return b""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    monkeypatch.setattr(claude_plugin, "urlopen", lambda r, timeout=0: DowngradedResponse())
+    dest = tmp_path / "out.tar.gz"
+    with pytest.raises(ValueError, match="non-HTTPS redirect"):
+        claude_plugin._fetch_tarball("https://github.com/example/repo/archive/HEAD.tar.gz", dest)
+    assert not dest.exists()
+
+
+def test_extract_plugin_from_tarball_caps_entire_decompressed_stream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    archive = tmp_path / "bomb.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        skipped = tarfile.TarInfo("repo-1.0.0/other/skipped.bin")
+        skipped.size = 512 * 1024
+        tar.addfile(skipped, io.BytesIO(b"\x00" * skipped.size))
+        manifest = json.dumps({"name": "acg", "version": "1.0.0"}).encode("utf-8")
+        mi = tarfile.TarInfo("repo-1.0.0/plugin/.claude-plugin/plugin.json")
+        mi.size = len(manifest)
+        tar.addfile(mi, io.BytesIO(manifest))
+
+    monkeypatch.setattr(claude_plugin, "_MAX_DECOMPRESSED_BYTES", 64 * 1024)
+    with pytest.raises(ValueError, match="decompressed plugin archive exceeds"):
+        claude_plugin._extract_plugin_from_tarball(archive, tmp_path / "out")
+
+
+def test_codex_marketplace_and_cache_rolled_back_on_add_or_install_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = tmp_path / ".codex"
+    home.mkdir()
+    (home / "config.toml").write_text(
+        '[marketplaces.acg]\n'
+        'source = "https://github.com/CSL426/ai-config.git"\n'
+        'ref = "v1.0.175"\n\n'
+        '[plugins."acg@acg"]\nenabled = true\n',
+        encoding="utf-8",
+    )
+    old_cache = _write_plugin_dir(home / "plugins" / "cache" / "acg" / "acg" / "1.0.175", "1.0.175")
+    (old_cache / "sentinel.txt").write_text("v175", encoding="utf-8")
+
+    # Case 1: marketplace add fails after remove -> old marketplace restored, cache stays intact.
+    calls_1: list[tuple[str, ...]] = []
+
+    def fail_add(codex, env, *args):
+        calls_1.append(args)
+        if args == ("marketplace", "add", "CSL426/ai-config", "--ref", "v1.0.178"):
+            return subprocess.CompletedProcess(args, 1, "", "Error: network down")
+        return subprocess.CompletedProcess(args, 0, "ok", "")
+
+    monkeypatch.setattr(claude_plugin, "_run_codex", fail_add)
+    monkeypatch.setattr(claude_plugin.sys, "frozen", True, raising=False)
+    assert claude_plugin._ensure_codex_home("codex", home, "add", "CSL426/ai-config", "v1.0.178") is False
+    assert calls_1 == [
+        ("marketplace", "remove", "acg"),
+        ("marketplace", "add", "CSL426/ai-config", "--ref", "v1.0.178"),
+        ("marketplace", "add", "https://github.com/CSL426/ai-config.git", "--ref", "v1.0.175"),
+    ]
+    assert (old_cache / "sentinel.txt").read_text(encoding="utf-8") == "v175"
+
+    # Case 2: plugin add fails after corrupting shared cache -> new marketplace removed,
+    # old marketplace restored, and previous cache restored.
+    calls_2: list[tuple[str, ...]] = []
+
+    def fail_install(codex, env, *args):
+        calls_2.append(args)
+        if args == ("add", "acg@acg"):
+            import shutil
+            shutil.rmtree(home / "plugins" / "cache" / "acg" / "acg")
+            (home / "plugins" / "cache" / "acg" / "acg" / "1.0.178").mkdir(parents=True)
+            return subprocess.CompletedProcess(args, 1, "", "Error: corrupt download")
+        return subprocess.CompletedProcess(args, 0, "ok", "")
+
+    monkeypatch.setattr(claude_plugin, "_run_codex", fail_install)
+    assert claude_plugin._ensure_codex_home("codex", home, "add", "CSL426/ai-config", "v1.0.178") is False
+    assert calls_2 == [
+        ("marketplace", "remove", "acg"),
+        ("marketplace", "add", "CSL426/ai-config", "--ref", "v1.0.178"),
+        ("add", "acg@acg"),
+        ("marketplace", "remove", "acg"),
+        ("marketplace", "add", "https://github.com/CSL426/ai-config.git", "--ref", "v1.0.175"),
+    ]
+    assert (old_cache / "sentinel.txt").read_text(encoding="utf-8") == "v175"
+    assert not (home / "plugins" / "cache" / "acg" / "acg" / "1.0.178").exists()

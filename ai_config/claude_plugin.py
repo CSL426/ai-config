@@ -16,6 +16,8 @@ does. Antigravity installs from a local directory of this exact version.
 """
 
 import copy
+import gzip
+import io
 import json
 import os
 import re
@@ -30,11 +32,13 @@ from contextlib import contextmanager
 from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
+from urllib.request import HTTPHandler, HTTPRedirectHandler, Request, build_opener
 
 from . import paths
 from .console import log_info, log_success, log_warn
 from .paths import ENTRYPOINT, NATIVE_WINDOWS
+from .review import strip_extended_prefix
 from .safety import is_reparse_point
 from .subproc import UTF8
 
@@ -45,10 +49,13 @@ HOME = paths.HOME
 _SUBPROCESS_TIMEOUT = 180
 _DOWNLOAD_TIMEOUT = 60
 _MAX_TARBALL_BYTES = 50 * 1024 * 1024
+_MAX_DECOMPRESSED_BYTES = 100 * 1024 * 1024
 _MAX_EXTRACTED_BYTES = 10 * 1024 * 1024
 _MAX_EXTRACTED_FILES = 500
 _MAX_ARCHIVE_MEMBERS = 10000
 _CHUNK_SIZE = 65536
+_REPO_SEGMENT = re.compile(r"[A-Za-z0-9_.-]+")
+_REF_SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 # --- Claude settings helpers ----------------------------------------------
@@ -187,6 +194,52 @@ def _is_link(path: Path) -> bool:
     return path.is_symlink() or is_reparse_point(path)
 
 
+def _norm_path(path: Path) -> Path:
+    return Path(os.path.normcase(strip_extended_prefix(str(path))))
+
+
+def _is_within(target: Path, root: Path) -> bool:
+    try:
+        target_real = _norm_path(target.resolve(strict=True))
+        root_real = _norm_path(root.resolve())
+    except OSError:
+        return False
+    return target_real == root_real or root_real in target_real.parents
+
+
+def _link_stays_within(path: Path, root: Path) -> bool:
+    if not _is_link(path):
+        return True
+    return _is_within(path, root)
+
+
+def _path_stays_within(path: Path, root: Path) -> bool:
+    try:
+        root_abs = Path(os.path.abspath(root))
+        path_abs = Path(os.path.abspath(path))
+        rel = path_abs.relative_to(root_abs)
+    except ValueError:
+        return False
+    current = root_abs
+    for part in rel.parts:
+        current = current / part
+        if not _link_stays_within(current, root):
+            return False
+    return _is_within(path_abs, root)
+
+
+def _tree_stays_within(directory: Path, root: Path) -> bool:
+    if not _is_within(directory, root):
+        return False
+    for current, dirs, files in os.walk(directory, followlinks=False):
+        base = Path(current)
+        for name in (*dirs, *files):
+            entry = base / name
+            if _is_link(entry) and not (_is_within(entry, directory) and _is_within(entry, root)):
+                return False
+    return True
+
+
 # --- Claude Code ----------------------------------------------------------
 
 
@@ -311,6 +364,29 @@ def _resolved_key(path: Path) -> str:
     return os.path.normcase(resolved)
 
 
+def _codex_home_within_home(path: Path) -> bool:
+    if not _link_stays_within(path, HOME):
+        log_warn(f"Codex ({path.name}) 路徑指向 $HOME 以外，略過")
+        return False
+    for child in ("config.toml", "plugins", "auth.json"):
+        if not _link_stays_within(path / child, HOME):
+            log_warn(f"Codex ({path.name}) 的 {child} 指向 $HOME 以外，略過")
+            return False
+    return True
+
+
+def _explicit_codex_home_safe(path: Path) -> bool:
+    if _is_link(path) and not _is_within(path, HOME):
+        log_warn(f"CODEX_HOME ({path}) 為指向 $HOME 以外的連結，略過")
+        return False
+    for child in ("config.toml", "plugins", "auth.json"):
+        entry = path / child
+        if _is_link(entry) and not (_is_within(entry, path) or _is_within(entry, HOME)):
+            log_warn(f"CODEX_HOME ({path}) 的 {child} 指向外部路徑，略過")
+            return False
+    return True
+
+
 def codex_plugin_homes() -> list[Path]:
     """Each real Codex home with its own distinct config.toml.
 
@@ -326,17 +402,19 @@ def codex_plugin_homes() -> list[Path]:
     if env_home:
         explicit = Path(env_home).expanduser()
         if not _is_home_codex_dir(explicit):
-            return [explicit]
+            return [explicit] if _explicit_codex_home_safe(explicit) else []
 
     default = HOME / ".codex"
     candidates: list[Path] = []
-    if _is_real_codex_home(default):
+    default_safe = _codex_home_within_home(default)
+    if default_safe and _is_real_codex_home(default):
         candidates.append(default)
     candidates.extend(
-        path for path in sorted(HOME.glob(".codex-*")) if _is_real_codex_home(path)
+        path for path in sorted(HOME.glob(".codex-*"))
+        if _codex_home_within_home(path) and _is_real_codex_home(path)
     )
     if not candidates:
-        return [default]
+        return [default] if default_safe else []
 
     seen_cfg: dict[str, Path] = {}
     cfg_order: list[str] = []
@@ -422,6 +500,82 @@ def _codex_plugin_commands(codex: str, env: dict[str, str]) -> frozenset[str]:
     return _help_commands(done.stdout)
 
 
+def _marketplace_restore_args(market: dict) -> "list[str] | None":
+    source = market.get("source")
+    if not isinstance(source, str) or not source.strip() or source.strip().startswith("-"):
+        return None
+    args = [source.strip()]
+    old_ref = market.get("ref")
+    if isinstance(old_ref, str) and old_ref.strip():
+        if old_ref.strip().startswith("-"):
+            return None
+        args.extend(["--ref", old_ref.strip()])
+    sparse = market.get("sparse_paths")
+    if isinstance(sparse, list):
+        for item in sparse:
+            if not isinstance(item, str) or not item.strip() or item.strip().startswith("-"):
+                return None
+            args.extend(["--sparse", item.strip()])
+    return args
+
+
+def _restore_codex_marketplace(
+    codex: str,
+    env: dict[str, str],
+    label: str,
+    *,
+    remove_current: bool,
+    previous_args: "list[str] | None",
+) -> None:
+    if remove_current:
+        removed = _run_codex(codex, env, "marketplace", "remove", MARKETPLACE)
+        if removed.returncode != 0:
+            log_warn(
+                f"Codex ({label}) /acg 還原失敗（無法移除新 marketplace）:"
+                f"{_error_summary(removed) or f'exit {removed.returncode}'}"
+            )
+            return
+    if previous_args:
+        restored = _run_codex(codex, env, "marketplace", "add", *previous_args)
+        if restored.returncode != 0:
+            log_warn(
+                f"Codex ({label}) /acg 還原舊 marketplace 失敗:"
+                f"{_error_summary(restored) or f'exit {restored.returncode}'}"
+            )
+
+
+@contextmanager
+def _backup_codex_cache(home: Path) -> Iterator[dict[str, bool]]:
+    """Snapshot the existing acg plugin cache so failed updates do not break shared plugins/."""
+    state = {"restore_cache": False}
+    cache = home / "plugins" / "cache" / MARKETPLACE / MARKETPLACE
+    backup: Path | None = None
+    if cache.is_dir() and not _is_link(cache) and _tree_stays_within(cache, cache):
+        try:
+            backup = Path(tempfile.mkdtemp(prefix=".acg-cache-rollback-", dir=cache.parent))
+            shutil.copytree(cache, backup / "previous", symlinks=False)
+        except OSError:
+            if backup is not None:
+                shutil.rmtree(backup, ignore_errors=True)
+            backup = None
+    try:
+        yield state
+    except BaseException:
+        state["restore_cache"] = True
+        raise
+    finally:
+        if backup is not None:
+            if state["restore_cache"] and (backup / "previous").is_dir():
+                try:
+                    if os.path.lexists(cache):
+                        cache.rename(backup / "failed")
+                    (backup / "previous").rename(cache)
+                except OSError as exc:
+                    log_warn(f"Codex ({home.name}) /acg 快取還原失敗:{exc}")
+                    return
+            shutil.rmtree(backup, ignore_errors=True)
+
+
 def _ensure_codex_home(
     codex: str,
     home: Path,
@@ -445,50 +599,81 @@ def _ensure_codex_home(
     enabled = isinstance(plugin_entry, dict) and plugin_entry.get("enabled", True) is not False
     cached = _codex_cached_version(home)
     target_version = _target_version(ref)
+    needs_market_move = isinstance(market, dict) and bool(ref) and market.get("ref") != ref
 
-    if isinstance(market, dict) and ref and market.get("ref") != ref:
-        removed = _run_codex(codex, env, "marketplace", "remove", MARKETPLACE)
-        if removed.returncode != 0:
-            log_warn(
-                f"Codex ({label}) /acg 沒有改到 {ref}:"
-                f"{_error_summary(removed) or 'marketplace remove 失敗'}"
-            )
-            return False
-        market = None
-
-    if isinstance(market, dict) and enabled and target_version and cached == target_version:
+    if isinstance(market, dict) and not needs_market_move and enabled and target_version and cached == target_version:
         log_info(f"Codex ({label}) plugin 已是最新 ({cached})")
         return True
 
-    if isinstance(market, dict) and enabled and ref is None and shared_plugins_synced:
+    if isinstance(market, dict) and not needs_market_move and enabled and ref is None and shared_plugins_synced:
         log_info(f"Codex ({label}) 共用 plugins 已同步")
         return True
 
-    if not isinstance(market, dict):
-        add_args = (
-            ("marketplace", "add", repository, "--ref", ref)
-            if ref
-            else ("marketplace", "add", repository)
-        )
-        added = _run_codex(codex, env, *add_args)
-        if added.returncode != 0 and ref and not getattr(sys, "frozen", False):
-            added = _run_codex(codex, env, "marketplace", "add", repository)
-        if added.returncode != 0:
-            log_warn(
-                f"Codex ({label}) 沒有裝上 /acg:"
-                f"{_error_summary(added) or 'marketplace add 失敗'}"
-            )
-            return False
-    elif ref is None and enabled and not shared_plugins_synced:
-        _run_codex(codex, env, "marketplace", "upgrade", MARKETPLACE)
+    previous_args = _marketplace_restore_args(market) if needs_market_move and isinstance(market, dict) else None
+    cache_dir = home / "plugins" / "cache" / MARKETPLACE / MARKETPLACE
+    removed_old = False
+    added_new = False
 
-    done = _run_codex(codex, env, install_verb, PLUGIN)
-    if done.returncode != 0:
-        log_warn(
-            f"Codex ({label}) 沒有裝上 /acg:"
-            f"{_error_summary(done) or f'exit {done.returncode}'}"
-        )
-        return False
+    with _backup_codex_cache(home) as backup_state:
+        try:
+            if needs_market_move:
+                removed = _run_codex(codex, env, "marketplace", "remove", MARKETPLACE)
+                if removed.returncode != 0:
+                    log_warn(
+                        f"Codex ({label}) /acg 沒有改到 {ref}:"
+                        f"{_error_summary(removed) or 'marketplace remove 失敗'}"
+                    )
+                    return False
+                removed_old = True
+                market = None
+
+            if not isinstance(market, dict):
+                add_args = (
+                    ("marketplace", "add", repository, "--ref", ref)
+                    if ref
+                    else ("marketplace", "add", repository)
+                )
+                added = _run_codex(codex, env, *add_args)
+                if added.returncode != 0 and ref and not getattr(sys, "frozen", False):
+                    added = _run_codex(codex, env, "marketplace", "add", repository)
+                if added.returncode != 0:
+                    log_warn(
+                        f"Codex ({label}) 沒有裝上 /acg:"
+                        f"{_error_summary(added) or 'marketplace add 失敗'}"
+                    )
+                    if removed_old:
+                        _restore_codex_marketplace(
+                            codex, env, label, remove_current=False, previous_args=previous_args,
+                        )
+                        backup_state["restore_cache"] = not cache_dir.exists()
+                    return False
+                added_new = True
+            elif ref is None and enabled and not shared_plugins_synced:
+                _run_codex(codex, env, "marketplace", "upgrade", MARKETPLACE)
+
+            done = _run_codex(codex, env, install_verb, PLUGIN)
+            if done.returncode != 0:
+                log_warn(
+                    f"Codex ({label}) 沒有裝上 /acg:"
+                    f"{_error_summary(done) or f'exit {done.returncode}'}"
+                )
+                if added_new or removed_old:
+                    _restore_codex_marketplace(
+                        codex, env, label, remove_current=added_new,
+                        previous_args=previous_args if removed_old else None,
+                    )
+                backup_state["restore_cache"] = True
+                return False
+        except BaseException:
+            if added_new or removed_old:
+                try:
+                    _restore_codex_marketplace(
+                        codex, env, label, remove_current=added_new,
+                        previous_args=previous_args if removed_old else None,
+                    )
+                except (OSError, subprocess.SubprocessError) as restore_exc:
+                    log_warn(f"Codex ({label}) /acg 還原失敗:{restore_exc}")
+            raise
     log_success(f"已在 Codex ({label}) 裝上 acg plugin")
     return True
 
@@ -498,6 +683,8 @@ def _ensure_codex(repository: str) -> None:
     if codex is None:
         return
     homes = codex_plugin_homes()
+    if not homes:
+        return
     try:
         probe_env = {**os.environ, "CODEX_HOME": str(homes[0])}
         commands = _codex_plugin_commands(codex, probe_env)
@@ -542,8 +729,14 @@ def _agy_installed_version() -> "str | None":
     return _plugin_version_in(root)
 
 
-def _is_valid_plugin_dir(path: Path, expected_version: "str | None") -> bool:
+def _is_valid_plugin_dir(
+    path: Path, expected_version: "str | None", *, allowed_root: "Path | None" = None,
+) -> bool:
+    if allowed_root is not None and not _path_stays_within(path, allowed_root):
+        return False
     if not path.is_dir() or not (path / ".claude-plugin" / "plugin.json").is_file():
+        return False
+    if allowed_root is not None and not _tree_stays_within(path, allowed_root):
         return False
     if expected_version is None:
         return True
@@ -556,27 +749,53 @@ def _local_plugin_source(expected_version: "str | None") -> "Path | None":
         claude_cache = (
             HOME / ".claude" / "plugins" / "cache" / MARKETPLACE / MARKETPLACE / expected_version
         )
-        if _is_valid_plugin_dir(claude_cache, expected_version):
+        if _is_valid_plugin_dir(claude_cache, expected_version, allowed_root=HOME):
             return claude_cache
         for home in codex_plugin_homes():
             codex_cache = (
                 home / "plugins" / "cache" / MARKETPLACE / MARKETPLACE / expected_version
             )
-            if _is_valid_plugin_dir(codex_cache, expected_version):
+            allowed = HOME if _is_home_codex_dir(home) else home
+            if _is_valid_plugin_dir(codex_cache, expected_version, allowed_root=allowed):
                 return codex_cache
 
     bundle_dir = getattr(sys, "_MEIPASS", "")
     if bundle_dir:
-        bundled = Path(bundle_dir) / "plugin"
-        if _is_valid_plugin_dir(bundled, expected_version):
+        bundle_root = Path(bundle_dir)
+        bundled = bundle_root / "plugin"
+        if _is_valid_plugin_dir(bundled, expected_version, allowed_root=bundle_root):
             return bundled
 
     if not getattr(sys, "frozen", False):
-        checkout = Path(__file__).resolve().parents[1] / "plugin"
-        if _is_valid_plugin_dir(checkout, expected_version):
+        checkout_root = Path(__file__).resolve().parents[1]
+        checkout = checkout_root / "plugin"
+        if _is_valid_plugin_dir(checkout, expected_version, allowed_root=checkout_root):
             return checkout
 
     return None
+
+
+class _BoundedDecompressStream(io.BufferedIOBase):
+    """Cap total decompressed bytes across the entire tar stream, including skipped members."""
+
+    def __init__(self, stream: gzip.GzipFile, limit: int) -> None:
+        self._stream = stream
+        self._limit = limit
+        self.total = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, size: int | None = -1) -> bytes:
+        remaining = self._limit - self.total + 1
+        if remaining <= 0:
+            raise ValueError(f"decompressed plugin archive exceeds {self._limit} bytes")
+        to_read = remaining if size is None or size < 0 else min(size, remaining)
+        data = self._stream.read(to_read)
+        self.total += len(data)
+        if self.total > self._limit:
+            raise ValueError(f"decompressed plugin archive exceeds {self._limit} bytes")
+        return data
 
 
 def _extract_plugin_from_tarball(archive: Path, dest: Path) -> Path:
@@ -588,43 +807,78 @@ def _extract_plugin_from_tarball(archive: Path, dest: Path) -> Path:
     inspected = 0
     extracted_files = 0
     extracted_bytes = 0
-    with tarfile.open(archive, "r:gz") as tar:
-        for member in tar:
-            inspected += 1
-            if inspected > _MAX_ARCHIVE_MEMBERS:
-                raise ValueError(f"plugin archive exceeds {_MAX_ARCHIVE_MEMBERS} entries")
-            if not member.isfile():
-                continue
-            parts = Path(member.name).parts
-            if len(parts) < 3 or parts[1] != "plugin":
-                continue
-            rel = Path(*parts[2:])
-            if rel.is_absolute() or ".." in rel.parts:
-                raise ValueError(f"unsafe archive path: {member.name}")
-            target = (plugin_root / rel).resolve()
-            if plugin_root not in target.parents:
-                raise ValueError(f"archive member escapes destination: {member.name}")
-            extracted_files += 1
-            if extracted_files > _MAX_EXTRACTED_FILES:
-                raise ValueError(f"plugin archive exceeds {_MAX_EXTRACTED_FILES} files")
-            if member.size < 0 or extracted_bytes + member.size > _MAX_EXTRACTED_BYTES:
-                raise ValueError(f"extracted plugin exceeds {_MAX_EXTRACTED_BYTES} bytes")
-            stream = tar.extractfile(member)
-            if stream is None:
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with stream, target.open("wb") as out:
-                while True:
-                    chunk = stream.read(_CHUNK_SIZE)
-                    if not chunk:
-                        break
-                    extracted_bytes += len(chunk)
-                    if extracted_bytes > _MAX_EXTRACTED_BYTES:
+    try:
+        with gzip.open(archive, "rb") as gz:
+            bounded = _BoundedDecompressStream(gz, _MAX_DECOMPRESSED_BYTES)
+            with tarfile.open(fileobj=bounded, mode="r|") as tar:
+                for member in tar:
+                    inspected += 1
+                    if inspected > _MAX_ARCHIVE_MEMBERS:
+                        raise ValueError(f"plugin archive exceeds {_MAX_ARCHIVE_MEMBERS} entries")
+                    if not member.isfile():
+                        continue
+                    parts = Path(member.name).parts
+                    if len(parts) < 3 or parts[1] != "plugin":
+                        continue
+                    rel = Path(*parts[2:])
+                    if rel.is_absolute() or ".." in rel.parts:
+                        raise ValueError(f"unsafe archive path: {member.name}")
+                    target = (plugin_root / rel).resolve()
+                    if plugin_root not in target.parents:
+                        raise ValueError(f"archive member escapes destination: {member.name}")
+                    extracted_files += 1
+                    if extracted_files > _MAX_EXTRACTED_FILES:
+                        raise ValueError(f"plugin archive exceeds {_MAX_EXTRACTED_FILES} files")
+                    if member.size < 0 or extracted_bytes + member.size > _MAX_EXTRACTED_BYTES:
                         raise ValueError(f"extracted plugin exceeds {_MAX_EXTRACTED_BYTES} bytes")
-                    out.write(chunk)
+                    stream = tar.extractfile(member)
+                    if stream is None:
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with stream, target.open("wb") as out:
+                        while True:
+                            chunk = stream.read(_CHUNK_SIZE)
+                            if not chunk:
+                                break
+                            extracted_bytes += len(chunk)
+                            if extracted_bytes > _MAX_EXTRACTED_BYTES:
+                                raise ValueError(f"extracted plugin exceeds {_MAX_EXTRACTED_BYTES} bytes")
+                            out.write(chunk)
+    except EOFError as exc:
+        raise tarfile.ReadError("truncated plugin archive") from exc
     if not (plugin_root / ".claude-plugin" / "plugin.json").is_file():
         raise RuntimeError("release archive does not contain plugin/.claude-plugin/plugin.json")
     return plugin_root
+
+
+class _HttpsOnlyRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urlsplit(newurl).scheme.lower() != "https":
+            raise ValueError(f"refusing non-HTTPS redirect: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class _NoHttpHandler(HTTPHandler):
+    def http_open(self, req):
+        raise ValueError(f"refusing non-HTTPS request: {req.full_url}")
+
+
+_HTTPS_OPENER = build_opener(_HttpsOnlyRedirectHandler, _NoHttpHandler)
+
+
+def urlopen(request: Request, *, timeout: int = _DOWNLOAD_TIMEOUT):
+    return _HTTPS_OPENER.open(request, timeout=timeout)
+
+
+def _validate_repository(repository: str) -> str:
+    parts = repository.split("/") if isinstance(repository, str) else []
+    if (
+        len(parts) != 2
+        or not all(_REPO_SEGMENT.fullmatch(part) for part in parts)
+        or any(part in (".", "..") or part.startswith("-") for part in parts)
+    ):
+        raise ValueError(f"invalid plugin repository: {repository!r}")
+    return repository
 
 
 def _fetch_tarball(url: str, destination: Path) -> None:
@@ -633,7 +887,10 @@ def _fetch_tarball(url: str, destination: Path) -> None:
     request = Request(url, headers={"User-Agent": "ai-config-plugin-installer"})  # noqa: S310 上行已驗證 https://github.com/
     try:
         total = 0
-        with urlopen(request, timeout=_DOWNLOAD_TIMEOUT) as response, destination.open("wb") as out:  # noqa: S310 固定的 https 端點
+        with urlopen(request, timeout=_DOWNLOAD_TIMEOUT) as response, destination.open("wb") as out:
+            final_url = response.geturl() if hasattr(response, "geturl") else None
+            if isinstance(final_url, str) and urlsplit(final_url).scheme.lower() != "https":
+                raise ValueError(f"refusing non-HTTPS redirect: {final_url}")
             headers = getattr(response, "headers", None)
             length_header = headers.get("Content-Length") if headers is not None else None
             if length_header is not None:
@@ -657,6 +914,9 @@ def _fetch_tarball(url: str, destination: Path) -> None:
 
 
 def _download_plugin_source(repository: str, ref: "str | None", dest: Path) -> Path:
+    repository = _validate_repository(repository)
+    if ref is not None and (not _REF_SEGMENT.fullmatch(ref) or ".." in ref):
+        raise ValueError(f"invalid plugin release ref: {ref!r}")
     archive = dest / "source.tar.gz"
     urls = (
         [f"https://github.com/{repository}/archive/refs/tags/{ref}.tar.gz"]

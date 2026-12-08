@@ -26,6 +26,11 @@ from pathlib import Path
 from . import memory_journal, memory_paths, remember_snapshot
 from .locking import exclusive_lock
 from .paths import CODEX_HOME, HOME
+from .review import strip_extended_prefix
+from .safety import is_reparse_point
+
+_ROLLBACK_PREFIX = ".remember-rollback-"
+_ROLLBACK_COMMITTED = "committed"
 
 CODEX_MARKETPLACE_REPO = remember_snapshot.REPOSITORY
 CODEX_MARKETPLACE = remember_snapshot.MARKETPLACE
@@ -280,15 +285,23 @@ def _marketplace_args(market: dict | None, store: Path) -> list[str]:
     raise RuntimeError(f"Codex 的 {CODEX_MARKETPLACE} marketplace 使用其他來源，請先確認該設定")
 
 
+def _norm_path(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(strip_extended_prefix(str(path))))
+
+
 def _codex_cache_groups(
     homes: list[Path], configs: dict[Path, dict],
 ) -> dict[Path, list[Path]]:
-    allowed_plugins = {home / "plugins" for home in homes}
+    allowed_plugins = {
+        _norm_path(home.resolve() / "plugins")
+        for home in homes
+        if not is_reparse_point(home)
+    }
     groups: dict[Path, list[Path]] = {}
     for home in configs:
         plugins = home / "plugins"
-        resolved = plugins.resolve()
-        if resolved not in allowed_plugins:
+        resolved = Path(strip_extended_prefix(str(plugins.resolve())))
+        if _norm_path(resolved) not in allowed_plugins:
             raise RuntimeError(f"Codex 的 plugins 連結未指向已知設定目錄：{plugins}")
         cache = _cache_root(resolved)
         memory_paths.assert_plain_path(cache, directory=True)
@@ -300,12 +313,69 @@ def _config_home(home: Path, known_homes: list[Path]) -> Path:
     path = home / "config.toml"
     memory_paths.assert_plain_path(home, directory=True)
     if path.is_symlink():
-        target = Path(os.path.abspath(home / path.readlink()))
-        if target.name != path.name or target.parent not in known_homes or not target.is_file():
+        raw_target = Path(strip_extended_prefix(str(path.readlink())))
+        target = Path(os.path.abspath(home / raw_target))
+        allowed_homes = {_norm_path(candidate): candidate for candidate in known_homes}
+        owner = allowed_homes.get(_norm_path(target.parent))
+        if (
+            os.path.normcase(target.name) != os.path.normcase(path.name)
+            or owner is None
+            or not target.is_file()
+        ):
             raise RuntimeError(f"Codex 的設定連結未指向已知設定檔：{path}")
-        path = target
+        path = owner / path.name
     memory_paths.assert_plain_path(path, directory=False)
     return path.parent
+
+
+def _recover_cache_rollbacks(cache: Path) -> bool:
+    """Recover or clean up leftover `.remember-rollback-*` dirs after an interrupted swap."""
+    parent = cache.parent
+    if not parent.is_dir() or is_reparse_point(parent):
+        return False
+    memory_paths.assert_plain_path(parent, directory=True)
+    rollbacks = [
+        entry for entry in parent.iterdir()
+        if entry.name.startswith(_ROLLBACK_PREFIX)
+    ]
+    if not rollbacks:
+        return False
+    pending: list[tuple[float, Path]] = []
+    obsolete: list[Path] = []
+    for backup in rollbacks:
+        if is_reparse_point(backup) or not backup.is_dir():
+            raise RuntimeError(f"不安全的 Remember 回滾目錄：{backup}")
+        committed = backup / _ROLLBACK_COMMITTED
+        previous = backup / "previous"
+        if os.path.lexists(committed) or not os.path.lexists(previous):
+            obsolete.append(backup)
+            continue
+        memory_paths._assert_tree(previous)
+        if not previous.is_dir():
+            raise RuntimeError(f"不安全的 Remember 回滾快取：{previous}")
+        pending.append((backup.stat().st_mtime, backup))
+    recovered = False
+    if pending:
+        pending.sort(key=lambda item: item[0], reverse=True)
+        _, chosen = pending[0]
+        if os.path.lexists(cache):
+            if is_reparse_point(cache):
+                raise RuntimeError(f"不安全的 Remember 快取路徑：{cache}")
+            cache.rename(chosen / "failed")
+        (chosen / "previous").rename(cache)
+        obsolete.append(chosen)
+        obsolete.extend(backup for _, backup in pending[1:])
+        recovered = True
+    for backup in obsolete:
+        shutil.rmtree(backup)
+    return recovered
+
+
+def _rollback_cache_dir(cache: Path, backup: Path, previous: Path) -> None:
+    if os.path.lexists(cache):
+        cache.rename(backup / "failed")
+    if previous.exists():
+        previous.rename(cache)
 
 
 @contextmanager
@@ -313,7 +383,8 @@ def _preserve_cache(cache: Path) -> Iterator[None]:
     # Codex replaces the version directory even when the manifest's version is
     # unchanged, and discards other versions. Keep the previous cache for rollback.
     cache.parent.mkdir(parents=True, exist_ok=True)
-    backup = Path(tempfile.mkdtemp(prefix=".remember-rollback-", dir=cache.parent))
+    _recover_cache_rollbacks(cache)
+    backup = Path(tempfile.mkdtemp(prefix=_ROLLBACK_PREFIX, dir=cache.parent))
     previous = backup / "previous"
     try:
         if cache.exists():
@@ -325,15 +396,20 @@ def _preserve_cache(cache: Path) -> Iterator[None]:
         yield
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         try:
-            if os.path.lexists(cache):
-                cache.rename(backup / "failed")
-            if previous.exists():
-                previous.rename(cache)
+            _rollback_cache_dir(cache, backup, previous)
         except OSError as rollback:
             raise RuntimeError(f"{exc}；快取還原失敗，原始快取保留在 {backup}：{rollback}") from exc
         shutil.rmtree(backup)
         raise
+    except BaseException:
+        try:
+            _rollback_cache_dir(cache, backup, previous)
+        except OSError:
+            raise
+        shutil.rmtree(backup)
+        raise
     else:
+        (backup / _ROLLBACK_COMMITTED).write_text("ok\n", encoding="utf-8")
         shutil.rmtree(backup)
 
 
@@ -359,7 +435,11 @@ def _install_group(
     cache: Path, homes: list[Path], config_homes: dict[Path, Path],
     known: dict[Path, list[str]], snapshot: remember_snapshot.Snapshot, verb: str,
 ) -> list[Path]:
-    missing = next((home for home in homes if not _plugin_enabled(codex_config(home))), None)
+    _recover_cache_rollbacks(cache)
+    missing_owners = list(dict.fromkeys(
+        config_homes[home] for home in homes
+        if not _plugin_enabled(codex_config(config_homes[home]))
+    ))
     installed = cache / snapshot.version
     # Codex can load a newer cached version even if the marketplace has an older pin.
     clean = remember_snapshot.installed_matches(installed, snapshot) and [
@@ -376,21 +456,30 @@ def _install_group(
             if market:
                 _run_codex("marketplace", "remove", CODEX_MARKETPLACE, home=owner)
             _run_codex("marketplace", "add", str(snapshot.path), home=owner)
-        if not clean or missing is not None:
-            selected = missing or next((home for home in homes if config_homes[home] == home), homes[0])
+        if not clean or missing_owners:
+            targets = missing_owners or [
+                next((home for home in homes if config_homes[home] == home), homes[0])
+            ]
             with _preserve_cache(cache):
-                _run_codex(verb, CODEX_PLUGIN_REF, home=selected)
-                if (
-                    not remember_snapshot.installed_matches(installed, snapshot)
-                    or not _plugin_enabled(codex_config(selected))
-                ):
-                    raise RuntimeError(f"Codex ({selected.name}) 未完成 Remember 快照安裝")
+                for owner in targets:
+                    _run_codex(verb, CODEX_PLUGIN_REF, home=owner)
+                    if (
+                        not remember_snapshot.installed_matches(installed, snapshot)
+                        or not _plugin_enabled(codex_config(owner))
+                    ):
+                        raise RuntimeError(f"Codex ({owner.name}) 未完成 Remember 快照安裝")
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         errors = _restore_marketplaces(changed, known, snapshot.path)
         if errors:
             raise RuntimeError(f"{exc}；marketplace 還原失敗：{' / '.join(errors)}") from exc
         raise
-    return homes if not clean or missing is not None else [home for home in homes if config_homes[home] in changed]
+    except BaseException:
+        _restore_marketplaces(changed, known, snapshot.path)
+        raise
+    return (
+        homes if not clean or missing_owners
+        else [home for home in homes if config_homes[home] in changed]
+    )
 
 
 def install_codex(*, installed_only: bool = False) -> list[str]:
@@ -413,7 +502,7 @@ def _install_codex(*, installed_only: bool) -> list[str]:
         known_homes = list(dict.fromkeys([primary, *homes]))
         for home in homes:
             config = codex_config(home)
-            if _plugin_enabled(config) or (not installed_only and home == homes[0]):
+            if not installed_only or _plugin_enabled(config):
                 owner = _config_home(home, known_homes)
                 memory_paths.assert_plain_path(owner / ".tmp" / "marketplaces" / CODEX_MARKETPLACE, directory=True)
                 config_homes[home] = owner
@@ -490,15 +579,26 @@ def _write_agy_hooks(data: dict) -> None:
     )
 
 
-def _agy_scripts_missing(entry: dict) -> list[str]:
-    missing = []
+def _agy_script_paths(entry: dict) -> list[Path] | None:
+    scripts: list[Path] = []
     for event in _AGY_EVENT_SCRIPTS:
-        for hook in entry.get(event, []) or []:
-            command = hook.get("command", "") if isinstance(hook, dict) else ""
-            words = shlex.split(command) if command else []
-            if len(words) >= 2 and not Path(words[1]).is_file():
-                missing.append(words[1])
-    return missing
+        hooks = entry.get(event)
+        if not isinstance(hooks, list) or not hooks:
+            return None
+        for hook in hooks:
+            if not isinstance(hook, dict):
+                return None
+            command = hook.get("command")
+            if not isinstance(command, str) or not command.strip():
+                return None
+            try:
+                words = shlex.split(command)
+            except ValueError:
+                return None
+            if len(words) < 2 or not words[1]:
+                return None
+            scripts.append(Path(words[1]))
+    return scripts
 
 
 def agy_state() -> HostState:
@@ -509,14 +609,20 @@ def agy_state() -> HostState:
     entry = data.get(AGY_KEY)
     if not isinstance(entry, dict):
         return HostState(installed=False)
-    missing = _agy_scripts_missing(entry)
-    if missing:
+    if entry.get("enabled") is False:
+        return HostState(installed=False)
+    scripts = _agy_script_paths(entry)
+    if scripts is None:
+        return HostState(
+            installed=False,
+            detail="Antigravity 的 remember hooks 項目格式不符(重跑 enable 會修復)",
+        )
+    if any(not path.is_file() for path in scripts):
         return HostState(
             installed=True,
             detail="指向的腳本不存在(remember 換版了?重跑 enable 會更新路徑)",
         )
-    root = Path(shlex.split(entry["SessionStart"][0]["command"])[1]).parent.parent
-    return HostState(installed=True, version=root.name)
+    return HostState(installed=True, version=scripts[0].parent.parent.name)
 
 
 def install_agy() -> list[str]:

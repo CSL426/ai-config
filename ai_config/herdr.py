@@ -4,16 +4,15 @@ import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from . import paths
+from . import memory_paths, paths
 from .console import log_info, log_success, log_warn
-from .safety import SECRET_PATTERN, assert_safe_write_target
+from .safety import SECRET_PATTERN
 from .subproc import UTF8
 
 CONFIG = "config.toml"
@@ -27,6 +26,7 @@ INTEGRATION_TARGETS: tuple[tuple[str, str], ...] = (
     ("codex", "codex"),
     ("agy", "antigravity-cli"),
 )
+_HERDR_INTEGRATION_SCRIPTS = ("herdr-agent-state.sh", "herdr-agent-state.ps1")
 _INTEGRATION_LINE = re.compile(
     r"^(?P<id>[a-z0-9-]+)(?:\s+\([^)]+\))?:\s+"
     r"(?P<state>not installed|current|outdated)"
@@ -122,7 +122,13 @@ def discover() -> Herdr | None:
     if not match or result.returncode:
         raise ValueError("Could not find the Herdr configuration path in herdr --help")
     default = Path(match[1].strip())
-    config = Path(override) if (override and override.strip()) else default
+    if override and override.strip():
+        raw_override = Path(override.strip())
+        if ".." in raw_override.parts:
+            raise ValueError("Refusing a Herdr path containing '..'")
+        config = raw_override.expanduser()
+    else:
+        config = default
     if ".." in config.parts or ".." in default.parts:
         raise ValueError("Refusing a Herdr path containing '..'")
     config = config.absolute()
@@ -138,13 +144,7 @@ def repo_files() -> tuple[Path, Path]:
 
 
 def _plain_file(path: Path) -> None:
-    assert_safe_write_target(path)
-    try:
-        mode = path.lstat().st_mode
-    except FileNotFoundError:
-        return
-    if not stat.S_ISREG(mode):
-        raise ValueError(f"Expected a regular Herdr file: {path}")
+    memory_paths.assert_plain_path(path, directory=False)
 
 
 def _read(path: Path) -> bytes | None:
@@ -386,23 +386,96 @@ def integration_statuses(herdr: Herdr) -> list[IntegrationStatus]:
     return statuses
 
 
-def _approve_codex_integrations(updated_homes: list[Path]) -> None:
+def _user_home() -> Path:
+    if os.name != "nt" and os.environ.get("HOME"):
+        return Path(os.environ["HOME"])
+    return Path.home()
+
+
+def _preflight_integration(item: IntegrationStatus, all_codex_homes: list[Path]) -> None:
+    from . import codex_hook_trust
+
+    if item.path:
+        reported = Path(item.path)
+        if ".." in reported.parts:
+            raise ValueError(f"Refusing Herdr integration path containing '..': {item.path}")
+        memory_paths.assert_plain_path(reported, directory=False)
+    if item.tool == "codex":
+        if item.codex_home is None:
+            raise ValueError("Missing Codex home for Herdr codex integration")
+        home = item.codex_home.absolute()
+        memory_paths.assert_plain_path(home, directory=True)
+        memory_paths.assert_plain_path(home / "hooks.json", directory=False)
+        for script_name in _HERDR_INTEGRATION_SCRIPTS:
+            memory_paths.assert_plain_path(home / script_name, directory=False)
+        allowed_configs = [path.absolute() / "config.toml" for path in all_codex_homes]
+        if home / "config.toml" not in allowed_configs:
+            allowed_configs.append(home / "config.toml")
+        codex_hook_trust._config_target(home, allowed_configs)
+    elif item.tool == "claude":
+        claude_home = _user_home() / ".claude"
+        memory_paths.assert_plain_path(claude_home, directory=True)
+        memory_paths.assert_plain_path(claude_home / "settings.json", directory=False)
+        memory_paths.assert_plain_path(claude_home / "hooks", directory=True)
+        for script_name in _HERDR_INTEGRATION_SCRIPTS:
+            memory_paths.assert_plain_path(claude_home / "hooks" / script_name, directory=False)
+    elif item.tool == "agy":
+        agy_config = _user_home() / ".gemini" / "config"
+        memory_paths.assert_plain_path(agy_config, directory=True)
+        memory_paths.assert_plain_path(agy_config / "hooks.json", directory=False)
+        memory_paths.assert_plain_path(agy_config / "hooks", directory=True)
+        for script_name in _HERDR_INTEGRATION_SCRIPTS:
+            memory_paths.assert_plain_path(agy_config / "hooks" / script_name, directory=False)
+
+
+def _stage_codex_integration_scripts(herdr: Herdr) -> dict[str, bytes]:
+    """Run `herdr integration install codex` in a clean temp dir to capture exact script bytes."""
+    with tempfile.TemporaryDirectory(prefix="acg-herdr-codex-") as directory:
+        staging = Path(directory).resolve()
+        env = _integration_env(staging)
+        env["HOME"] = str(staging)
+        env["USERPROFILE"] = str(staging)
+        try:
+            result = herdr.run("integration", "install", "codex", timeout=60, env=env)
+        except (OSError, subprocess.SubprocessError) as exc:
+            log_warn(f"無法驗證 Herdr Codex integration 腳本內容 ({type(exc).__name__})")
+            return {}
+        if result.returncode:
+            log_warn(f"無法驗證 Herdr Codex integration 腳本內容 (exit {result.returncode})")
+            return {}
+        scripts: dict[str, bytes] = {}
+        for name in _HERDR_INTEGRATION_SCRIPTS:
+            candidate = staging / name
+            if not os.path.lexists(candidate):
+                continue
+            memory_paths.assert_plain_path(candidate, directory=False)
+            scripts[name] = candidate.read_bytes()
+        return scripts
+
+
+def _approve_codex_integrations(herdr: Herdr, updated_homes: list[Path]) -> None:
     """Trust freshly installed/updated Herdr integration hooks in each affected Codex home."""
     from . import codex_hook_trust
-    from .memory_paths import assert_plain_path
 
+    staged = _stage_codex_integration_scripts(herdr)
+    if not staged:
+        log_warn("無法取得 Herdr Codex integration 腳本基準內容，略過自動信任")
+        return
     all_homes = _codex_homes()
     for home in updated_homes:
         hooks_path = home / "hooks.json"
         if not hooks_path.is_file():
             continue
         try:
-            assert_plain_path(hooks_path, directory=False)
+            memory_paths.assert_plain_path(hooks_path, directory=False)
             raw = hooks_path.read_bytes()
             document = json.loads(raw)
             if not isinstance(document, dict):
                 raise TypeError("hooks.json 格式不正確")
-            selected = codex_hook_trust.candidates(home.absolute(), document, {})
+            expected_scripts = {home.absolute() / name: content for name, content in staged.items()}
+            selected = codex_hook_trust.candidates(
+                home.absolute(), document, {}, herdr_scripts=expected_scripts,
+            )
             codex_hook_trust.approve(hooks_path, raw, selected, all_homes)
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
             log_warn(f"Codex ({home.name}) 無法自動信任 Herdr integration hook:{exc}")
@@ -517,8 +590,15 @@ def finish(change: Apply) -> bool:
             else:
                 log_info("Herdr plugin enable/disable requires a running Herdr server")
                 ok = False
+    all_codex_homes = _codex_homes() if any(item.tool == "codex" for item in change.integrations) else []
     codex_updated: list[Path] = []
     for item in change.integrations:
+        try:
+            _preflight_integration(item, all_codex_homes)
+        except (OSError, RuntimeError, ValueError) as exc:
+            log_warn(f"Herdr integration {item.label} skipped: {exc}")
+            ok = False
+            continue
         env = _integration_env(item.codex_home)
         if _run_action(
             change.herdr, f"integration {item.label} install",
@@ -531,5 +611,5 @@ def finish(change: Apply) -> bool:
         else:
             ok = False
     if codex_updated:
-        _approve_codex_integrations(codex_updated)
+        _approve_codex_integrations(change.herdr, codex_updated)
     return ok
