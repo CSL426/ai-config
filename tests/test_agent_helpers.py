@@ -349,3 +349,15 @@ def test_remove_worktree_refuses_while_a_pane_sits_in_it(monkeypatch, tmp_path):
     with pytest.raises(agent_helpers.HelperError, match="w1:p9"):
         agent_helpers.remove_worktree(worktree)
     assert not ran
+
+
+def test_remove_worktree_force_survives_the_global_flag_strip(monkeypatch, tmp_path):
+    """cli_dispatch strips --force before routing; remove-worktree must still see it."""
+    from ai_config import agent_helpers, cli_dispatch
+
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    seen = {}
+    monkeypatch.setattr(agent_helpers, "remove_worktree", lambda worktree, force=False: seen.update(force=force) or "ok")
+    cli_dispatch.main(["agents", "remove-worktree", str(worktree), "--force"], lambda: None)
+    assert seen == {"force": True}

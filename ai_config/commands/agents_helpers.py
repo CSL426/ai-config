@@ -40,6 +40,11 @@ def run_agents_helper(args: list[str]) -> int:
     except SystemExit as exc:
         return 0 if exc.code == 0 else 1
     action = options.pop("action")
+    if action == "remove-worktree":
+        # cli_dispatch 先吃掉了全域的 --force/--yes,這裡要從 console 讀回來
+        from ..console import forced
+
+        options["force"] = bool(options.get("force")) or forced()
     handler = {
         "spawn": agent_helpers.spawn,
         "send": agent_helpers.send,
