@@ -181,6 +181,52 @@ def test_every_acg_subcommand_is_a_menu_entry_that_costs_no_context() -> None:
         assert "disable-model-invocation: true" in front, name
 
 
+def test_disable_model_invocation_agrees_with_codex_openai_yaml() -> None:
+    """Codex ignores disable-model-invocation; agents/openai.yaml must mirror it.
+
+    Every skill that sets disable-model-invocation: true in SKILL.md must carry
+    agents/openai.yaml with policy.allow_implicit_invocation: false, and skills
+    meant for implicit invocation (like acg) must not disable it there either.
+    """
+    import yaml
+
+    skills = sorted((REPO_ROOT / "plugin/skills").glob("*/SKILL.md"))
+    assert skills, "plugin 沒有任何 skill"
+    disabled_count = 0
+    for path in skills:
+        front = yaml.safe_load(path.read_text(encoding="utf-8").split("---", 2)[1]) or {}
+        claude_disabled = front.get("disable-model-invocation") is True
+        openai_yaml = path.parent / "agents" / "openai.yaml"
+        if claude_disabled:
+            disabled_count += 1
+            assert openai_yaml.is_file(), f"{path.parent.name} 少了 agents/openai.yaml"
+            doc = yaml.safe_load(openai_yaml.read_text(encoding="utf-8")) or {}
+            policy = doc.get("policy") if isinstance(doc, dict) else None
+            assert isinstance(policy, dict) and policy.get("allow_implicit_invocation") is False, (
+                f"{path.parent.name}/agents/openai.yaml 必須設定 policy.allow_implicit_invocation: false"
+            )
+        elif openai_yaml.is_file():
+            doc = yaml.safe_load(openai_yaml.read_text(encoding="utf-8")) or {}
+            policy = doc.get("policy") if isinstance(doc, dict) else None
+            assert not (isinstance(policy, dict) and policy.get("allow_implicit_invocation") is False), (
+                f"{path.parent.name} 沒設 disable-model-invocation,卻在 openai.yaml 關了隱式觸發"
+            )
+    assert disabled_count > 0
+
+
+def test_plugin_skills_explain_unsubstituted_arguments() -> None:
+    """Only Claude substitutes $ARGUMENTS; Codex and agy see it literally."""
+    skills = sorted((REPO_ROOT / "plugin/skills").glob("*/SKILL.md"))
+    checked = 0
+    for path in skills:
+        text = path.read_text(encoding="utf-8")
+        if "$ARGUMENTS" not in text:
+            continue
+        checked += 1
+        assert "未代換" in text, f"{path.parent.name} 使用 $ARGUMENTS 但缺少未代換時的說明"
+    assert checked == len(skills)
+
+
 def test_handoff_reminder_management_is_documented_on_agent_surfaces() -> None:
     from ai_config.guide import render_guide
 

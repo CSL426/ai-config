@@ -9,6 +9,7 @@ on:
   pull_request:
     paths:
       - "ai_config/**"
+      - "plugin/**"
       - "scripts/**"
       - "tests/**"
       - "pyproject.toml"
@@ -78,23 +79,24 @@ jobs:
           # Linux/macOS 沒辦法可攜地打包 GTK/Cocoa,改由瀏覽器開同一個頁面
           - os: ubuntu-22.04
             asset: ai-config-linux-x86_64
-            extra_args: "--add-data=ai_config/gui_assets:gui_assets"
+            extra_args: "--add-data=ai_config/gui_assets:gui_assets --add-data=plugin:plugin"
           - os: ubuntu-22.04-arm
             asset: ai-config-linux-aarch64
-            extra_args: "--add-data=ai_config/gui_assets:gui_assets"
+            extra_args: "--add-data=ai_config/gui_assets:gui_assets --add-data=plugin:plugin"
           - os: windows-latest
             asset: ai-config-windows-x86_64
             extra_args: >-
               --icon assets/icon.ico
               "--add-data=ai_config/gui_assets;gui_assets"
+              "--add-data=plugin;plugin"
               --hidden-import webview.platforms.winforms
             with_gui: "true"
           - os: macos-15-intel
             asset: ai-config-macos-x86_64
-            extra_args: "--icon assets/icon.icns --add-data=ai_config/gui_assets:gui_assets"
+            extra_args: "--icon assets/icon.icns --add-data=ai_config/gui_assets:gui_assets --add-data=plugin:plugin"
           - os: macos-15
             asset: ai-config-macos-arm64
-            extra_args: "--icon assets/icon.icns --add-data=ai_config/gui_assets:gui_assets"
+            extra_args: "--icon assets/icon.icns --add-data=ai_config/gui_assets:gui_assets --add-data=plugin:plugin"
 
     steps:
       - name: Check out repository

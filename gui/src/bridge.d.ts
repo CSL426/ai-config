@@ -190,6 +190,12 @@ export interface UpdateCheck {
   output: string;
 }
 
+export interface PluginToolStatus {
+  available: boolean;
+  version: string | null;
+  homes?: Record<string, string | null>;
+}
+
 export interface SettingsInfo {
   provider: string;
   repo: string;
@@ -198,6 +204,7 @@ export interface SettingsInfo {
   gdrive_folder: string;
   gdrive_folder_url: string;
   signed_in: boolean;
+  plugin_status?: Record<"claude" | "codex" | "agy", PluginToolStatus>;
 }
 
 export interface GithubAccess {

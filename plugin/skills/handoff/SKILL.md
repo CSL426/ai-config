@@ -8,7 +8,7 @@ allowed-tools: Bash(acg memory handoff:*), Bash(ai-config memory handoff:*)
 
 # handoff:把這條工作線交接給下一個 session
 
-使用者的流程是:交接 → `/clear` → 接手,同一個 session 接續同一條線。交接取代壓縮:
+使用者的流程是:交接 → 清空對話（Claude Code、Antigravity 用 `/clear`，Codex 用 `/new`）→ 接手,同一個 session 接續同一條線。交接取代壓縮:
 只帶整理過的進度,不帶整段對話裡對的錯的混在一起的歷史。
 
 ## 管理 context 提醒
@@ -31,9 +31,9 @@ acg memory handoff remind disable
 
 ## 什麼時候寫交接
 
-只有兩種情況:context 快滿或使用者要 `/clear`,或使用者明確要把整條線交給另一個 session
+只有兩種情況:context 快滿或使用者要清空對話（`/clear` 或 Codex 的 `/new`）,或使用者明確要把整條線交給另一個 session
 接手。只是請別的 session 幫忙做一部分(例如「叫另一台機器跑一下測試」)、或 context 還很多時,
-不要寫交接,用 SendMessage 或 `acg msg` 傳話就好;交接一寫,這條線就會出現在待接清單上,被當成整條移交。
+不要寫交接,用 SendMessage（Claude Code 內建）或 `acg msg` 傳話就好;交接一寫,這條線就會出現在待接清單上,被當成整條移交。
 分不清是哪一種就先問使用者。
 
 ## 做完了就不寫交接
@@ -53,7 +53,7 @@ acg 的提醒說這個 session 還沒有名字時，自己判斷它是不是長�
 acg memory handoff name "<名稱>"
 ```
 
-在 herdr 窗格裡，這一輪結束後會自動打 `/rename` 並把窗格改成同名；不在 herdr 裡就請使用者自己打
+在 herdr 窗格裡，這一輪結束後會自動打 `/rename` 並把窗格改成同名（限 Claude Code）；不在 herdr 裡時，Claude Code 請使用者自己打
 `/rename <名稱>`。臨時的 session 不要取名。
 
 ## 寫入交接
@@ -91,7 +91,7 @@ acg memory handoff write "<名稱>" "<內容>"
 ## 在 herdr 裡就自動清空接手
 
 使用者要交接、而且是要**這個 session 清空後自己接回來**(說「交接」或打 `/acg handoff`,
-沒說要交給別的 session),而這個 session 跑在 herdr 窗格裡(環境變數 `HERDR_PANE_ID` 有值)時，
+沒說要交給別的 session),而這個 **Claude Code** session 跑在 herdr 窗格裡(環境變數 `HERDR_PANE_ID` 有值)時，
 寫完交接接著執行:
 
 ```
@@ -105,11 +105,11 @@ session 沒有名稱時要帶線名:`acg memory handoff restart "<名稱>"`。�
 context 快滿是你自己判斷要交接、使用者沒開口;`write` 失敗或被拒(例如線已經被接走)。
 這些情況寫完交接告訴使用者，由他決定什麼時候清空。
 
-不在 herdr 裡，或 restart 失敗時，把結果回報給使用者，告訴他可以 `/clear`,
-之後打 `/acg pickup` 或說「接著做」就能接回來。
+不在 herdr 裡、不是 Claude Code，或 restart 失敗時，把結果回報給使用者，告訴他可以清空對話（Claude Code、Antigravity 用 `/clear`，Codex 用 `/new`）,
+之後打 `/acg:pickup`（支援外掛斜線指令的工具）、`/acg pickup` 或說「接著做」就能接回來。
 
 它說「這條線已經被 X 接走了」,表示別的 session 已經在做這條線,你手上的是舊進度。不要加
 `--force` 蓋過去(那會把線變回待接手、清掉接手紀錄);換一個名稱寫成新的一條,或先跟
 使用者確認。
 
-引數:`$ARGUMENTS`
+引數:`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

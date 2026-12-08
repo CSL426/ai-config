@@ -117,10 +117,13 @@
           <div id="settings-switch-form"></div>
         </div>
         <div class="settings-group">
-          <p class="settings-label">Claude Code 斜線指令</p>
-          <p class="package-hint">裝成外掛後，選單上會有 <code>/acg:status</code>、<code>/acg:sync</code>、<code>/acg:save</code>、<code>/acg:share</code>、<code>/acg:memory</code>、<code>/acg:keepalive</code>、<code>/acg:msg</code>、<code>/acg:handoff</code>、<code>/acg:handoffs</code>、<code>/acg:pickup</code>，也可以直接打 <code>/acg status</code>。說「交接」「接著做」也會自動觸發。安裝或更新 acg 時會自動裝好；沒有的話在終端機執行下面兩行。</p>
-          <textarea class="package-message" id="plugin-install" readonly rows="2">claude plugin marketplace add CSL426/ai-config
-claude plugin install acg@acg</textarea>
+          <p class="settings-label">各工具外掛與斜線指令（Claude Code / Codex / Antigravity）</p>
+          <p class="package-hint" id="plugin-status" hidden></p>
+          <p class="package-hint">裝成外掛後，選單上會有 <code>/acg:status</code>、<code>/acg:sync</code>、<code>/acg:save</code>、<code>/acg:share</code>、<code>/acg:memory</code>、<code>/acg:keepalive</code>、<code>/acg:msg</code>、<code>/acg:handoff</code>、<code>/acg:handoffs</code>、<code>/acg:pickup</code>（Codex 顯示為 <code>acg:…</code>），也可以直接打 <code>/acg status</code>。說「交接」「接著做」也會自動觸發。安裝或更新 acg 時會自動裝進本機有裝的三家工具；沒有的話在終端機手動執行。</p>
+          <textarea class="package-message" id="plugin-install" readonly rows="4">claude plugin marketplace add CSL426/ai-config
+claude plugin install acg@acg
+codex plugin marketplace add CSL426/ai-config
+codex plugin add acg@acg</textarea>
           <div class="package-buttons">
             <button class="btn" id="plugin-copy">複製安裝指令</button>
           </div>

@@ -27,4 +27,4 @@ Antigravity,不需要分享。分享是給「只想給 Codex 或 Antigravity」�
 
 取消分享用 `acg unshare <名稱>`,它只移除共用副本,`~/.claude/skills/` 底下的原檔會留著。
 
-引數:`$ARGUMENTS`
+引數:`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

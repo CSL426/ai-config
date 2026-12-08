@@ -17,7 +17,7 @@ allowed-tools: Bash(acg autoupdate status), Bash(ai-config autoupdate status), B
 `git -C … show HEAD` 去資料庫查。
 
 自動更新沒有自己的排程,跟「每天自動上傳記憶」共用同一個每晚排程和時段:先依序叫
-`claude update`、`codex update`、`agy update`,最後是 `acg update`(它會順便更新 /acg
+`claude update`、`codex update`、`agy update`,最後是 `acg update`(它會順便更新 Claude Code、Codex 與 Antigravity 的 acg
 plugin),然後才用剛裝好的 acg 上傳記憶。所以白天發布的修正,當晚上傳就會用到。這台沒裝的
 工具直接略過;一個失敗不會擋住其他的,也不會擋住上傳。
 
@@ -30,7 +30,7 @@ agent,所以只要有 herdr session 在跑就不更新;這時若真的有新版,
 `herdr update`。用 Homebrew、mise、Nix 裝的 herdr 交給那些套件管理員。每台機器各自設定,只影響這台。
 
 兩個開關互相獨立:開自動更新不會順便開自動上傳,反之亦然;只要有一個開著,排程就在。
-同一個排程最後還會同步 `acg repos add` 登記的 git repo,那部分的結果用 `/acg:repos` 查。
+同一個排程最後還會同步 `acg repos add` 登記的 git repo,那部分的結果用 `acg repos list`（或 `/acg:repos`）查。
 改時間用 `acg memory autopush enable <時>` 或桌面程式的「每晚排程的時間」,兩者一起移動。
 
 用 npm 全域安裝的 Codex 不會自動更新,因為那個目錄通常要 sudo。status 會列出這種情況,
@@ -52,4 +52,4 @@ Codex 自己不清舊版:獨立安裝版與 app-server daemon 每升一版就在
 沒啟用就照實說,啟用方式是 `acg autoupdate enable [時]`。不要替使用者決定時間,也不要
 自己去啟用或執行 `run`,那會真的下載並替換這台的工具。
 
-引數:`$ARGUMENTS`
+引數:`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

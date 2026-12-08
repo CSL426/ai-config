@@ -22,4 +22,4 @@ allowed-tools: Bash(acg pull:*), Bash(ai-config pull:*)
 拉完之後它會顯示狀態。設定與技能還沒套用到各工具家目錄,要套用得另外執行
 `acg apply`,那會覆寫本機檔案,所以先問過使用者再做。共用記憶是例外,它拉下來就生效。
 
-引數:`$ARGUMENTS`
+引數:`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

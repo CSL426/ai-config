@@ -8,6 +8,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
+from ..claude_plugin import report_plugin_status
 from ..console import (
     GREEN,
     NC,
@@ -614,3 +615,5 @@ def show_status(tool: str) -> None:
     check_env_paths(tool)
     log_header("Plugin drift")
     check_plugin_drift()
+    log_header("Plugin versions")
+    report_plugin_status(tool)

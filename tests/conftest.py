@@ -237,3 +237,12 @@ def _no_real_codex_app_server(monkeypatch: pytest.MonkeyPatch) -> None:
     from ai_config import keepalive_credits
 
     monkeypatch.setattr(keepalive_credits, "read_result", lambda home, timeout=0: None)
+
+
+@pytest.fixture(autouse=True)
+def _plugin_stays_out_of_real_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep acg plugin discovery and status reads out of this machine's real home."""
+    from ai_config import claude_plugin
+
+    monkeypatch.setattr(claude_plugin, "HOME", tmp_path / "plugin-home-guard")
+    monkeypatch.delenv("CODEX_HOME", raising=False)

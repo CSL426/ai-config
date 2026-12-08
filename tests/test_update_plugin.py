@@ -1,7 +1,10 @@
-"""/acg follows acg: installed where missing, updated where present."""
+"""/acg follows acg across Claude Code, Codex, and Antigravity."""
 
+import io
 import json
+import os
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -29,6 +32,8 @@ def _fake(monkeypatch: pytest.MonkeyPatch, plugins, markets, *, failing=()) -> l
 
     monkeypatch.setattr(claude_plugin.subprocess, "run", run)
     monkeypatch.setattr(claude_plugin, "claude_binary", lambda: "/bin/claude")
+    monkeypatch.setattr(claude_plugin, "codex_binary", lambda: None)
+    monkeypatch.setattr(claude_plugin, "agy_binary", lambda: None)
     monkeypatch.delenv(claude_plugin.OPT_OUT, raising=False)
     return seen
 
@@ -210,6 +215,8 @@ def test_a_version_without_a_tag_falls_back_to_the_default_branch(monkeypatch: p
 
     monkeypatch.setattr(claude_plugin.subprocess, "run", run)
     monkeypatch.setattr(claude_plugin, "claude_binary", lambda: "/bin/claude")
+    monkeypatch.setattr(claude_plugin, "codex_binary", lambda: None)
+    monkeypatch.setattr(claude_plugin, "agy_binary", lambda: None)
     monkeypatch.delenv(claude_plugin.OPT_OUT, raising=False)
     monkeypatch.delattr(claude_plugin.sys, "frozen", raising=False)
 
@@ -251,3 +258,514 @@ def test_a_marketplace_that_will_not_go_is_left_as_it_was(monkeypatch: pytest.Mo
     claude_plugin.ensure("CSL426/ai-config")
 
     assert _mutations(seen) == [["plugin", "marketplace", "remove", "acg"]]
+
+
+# --- Codex ----------------------------------------------------------------
+
+
+_CODEX_HELP_ADD = (
+    "Manage Codex plugins\n\nUsage: codex plugin [OPTIONS] <COMMAND>\n\nCommands:\n"
+    "  add          Install a plugin\n"
+    "  list         List plugins\n"
+    "  marketplace  Manage marketplaces\n"
+    "  remove       Uninstall a plugin\n"
+    "  help         Print help\n\nOptions:\n  -h, --help\n"
+)
+
+
+def _write_plugin_dir(root: Path, version: str) -> Path:
+    (root / ".claude-plugin").mkdir(parents=True, exist_ok=True)
+    (root / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "acg", "version": version}), encoding="utf-8",
+    )
+    (root / "skills" / "acg").mkdir(parents=True, exist_ok=True)
+    (root / "skills" / "acg" / "SKILL.md").write_text("---\nname: acg\n---\n", encoding="utf-8")
+    return root
+
+
+def _fake_codex(
+    monkeypatch: pytest.MonkeyPatch,
+    home: Path,
+    *,
+    help_text: str = _CODEX_HELP_ADD,
+    failing: "set[str] | tuple[str, ...]" = (),
+    ref: "str | None" = "v1.0.178",
+) -> list[tuple[list[str], str]]:
+    calls: list[tuple[list[str], str]] = []
+
+    def run(argv, **kwargs):
+        args = list(argv[1:])
+        env = kwargs.get("env") or {}
+        codex_home = str(env.get("CODEX_HOME", ""))
+        calls.append((args, codex_home))
+        if args == ["plugin", "--help"]:
+            return subprocess.CompletedProcess(argv, 0, help_text, "")
+        verb = args[1] if len(args) > 1 else ""
+        subverb = args[2] if len(args) > 2 else ""
+        if verb in failing or f"{verb}:{subverb}" in failing or codex_home in failing:
+            return subprocess.CompletedProcess(argv, 1, "", "Error: refused by test")
+        return subprocess.CompletedProcess(argv, 0, "ok", "")
+
+    monkeypatch.setattr(claude_plugin, "HOME", home)
+    monkeypatch.setattr(claude_plugin, "claude_binary", lambda: None)
+    monkeypatch.setattr(claude_plugin, "codex_binary", lambda: "/bin/codex")
+    monkeypatch.setattr(claude_plugin, "agy_binary", lambda: None)
+    monkeypatch.setattr(claude_plugin, "_release_ref", lambda: ref)
+    monkeypatch.setattr(claude_plugin.subprocess, "run", run)
+    monkeypatch.delenv(claude_plugin.OPT_OUT, raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    return calls
+
+
+def _codex_mutations(calls: list[tuple[list[str], str]]) -> list[tuple[list[str], str]]:
+    return [(args, ch) for args, ch in calls if args != ["plugin", "--help"]]
+
+
+def test_codex_installs_with_pinned_ref_and_codex_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codex_home = tmp_path / ".codex"
+    codex_home.mkdir()
+    (codex_home / "config.toml").write_text("", encoding="utf-8")
+    calls = _fake_codex(monkeypatch, tmp_path, ref="v1.0.178")
+
+    claude_plugin.ensure("CSL426/ai-config")
+
+    assert _codex_mutations(calls) == [
+        (["plugin", "marketplace", "add", "CSL426/ai-config", "--ref", "v1.0.178"], str(codex_home)),
+        (["plugin", "add", "acg@acg"], str(codex_home)),
+    ]
+
+
+def test_codex_deduplicates_symlinked_plugins_dirs_and_prefers_real_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """~/.codex-csl/plugins symlinked to ~/.codex/plugins installs only once,
+    and an independent ~/.codex-work gets its own install; empty dirs are ignored."""
+    default = tmp_path / ".codex"
+    (default / "plugins").mkdir(parents=True)
+    (default / "config.toml").write_text("", encoding="utf-8")
+
+    shared = tmp_path / ".codex-csl"
+    shared.mkdir()
+    (shared / "config.toml").write_text("", encoding="utf-8")
+    try:
+        (shared / "plugins").symlink_to(default / "plugins", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable on this platform")
+
+    # Even when the symlinked home sorts alphabetically before the real owner,
+    # the real owner wins.
+    work_real = tmp_path / ".codex-work-real"
+    (work_real / "plugins").mkdir(parents=True)
+    (work_real / "config.toml").write_text("", encoding="utf-8")
+    work_alias = tmp_path / ".codex-work-alias"
+    work_alias.mkdir()
+    (work_alias / "config.toml").write_text("", encoding="utf-8")
+    (work_alias / "plugins").symlink_to(work_real / "plugins", target_is_directory=True)
+
+    # Not a real Codex home (no config.toml / auth.json / plugins)
+    (tmp_path / ".codex-empty").mkdir()
+
+    calls = _fake_codex(monkeypatch, tmp_path, ref="v1.0.178")
+
+    claude_plugin.ensure("CSL426/ai-config")
+
+    homes_used = [ch for _, ch in _codex_mutations(calls)]
+    assert homes_used == [str(default), str(default), str(work_real), str(work_real)]
+
+
+def test_codex_external_env_stays_isolated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_default = tmp_path / "home" / ".codex"
+    real_default.mkdir(parents=True)
+    (real_default / "config.toml").write_text("", encoding="utf-8")
+    throwaway = tmp_path / "throwaway-codex"
+    throwaway.mkdir()
+
+    calls = _fake_codex(monkeypatch, tmp_path / "home", ref="v1.0.178")
+    monkeypatch.setenv("CODEX_HOME", str(throwaway))
+
+    claude_plugin.ensure("CSL426/ai-config")
+
+    assert _codex_mutations(calls) == [
+        (["plugin", "marketplace", "add", "CSL426/ai-config", "--ref", "v1.0.178"], str(throwaway)),
+        (["plugin", "add", "acg@acg"], str(throwaway)),
+    ]
+
+
+@pytest.mark.parametrize("toml_text", [
+    '[marketplaces.acg]\nsource = "https://github.com/CSL426/ai-config.git"\n',
+    '[marketplaces.acg]\nsource = "https://github.com/CSL426/ai-config.git"\nref = "v1.0.175"\n',
+])
+def test_codex_moves_marketplace_when_ref_differs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, toml_text: str,
+) -> None:
+    codex_home = tmp_path / ".codex"
+    codex_home.mkdir()
+    (codex_home / "config.toml").write_text(
+        toml_text + '\n[plugins."acg@acg"]\nenabled = true\n', encoding="utf-8",
+    )
+    calls = _fake_codex(monkeypatch, tmp_path, ref="v1.0.178")
+
+    claude_plugin.ensure("CSL426/ai-config")
+
+    assert _codex_mutations(calls) == [
+        (["plugin", "marketplace", "remove", "acg"], str(codex_home)),
+        (["plugin", "marketplace", "add", "CSL426/ai-config", "--ref", "v1.0.178"], str(codex_home)),
+        (["plugin", "add", "acg@acg"], str(codex_home)),
+    ]
+
+
+def test_codex_skips_when_already_at_this_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codex_home = tmp_path / ".codex"
+    codex_home.mkdir()
+    (codex_home / "config.toml").write_text(
+        '[marketplaces.acg]\nref = "v1.0.178"\n\n[plugins."acg@acg"]\nenabled = true\n',
+        encoding="utf-8",
+    )
+    _write_plugin_dir(codex_home / "plugins" / "cache" / "acg" / "acg" / "1.0.178", "1.0.178")
+    calls = _fake_codex(monkeypatch, tmp_path, ref="v1.0.178")
+
+    claude_plugin.ensure("CSL426/ai-config")
+
+    assert _codex_mutations(calls) == []
+
+
+def test_codex_unreleased_source_falls_back_but_frozen_does_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codex_home = tmp_path / ".codex"
+    codex_home.mkdir()
+    (codex_home / "config.toml").write_text("", encoding="utf-8")
+
+    def make_runner(calls_out: list):
+        def run(argv, **kwargs):
+            args = list(argv[1:])
+            calls_out.append(args)
+            if args == ["plugin", "--help"]:
+                return subprocess.CompletedProcess(argv, 0, _CODEX_HELP_ADD, "")
+            code = 1 if "--ref" in args else 0
+            return subprocess.CompletedProcess(argv, code, "ok", "Error: no such ref" if code else "")
+        return run
+
+    monkeypatch.setattr(claude_plugin, "HOME", tmp_path)
+    monkeypatch.setattr(claude_plugin, "claude_binary", lambda: None)
+    monkeypatch.setattr(claude_plugin, "codex_binary", lambda: "/bin/codex")
+    monkeypatch.setattr(claude_plugin, "agy_binary", lambda: None)
+    monkeypatch.setattr(claude_plugin, "_release_ref", lambda: "v9.9.9")
+    monkeypatch.delenv(claude_plugin.OPT_OUT, raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+
+    # Non-frozen falls back
+    src_calls: list = []
+    monkeypatch.setattr(claude_plugin.subprocess, "run", make_runner(src_calls))
+    monkeypatch.delattr(claude_plugin.sys, "frozen", raising=False)
+    claude_plugin.ensure("CSL426/ai-config")
+    assert [a for a in src_calls if a != ["plugin", "--help"]] == [
+        ["plugin", "marketplace", "add", "CSL426/ai-config", "--ref", "v9.9.9"],
+        ["plugin", "marketplace", "add", "CSL426/ai-config"],
+        ["plugin", "add", "acg@acg"],
+    ]
+
+    # Frozen never falls back
+    frozen_calls: list = []
+    monkeypatch.setattr(claude_plugin.subprocess, "run", make_runner(frozen_calls))
+    monkeypatch.setattr(claude_plugin.sys, "frozen", True, raising=False)
+    claude_plugin.ensure("CSL426/ai-config")
+    assert [a for a in frozen_calls if a != ["plugin", "--help"]] == [
+        ["plugin", "marketplace", "add", "CSL426/ai-config", "--ref", "v9.9.9"],
+    ]
+
+
+def test_codex_handles_older_verbs_and_unsupported_versions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    codex_home = tmp_path / ".codex"
+    codex_home.mkdir()
+    (codex_home / "config.toml").write_text("", encoding="utf-8")
+
+    # Older Codex with `install` instead of `add`
+    old_help = "Commands:\n  install  Install\n  marketplace  Manage\n"
+    calls = _fake_codex(monkeypatch, tmp_path, help_text=old_help, ref="v1.0.178")
+    claude_plugin.ensure("CSL426/ai-config")
+    assert [a for a, _ in _codex_mutations(calls)] == [
+        ["plugin", "marketplace", "add", "CSL426/ai-config", "--ref", "v1.0.178"],
+        ["plugin", "install", "acg@acg"],
+    ]
+
+    # Very old Codex with only `marketplace`
+    calls2 = _fake_codex(monkeypatch, tmp_path, help_text="Commands:\n  marketplace  Manage\n")
+    claude_plugin.ensure("CSL426/ai-config")
+    assert _codex_mutations(calls2) == []
+    assert "不支援 plugin" in capsys.readouterr().out
+
+
+def test_codex_failed_remove_stops_home_and_failures_are_isolated_across_homes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = tmp_path / ".codex"
+    first.mkdir()
+    (first / "config.toml").write_text('[marketplaces.acg]\nref = "v1.0.170"\n', encoding="utf-8")
+    second = tmp_path / ".codex-work"
+    second.mkdir()
+    (second / "config.toml").write_text("", encoding="utf-8")
+
+    calls = _fake_codex(monkeypatch, tmp_path, failing={str(first)}, ref="v1.0.178")
+    claude_plugin.ensure("CSL426/ai-config")
+
+    assert _codex_mutations(calls) == [
+        (["plugin", "marketplace", "remove", "acg"], str(first)),
+        (["plugin", "marketplace", "add", "CSL426/ai-config", "--ref", "v1.0.178"], str(second)),
+        (["plugin", "add", "acg@acg"], str(second)),
+    ]
+
+
+# --- Antigravity ----------------------------------------------------------
+
+
+def test_agy_uses_claude_cache_of_matching_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claude_cache = _write_plugin_dir(
+        tmp_path / ".claude" / "plugins" / "cache" / "acg" / "acg" / "1.0.178", "1.0.178",
+    )
+    seen: list[list[str]] = []
+
+    def run(argv, **kwargs):
+        seen.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, "ok", "")
+
+    monkeypatch.setattr(claude_plugin, "HOME", tmp_path)
+    monkeypatch.setattr(claude_plugin, "claude_binary", lambda: None)
+    monkeypatch.setattr(claude_plugin, "codex_binary", lambda: None)
+    monkeypatch.setattr(claude_plugin, "agy_binary", lambda: "/bin/agy")
+    monkeypatch.setattr(claude_plugin, "_release_ref", lambda: "v1.0.178")
+    monkeypatch.setattr(claude_plugin.subprocess, "run", run)
+    monkeypatch.delenv(claude_plugin.OPT_OUT, raising=False)
+
+    claude_plugin.ensure("CSL426/ai-config")
+
+    assert seen == [["/bin/agy", "plugin", "install", str(claude_cache)]]
+
+
+def test_agy_uses_codex_cache_or_bundled_plugin_when_claude_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codex_home = tmp_path / ".codex"
+    codex_home.mkdir()
+    (codex_home / "config.toml").write_text("", encoding="utf-8")
+    codex_cache = _write_plugin_dir(
+        codex_home / "plugins" / "cache" / "acg" / "acg" / "1.0.178", "1.0.178",
+    )
+    seen: list[list[str]] = []
+
+    def run(argv, **kwargs):
+        seen.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, "ok", "")
+
+    monkeypatch.setattr(claude_plugin, "HOME", tmp_path)
+    monkeypatch.setattr(claude_plugin, "claude_binary", lambda: None)
+    monkeypatch.setattr(claude_plugin, "codex_binary", lambda: None)
+    monkeypatch.setattr(claude_plugin, "agy_binary", lambda: "/bin/agy")
+    monkeypatch.setattr(claude_plugin, "_release_ref", lambda: "v1.0.178")
+    monkeypatch.setattr(claude_plugin.subprocess, "run", run)
+    monkeypatch.delenv(claude_plugin.OPT_OUT, raising=False)
+
+    claude_plugin.ensure("CSL426/ai-config")
+    assert seen == [["/bin/agy", "plugin", "install", str(codex_cache)]]
+
+    # Remove Codex cache and test bundled _MEIPASS/plugin in frozen mode
+    import shutil
+    shutil.rmtree(codex_home)
+    bundle = tmp_path / "meipass"
+    bundled_plugin = _write_plugin_dir(bundle / "plugin", "1.0.178")
+    monkeypatch.setattr(claude_plugin.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(claude_plugin.sys, "_MEIPASS", str(bundle), raising=False)
+    seen.clear()
+
+    claude_plugin.ensure("CSL426/ai-config")
+    assert seen == [["/bin/agy", "plugin", "install", str(bundled_plugin)]]
+
+
+def test_agy_extracts_from_release_tarball_when_no_local_copy_matches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Build a synthetic release archive containing ai-config-1.0.178/plugin/...
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        manifest = json.dumps({"name": "acg", "version": "1.0.178"}).encode("utf-8")
+        info = tarfile.TarInfo("ai-config-1.0.178/plugin/.claude-plugin/plugin.json")
+        info.size = len(manifest)
+        tar.addfile(info, io.BytesIO(manifest))
+        skill = b"---\nname: acg\n---\n"
+        sinfo = tarfile.TarInfo("ai-config-1.0.178/plugin/skills/acg/SKILL.md")
+        sinfo.size = len(skill)
+        tar.addfile(sinfo, io.BytesIO(skill))
+    tarball_bytes = buf.getvalue()
+
+    fetched: list[str] = []
+    installed_dirs: list[Path] = []
+    manifest_seen: list[bool] = []
+
+    def fake_fetch(url: str, dest: Path) -> None:
+        fetched.append(url)
+        dest.write_bytes(tarball_bytes)
+
+    def run(argv, **kwargs):
+        plugin_dir = Path(argv[3])
+        installed_dirs.append(plugin_dir)
+        manifest_seen.append((plugin_dir / ".claude-plugin" / "plugin.json").is_file())
+        return subprocess.CompletedProcess(argv, 0, "ok", "")
+
+    monkeypatch.setattr(claude_plugin, "HOME", tmp_path)
+    monkeypatch.setattr(claude_plugin, "claude_binary", lambda: None)
+    monkeypatch.setattr(claude_plugin, "codex_binary", lambda: None)
+    monkeypatch.setattr(claude_plugin, "agy_binary", lambda: "/bin/agy")
+    monkeypatch.setattr(claude_plugin, "_release_ref", lambda: "v1.0.178")
+    monkeypatch.setattr(claude_plugin.sys, "frozen", True, raising=False)
+    monkeypatch.delattr(claude_plugin.sys, "_MEIPASS", raising=False)
+    monkeypatch.setattr(claude_plugin, "_fetch_tarball", fake_fetch)
+    monkeypatch.setattr(claude_plugin.subprocess, "run", run)
+    monkeypatch.delenv(claude_plugin.OPT_OUT, raising=False)
+
+    claude_plugin.ensure("CSL426/ai-config")
+
+    assert fetched == ["https://github.com/CSL426/ai-config/archive/refs/tags/v1.0.178.tar.gz"]
+    assert manifest_seen == [True]
+    # Temporary directory is cleaned up after agy plugin install returns
+    assert installed_dirs and not installed_dirs[0].exists()
+
+
+def test_agy_skips_when_already_at_this_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    installed = tmp_path / ".gemini" / "config" / "plugins" / "acg"
+    installed.mkdir(parents=True)
+    (installed / "plugin.json").write_text(json.dumps({"name": "acg", "version": "1.0.178"}), encoding="utf-8")
+
+    seen: list = []
+    monkeypatch.setattr(claude_plugin, "HOME", tmp_path)
+    monkeypatch.setattr(claude_plugin, "claude_binary", lambda: None)
+    monkeypatch.setattr(claude_plugin, "codex_binary", lambda: None)
+    monkeypatch.setattr(claude_plugin, "agy_binary", lambda: "/bin/agy")
+    monkeypatch.setattr(claude_plugin, "_release_ref", lambda: "v1.0.178")
+    monkeypatch.setattr(claude_plugin.subprocess, "run", lambda *a, **k: seen.append(a))
+    monkeypatch.delenv(claude_plugin.OPT_OUT, raising=False)
+
+    claude_plugin.ensure("CSL426/ai-config")
+    assert seen == []
+
+
+# --- Multi-tool isolation & status ----------------------------------------
+
+
+def test_tool_failures_are_isolated_and_do_not_fail_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    codex_home = tmp_path / ".codex"
+    codex_home.mkdir()
+    (codex_home / "config.toml").write_text("", encoding="utf-8")
+    _write_plugin_dir(tmp_path / ".claude" / "plugins" / "cache" / "acg" / "acg" / "1.0.178", "1.0.178")
+
+    seen_tools: list[str] = []
+
+    def run(argv, **kwargs):
+        exe = os.path.basename(argv[0])
+        seen_tools.append(exe)
+        if exe == "claude":
+            raise OSError("claude crashed")
+        if exe == "codex":
+            if argv[1:] == ["plugin", "--help"]:
+                return subprocess.CompletedProcess(argv, 0, _CODEX_HELP_ADD, "")
+            return subprocess.CompletedProcess(argv, 1, "", "Error: codex offline")
+        return subprocess.CompletedProcess(argv, 0, "installed", "")
+
+    monkeypatch.setattr(claude_plugin, "HOME", tmp_path)
+    monkeypatch.setattr(claude_plugin, "claude_binary", lambda: "/bin/claude")
+    monkeypatch.setattr(claude_plugin, "codex_binary", lambda: "/bin/codex")
+    monkeypatch.setattr(claude_plugin, "agy_binary", lambda: "/bin/agy")
+    monkeypatch.setattr(claude_plugin, "_release_ref", lambda: "v1.0.178")
+    monkeypatch.setattr(claude_plugin.subprocess, "run", run)
+    monkeypatch.setattr(update, "_run_update", lambda version=None: 0)
+    monkeypatch.setattr(update, "_refresh_after_update", lambda: None)
+    monkeypatch.delenv(claude_plugin.OPT_OUT, raising=False)
+
+    assert update.run_update() == 0
+    assert {"claude", "codex", "agy"} <= set(seen_tools)
+    out = capsys.readouterr().out
+    assert "claude crashed" in out
+    assert "codex offline" in out
+    assert "Antigravity" in out
+
+
+def test_opting_out_skips_claude_codex_and_agy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list = []
+    monkeypatch.setattr(claude_plugin, "HOME", tmp_path)
+    monkeypatch.setattr(claude_plugin, "claude_binary", lambda: "/bin/claude")
+    monkeypatch.setattr(claude_plugin, "codex_binary", lambda: "/bin/codex")
+    monkeypatch.setattr(claude_plugin, "agy_binary", lambda: "/bin/agy")
+    monkeypatch.setattr(claude_plugin.subprocess, "run", lambda *a, **k: seen.append(a))
+    monkeypatch.setenv(claude_plugin.OPT_OUT, "1")
+
+    claude_plugin.ensure("CSL426/ai-config")
+    assert seen == []
+
+
+def test_plugin_status_and_report_cover_each_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Claude: installed 1.0.178
+    reg = tmp_path / ".claude" / "plugins" / "installed_plugins.json"
+    reg.parent.mkdir(parents=True)
+    reg.write_text(
+        json.dumps({"plugins": {"acg@acg": [{"scope": "user", "version": "1.0.178"}]}}),
+        encoding="utf-8",
+    )
+    # Codex: two distinct homes, one on 1.0.175, one missing
+    c1 = tmp_path / ".codex"
+    c1.mkdir()
+    (c1 / "config.toml").write_text('[plugins."acg@acg"]\nenabled = true\n', encoding="utf-8")
+    _write_plugin_dir(c1 / "plugins" / "cache" / "acg" / "acg" / "1.0.175", "1.0.175")
+    c2 = tmp_path / ".codex-work"
+    c2.mkdir()
+    (c2 / "config.toml").write_text("", encoding="utf-8")
+    # agy: installed 1.0.160 (behind CLI 1.0.178)
+    agy_dir = tmp_path / ".gemini" / "config" / "plugins" / "acg"
+    agy_dir.mkdir(parents=True)
+    (agy_dir / "plugin.json").write_text(json.dumps({"name": "acg", "version": "1.0.160"}), encoding="utf-8")
+
+    monkeypatch.setattr(claude_plugin, "HOME", tmp_path)
+    monkeypatch.setattr(claude_plugin, "claude_binary", lambda: "/bin/claude")
+    monkeypatch.setattr(claude_plugin, "codex_binary", lambda: "/bin/codex")
+    monkeypatch.setattr(claude_plugin, "agy_binary", lambda: "/bin/agy")
+    monkeypatch.setattr(claude_plugin, "_release_ref", lambda: "v1.0.178")
+
+    status = claude_plugin.plugin_status()
+    assert status["claude"] == {"available": True, "version": "1.0.178"}
+    assert status["codex"]["homes"] == {".codex": "1.0.175", ".codex-work": None}
+    assert status["agy"] == {"available": True, "version": "1.0.160"}
+
+    claude_plugin.report_plugin_status("all")
+    out = capsys.readouterr().out
+    assert "claude: 1.0.178" in out
+    assert ".codex: 1.0.175" in out
+    assert ".codex-work: not installed" in out
+    assert "agy: 1.0.160" in out
+
+
+def test_agy_tarball_extract_rejects_path_traversal(tmp_path: Path) -> None:
+    archive = tmp_path / "bad.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        payload = b"evil"
+        info = tarfile.TarInfo("repo-1.0.0/plugin/../../escape.txt")
+        info.size = len(payload)
+        tar.addfile(info, io.BytesIO(payload))
+
+    with pytest.raises(ValueError, match="unsafe archive path"):
+        claude_plugin._extract_plugin_from_tarball(archive, tmp_path / "out")

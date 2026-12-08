@@ -417,23 +417,37 @@ keeps the last night only; launchd appends.
 ## The /acg skill
 
 The first install and every `update` put this repository's plugin into
-Claude Code when `claude` is on the machine, so the skill arrives with the
-CLI; set `AI_CONFIG_NO_PLUGIN=1` to skip that, e.g. on a machine whose
-Claude Code belongs to someone else. By hand it is `claude plugin
-marketplace add CSL426/ai-config#v<version>` (the version `acg --version`
-prints), then `claude plugin install acg@acg`.
-acg pins the marketplace to its own release tag (`CSL426/ai-config#v<version>`),
-so /acg changes only when `acg update` does; Claude Code's own marketplace
-refresh cannot move it ahead of the CLI.
-Each subcommand is its own entry in the / menu, `/acg:status`, `/acg:sync`,
-`/acg:save`, `/acg:share`, `/acg:memory`, `/acg:keepalive`, `/acg:autoupdate`, `/acg:repos`, `/acg:msg`,
-`/acg:handoff`, `/acg:handoffs`, `/acg:pickup`; those are user-only, so they
-cost no context until picked. The `acg` skill reads the same files: type
-`/acg <subcommand>`, or just say "交接" or "接著做" and it fires on its own. It wraps the CLI below
-and adds no behaviour of its own, so the guards described here apply to it
-unchanged. On Codex and Antigravity this guide arrives as the `acg` skill
-through `apply` instead; Claude gets the plugin's, so the two never share a
-name there.
+Claude Code, Codex, and Antigravity for whichever CLIs are on the machine,
+so the skill arrives with the CLI; set `AI_CONFIG_NO_PLUGIN=1` to skip all
+three, e.g. on a machine whose tools belong to someone else. Failures are
+reported per tool and never fail `update`. `status` lists the installed acg
+plugin version for each tool.
+
+- **Claude Code**: pinned to the release tag (`CSL426/ai-config#v<version>`),
+  so /acg moves only when `acg update` does and Claude Code's own refresh
+  cannot move it ahead of the CLI. By hand: `claude plugin marketplace add
+  CSL426/ai-config#v<version>` then `claude plugin install acg@acg`.
+- **Codex**: installed once per distinct `plugins/` directory across real
+  `~/.codex*` homes (`~/.codex-work/plugins` symlinked to `~/.codex/plugins`
+  counts once), invoked via the executable path with each home's `CODEX_HOME`
+  (bypassing shell functions). Pinned to `CSL426/ai-config --ref v<version>`
+  (removed and re-added when the ref changes), then `codex plugin add acg@acg`.
+  Skills appear as `acg:<subcommand>`.
+- **Antigravity (`agy`)**: installed via `agy plugin install <local plugin dir>`
+  of this exact version, reusing Claude's or Codex's plugin cache for that
+  version when present, the standalone binary's bundled `plugin/`, or a
+  temporary extract of the release's `plugin/`.
+
+Each subcommand is its own entry (`/acg:status`, `/acg:sync`, `/acg:save`,
+`/acg:share`, `/acg:skills`, `/acg:hooks`, `/acg:memory`, `/acg:keepalive`,
+`/acg:autoupdate`, `/acg:repos`, `/acg:msg`, `/acg:handoff`, `/acg:handoffs`,
+`/acg:pickup`; Codex lists them as `acg:<name>`). Those 14 entries are
+user-only — both `disable-model-invocation: true` in `SKILL.md` and
+`allow_implicit_invocation: false` in `agents/openai.yaml` — so neither
+Claude nor Codex invokes them unasked and they cost no context until picked.
+The `acg` skill reads the same files: type `/acg <subcommand>`, or just say
+"交接" or "接著做" and it fires on its own. It wraps the CLI below and adds
+no behaviour of its own, so the guards described here apply to it unchanged.
 
 ## Handing a thread to the next session
 
@@ -869,8 +883,8 @@ Windows PATH. It tells the Windows program it was started from WSL (through
 it is called `acg`, and on its first run adds a marked block to WSL's
 `~/.bashrc` sourcing the Windows completion file; a terminal opened after
 that completes `acg <Tab>`.
-The installer also puts `/acg` into Claude Code unless `AI_CONFIG_NO_PLUGIN=1`
-is set.
+The installer also puts the `/acg` plugin into Claude Code, Codex, and
+Antigravity unless `AI_CONFIG_NO_PLUGIN=1` is set.
 
 `AI_CONFIG_REPO` overrides the saved data repo path at runtime.
 """

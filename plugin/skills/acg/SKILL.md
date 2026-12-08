@@ -10,10 +10,10 @@ allowed-tools: Read(~/.claude/plugins/cache/acg/**), Bash(acg skill sync:*), Bas
 acg 是跨機器、跨工具的 AI 設定管理 CLI。私人資料庫是設定的來源;`apply` 把它部署到
 各工具的家目錄,`push` 把本機的改動存回去。
 
-使用者的引數:`$ARGUMENTS`
+使用者的引數:`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）
 
 第一個詞是子指令,其餘是它的引數。依子指令讀同一個 plugin 裡對應的做法檔,照著做。
-那些檔也是選單上的 `/acg:<子指令>`;讀的時候略過開頭的 frontmatter,檔中的 `$ARGUMENTS`
+那些檔也是選單上的 `/acg:<子指令>`（Codex 為 `acg:<子指令>`）;讀的時候略過開頭的 frontmatter,檔中的 `$ARGUMENTS`
 指的是這裡子指令後面的引數:
 
 | 子指令 | 做法 | 用途 |
@@ -33,7 +33,7 @@ acg 是跨機器、跨工具的 AI 設定管理 CLI。私人資料庫是設定�
 | `handoffs` | `../handoffs/SKILL.md` | 列出這個專案還沒被接手的工作線 |
 | `pickup` | `../pickup/SKILL.md` | 接手一條交接出來的工作線 |
 
-沒給子指令時,依使用者的話判斷:說「交接」「收工」「要 clear 了」是 `handoff`,
+沒給子指令時,依使用者的話判斷:說「交接」「收工」「要 clear 了」「要 new 了」是 `handoff`,
 說「接手」「接著做」「上次做到哪」是 `pickup`。判斷不出來就把上表列給使用者選。
 
 問題超出上表時(例如某個指令的旗標、同步規則、在新機器上安裝),執行 `acg skill`

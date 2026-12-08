@@ -24,4 +24,4 @@ allowed-tools: Bash(acg status:*), Bash(ai-config status:*)
 這個指令不會改任何東西。若使用者接著想同步,提醒他方向不同:`/acg sync` 是把資料庫
 拉下來,`/acg save` 是把本機推上去。不要替他決定方向。
 
-引數:`$ARGUMENTS`
+引數:`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

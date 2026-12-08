@@ -797,6 +797,7 @@ def test_settings_info_reports_local_config_only(
         "gdrive_folder",
         "gdrive_folder_url",
         "signed_in",
+        "plugin_status",
     }
     assert info["provider"] in {"git", "gdrive"}
 

@@ -28,4 +28,4 @@ allowed-tools: Bash(acg status:*), Bash(ai-config status:*), Bash(acg push:*), B
 - 說「另一個 acg push 正在進行」時,不要重試也不要清 stage:等那個 push(可能是使用者
   開著的終端機)結束。
 
-引數:`$ARGUMENTS`
+引數:`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

@@ -583,12 +583,12 @@ if ($Operation -eq 'Installation' -and -not $env:AI_CONFIG_NO_SHORTCUT) {
     & $Destination gui --shortcut
     if ($LASTEXITCODE -ne 0) { Write-Warn "Desktop shortcut was not created; run: ai-config gui --shortcut" }
 }
-# Bring Claude Code's /acg up to this version, and on update repair hook paths.
+# Bring the /acg plugin up to this version across installed tools, and on update repair hook paths.
 # The version just installed does it: the older acg that started the update may
 # be reading its modules from a file that was just replaced, and dies importing.
 if (-not $env:AI_CONFIG_NO_PLUGIN) {
     & $Destination __claude-plugin
-    if ($LASTEXITCODE -ne 0) { Write-Warn "Claude Code /acg was not updated; run: ai-config update" }
+    if ($LASTEXITCODE -ne 0) { Write-Warn "acg plugin was not updated; run: ai-config update" }
 }
 if ($Operation -eq 'Update') {
     & $Destination __refresh-hooks
