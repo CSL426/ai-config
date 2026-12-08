@@ -103,7 +103,7 @@ session 沒有名稱時要帶線名:`acg memory handoff restart "<名稱>"`。�
 告訴使用者這一輪結束後會自動清空並接手；輸入框有他打到一半的字就不會動作。
 不要執行 restart 的情況：使用者要把這條線交給**別的** session 或別台機器(清空後這格會把線搶回來);
 context 快滿是你自己判斷要交接、使用者沒開口;`write` 失敗或被拒(例如線已經被接走)。
-這些情況寫完交接告訴使用者，由他決定什麼時候清空。
+這些情況寫完交接告訴使用者，由他決定什麼時候清空；在 herdr 窗格裡若他之後忘了先 `/clear` 就直接 `/acg:pickup`，`claim` 偵測到是這段對話寫的線時也會自動排好清空再接手。
 
 不在 herdr 裡、不是 Claude Code，或 restart 失敗時，把結果回報給使用者，告訴他可以清空對話（Claude Code、Antigravity 用 `/clear`，Codex 用 `/new`）,
 之後打 `/acg:pickup`（支援外掛斜線指令的工具）、`/acg pickup` 或說「接著做」就能接回來。

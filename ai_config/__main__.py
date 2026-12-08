@@ -129,6 +129,8 @@ def usage() -> None:
     print("                    write refuses a thread another session claimed; --force overrides")
     print("                    hand one work thread to the session that follows")
     print("                    claim with no name takes every thread this session left")
+    print("                    claim on this conversation's own thread schedules restart in herdr")
+    print("                    instead of claiming (outside herdr, warns to /clear first)")
     print("                    restart: in a herdr pane, type /clear then /acg:pickup once this")
     print("                    Claude turn ends (not if the input box holds a draft)")
     print("                    name: same way, types /rename <名稱> and names the herdr pane")

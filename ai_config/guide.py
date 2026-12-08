@@ -469,7 +469,11 @@ oldest first — the name survives `/clear`, so handoff, `/clear`, pickup
 needs no choosing even when one wind-down wrote several topics; threads
 from different sessions that share a name are handed back to choose
 from, and `write` mentions the session's other open threads so a renamed
-topic is not left behind as a second one), `handoff done <thread>` to close one nobody will pick up.
+topic is not left behind as a second one; if the thread was written by
+this same conversation — pickup ran before `/clear` — inside a herdr pane
+`claim` leaves it open and schedules the same clear-and-pickup restart as
+`handoff restart`, while outside herdr it keeps claiming and warns to
+`/clear` first), `handoff done <thread>` to close one nobody will pick up.
 A Claude session running in a herdr pane can finish the cycle itself:
 `handoff restart [thread]` starts a detached process that waits until the
 turn has ended, checks the pane still holds the same conversation and its

@@ -95,30 +95,7 @@ def _handoff(rest: list[str]) -> int:
                 log_info(f"不在 herdr 窗格裡,沒辦法自動改名;請使用者自己打:/rename {name}")
             return 0
         if action == "claim" and len(args) <= 1:
-            # 不帶名稱就接這個 session 留下的每一條線。接走就結案:
-            # 這份筆記的任務是交到下一個人手上,收工時由接手的人再寫一份
-            pending = [args[0]] if args else [note.thread for note in hand.own_threads()]
-            if len(pending) > 1:
-                log_success(
-                    f"接手這個 session 留下的 {len(pending)} 條線:"
-                    f"{'、'.join(pending)}(都會結案,收工時再寫新的)"
-                )
-            # 結一條就印一條:中途停掉的話，已結案的那幾條至少都已經交到手上
-            authors = []
-            for waiting in pending:
-                note = hand.claim(waiting)
-                if len(pending) == 1:
-                    log_success(f"已接手:{note.thread}(這則交接已結案,收工時再寫新的)")
-                print()
-                if len(pending) > 1:
-                    print(f"════ {note.thread} ════")
-                if note.project != hand.home_project():
-                    log_info(f"這條線記在專案 {note.project},不是這個 session 的專案")
-                print(note.body, flush=True)
-                authors.append(note.author)
-            for author in dict.fromkeys(authors):
-                _retire_author(author)
-            return 0
+            return _handoff_claim(args[0] if args else "")
         if action == "done" and len(args) == 1:
             note = hand.done(args[0])
             log_success(f"已結束:{note.thread}")
@@ -128,6 +105,73 @@ def _handoff(rest: list[str]) -> int:
         return 1
     log_error(_HANDOFF_USAGE)
     return 1
+
+
+def _handoff_claim(target: str) -> int:
+    from .. import handoff as hand
+
+    if target:
+        candidates = [hand._load_or_fail(target)]
+        restart_target = candidates[0].thread
+    else:
+        candidates = hand.own_threads()
+        restart_target = ""
+
+    pane = os.environ.get("HERDR_PANE_ID", "").strip()
+    me = hand.session_id()
+    if not me and pane and any(note.state != hand.DONE and note.author for note in candidates):
+        from ..handoff_restart import _agent, _session
+
+        me = _session(_agent(pane))
+
+    if hand.written_by_this_session(candidates, me):
+        if pane:
+            from ..handoff_restart import RestartError, pickup_command, schedule
+
+            try:
+                scheduled_pane = schedule(restart_target)
+            except RestartError as exc:
+                log_error(str(exc))
+                if "已經排了一次" in str(exc):
+                    log_info("還沒認領這則交接,等已排定的清空接手完成即可")
+                else:
+                    log_info("還沒認領這則交接;請先 /clear 再接手")
+                return 1
+            pickup = pickup_command(restart_target)
+            log_info("這條線是這段對話自己寫的,還沒清空對話就接手不會清掉 context")
+            log_success(
+                f"這一輪結束後會自動清空再接手(在 herdr 窗格 {scheduled_pane} 打 /clear,接著 {pickup})"
+            )
+            log_info("輸入框有字、或這一輪 30 分鐘內沒停下,就不會動作")
+            return 0
+        log_warn(
+            "這條線是這段對話自己寫的(還沒清空對話);不在 herdr 窗格裡無法自動清空,請先 /clear 再接手"
+        )
+
+    # 不帶名稱就接這個 session 留下的每一條線。接走就結案:
+    # 這份筆記的任務是交到下一個人手上,收工時由接手的人再寫一份
+    pending = [target] if target else [note.thread for note in candidates]
+    if len(pending) > 1:
+        log_success(
+            f"接手這個 session 留下的 {len(pending)} 條線:"
+            f"{'、'.join(pending)}(都會結案,收工時再寫新的)"
+        )
+    # 結一條就印一條:中途停掉的話，已結案的那幾條至少都已經交到手上
+    authors = []
+    for waiting in pending:
+        note = hand.claim(waiting)
+        if len(pending) == 1:
+            log_success(f"已接手:{note.thread}(這則交接已結案,收工時再寫新的)")
+        print()
+        if len(pending) > 1:
+            print(f"════ {note.thread} ════")
+        if note.project != hand.home_project():
+            log_info(f"這條線記在專案 {note.project},不是這個 session 的專案")
+        print(note.body, flush=True)
+        authors.append(note.author)
+    for author in dict.fromkeys(authors):
+        _retire_author(author)
+    return 0
 
 
 def _retire_author(author: str) -> None:

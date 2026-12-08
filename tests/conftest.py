@@ -246,3 +246,10 @@ def _plugin_stays_out_of_real_home(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(claude_plugin, "HOME", tmp_path / "plugin-home-guard")
     monkeypatch.delenv("CODEX_HOME", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_inherited_herdr_pane(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Running pytest from inside a herdr pane must not leak HERDR_PANE_ID into tests."""
+    monkeypatch.delenv("HERDR_PANE_ID", raising=False)
+    monkeypatch.delenv("HERDR_SOCKET_PATH", raising=False)

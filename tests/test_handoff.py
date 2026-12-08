@@ -1065,3 +1065,175 @@ def test_the_hint_keeps_pickup_outside_herdr(
     monkeypatch.delenv("HERDR_PANE_ID", raising=False)
     assert memory_handoff._handoff(["write", "線", "內容"]) == 0
     assert "/acg pickup" in capsys.readouterr().out
+
+
+def test_session_id_falls_back_to_ancestor_session_record(
+    named, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    named("from-record", "acg", pid=4321)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.setattr(handoff.os, "getppid", lambda: 4321)
+
+    assert handoff.session_id() == "from-record"
+
+    # Explicitly empty env var still means "outside a session"
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "")
+    assert handoff.session_id() == ""
+
+
+def test_claim_in_herdr_restarts_instead_of_claiming_own_thread_unnamed(
+    named, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ai_config import handoff_restart as hr
+    from ai_config.commands import memory_handoff
+
+    named("session-one", "acg")
+    handoff.write("一", "## Next\n- 甲")
+    handoff.write("二", "## Next\n- 乙")
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:p1")
+    scheduled: list[str] = []
+    monkeypatch.setattr(hr, "schedule", lambda thread="": scheduled.append(thread) or "w1:p1")
+
+    assert memory_handoff._handoff(["claim"]) == 0
+    out = capsys.readouterr().out
+    assert scheduled == [""]
+    assert "這一輪結束後會自動清空再接手" in out
+    assert all(n.state == handoff.OPEN for n in handoff.load_all())
+
+
+def test_claim_in_herdr_restarts_instead_of_claiming_own_named_thread(
+    notebook: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ai_config import handoff_restart as hr
+    from ai_config.commands import memory_handoff
+
+    handoff.write("GUI 改版", "## Next\n- 驗證")
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:p1")
+    scheduled: list[str] = []
+    monkeypatch.setattr(hr, "schedule", lambda thread="": scheduled.append(thread) or "w1:p1")
+
+    assert memory_handoff._handoff(["claim", "GUI 改版"]) == 0
+    out = capsys.readouterr().out
+    assert scheduled == ["GUI 改版"]
+    assert "這一輪結束後會自動清空再接手" in out
+    assert handoff.load_all()[0].state == handoff.OPEN
+
+
+def test_claim_in_herdr_after_clear_claims_normally(
+    named, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ai_config import handoff_restart as hr
+    from ai_config.commands import memory_handoff
+
+    named("session-one", "acg")
+    handoff.write("排程", "## Next\n- 接手")
+    named("session-after-clear", "acg", pid=100)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-after-clear")
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:p1")
+    monkeypatch.setattr(hr, "schedule", lambda thread="": pytest.fail("should not restart"))
+
+    assert memory_handoff._handoff(["claim"]) == 0
+    out = capsys.readouterr().out
+    assert "已接手:排程" in out
+    assert "/clear" not in out
+    assert handoff.load_all()[0].state == handoff.DONE
+
+
+def test_claim_in_herdr_for_another_sessions_named_thread_claims_normally(
+    notebook: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ai_config import handoff_restart as hr
+    from ai_config.commands import memory_handoff
+
+    handoff.write("別人的線", "## Next\n- 做完")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-two")
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:p1")
+    monkeypatch.setattr(hr, "schedule", lambda thread="": pytest.fail("should not restart"))
+
+    assert memory_handoff._handoff(["claim", "別人的線"]) == 0
+    out = capsys.readouterr().out
+    assert "已接手:別人的線" in out
+    assert handoff.load_all()[0].state == handoff.DONE
+
+
+def test_claim_in_herdr_detects_self_authored_via_session_record_or_herdr_agent(
+    named, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import handoff_restart as hr
+    from ai_config.commands import memory_handoff
+
+    named("sess-live", "acg", pid=5555)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sess-live")
+    handoff.write("線A", "## Next\n- 繼續")
+
+    # 1) Unset env -> discovered from sessions/<ppid>.json
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.setattr(handoff.os, "getppid", lambda: 5555)
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:p1")
+    scheduled: list[str] = []
+    monkeypatch.setattr(hr, "schedule", lambda thread="": scheduled.append(thread) or "w1:p1")
+
+    assert memory_handoff._handoff(["claim", "線A"]) == 0
+    assert scheduled == ["線A"]
+
+    # 2) Neither env nor ancestor record -> falls back to herdr agent_session
+    monkeypatch.setattr(handoff.os, "getppid", lambda: 99999)
+    monkeypatch.setattr(
+        hr, "_agent", lambda pane: {"agent": "claude", "agent_session": {"value": "sess-live"}},
+    )
+    scheduled.clear()
+    assert memory_handoff._handoff(["claim", "線A"]) == 0
+    assert scheduled == ["線A"]
+    assert handoff.load_all()[0].state == handoff.OPEN
+
+
+def test_claim_in_herdr_leaves_thread_open_when_schedule_fails(
+    notebook: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ai_config import handoff_restart as hr
+    from ai_config.commands import memory_handoff
+
+    handoff.write("線B", "## Next\n- 繼續")
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:p1")
+
+    def fail(thread: str = "") -> str:
+        raise hr.RestartError("窗格 w1:p1 已經排了一次清空接手,還沒做完")
+
+    monkeypatch.setattr(hr, "schedule", fail)
+
+    assert memory_handoff._handoff(["claim", "線B"]) == 1
+    captured = capsys.readouterr()
+    assert "已經排了一次" in captured.err
+    assert "還沒認領" in captured.out
+    assert handoff.load_all()[0].state == handoff.OPEN
+
+
+def test_claim_outside_herdr_keeps_claiming_and_warns_to_clear(
+    named, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ai_config.commands import memory_handoff
+
+    named("session-one", "acg")
+    handoff.write("排程", "## Next\n- 下一步")
+    monkeypatch.delenv("HERDR_PANE_ID", raising=False)
+
+    assert memory_handoff._handoff(["claim"]) == 0
+    out = capsys.readouterr().out
+    assert "已接手:排程" in out
+    assert "/clear" in out
+    assert handoff.load_all()[0].state == handoff.DONE
+
+
+def test_claim_in_herdr_does_not_restart_a_finished_thread(
+    notebook: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ai_config import handoff_restart as hr
+    from ai_config.commands import memory_handoff
+
+    handoff.write("結案線", "內容")
+    handoff.done("結案線")
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:p1")
+    monkeypatch.setattr(hr, "schedule", lambda thread="": pytest.fail("should not restart"))
+
+    assert memory_handoff._handoff(["claim", "結案線"]) == 1
+    assert "已結束" in capsys.readouterr().err
