@@ -589,7 +589,21 @@ def test_left_out_notes_are_told_at_session_start_until_they_are_handled(
 
     said = hook("SessionStart")
     assert "today-2026-10-19.done.md" in said and "--allow-secret-path" in said
+    # 使用者用 `!` 貼上執行,沒有終端機回答確認;少了 --yes 會被取消、要跑第二次
+    assert (
+        f"! {autopush.ENTRYPOINT} memory push --allow-secret-path "
+        "memory/projects/o--r/journal/today-2026-10-19.done.md --yes"
+    ) in said
     # 只在 session 開頭說,每個 prompt 都說會洗版
     assert "today-2026-10-19" not in hook("UserPromptSubmit")
     held.clear()
     assert "疑似含憑證" not in hook("SessionStart")
+
+
+def test_the_waiver_line_names_every_held_note_and_answers_the_prompt() -> None:
+    """Pasted with `!`, the push has no terminal: without --yes it is cancelled."""
+    line = autopush.allow_command(["memory/a.md", "memory/with space.md"])
+    assert line == (
+        f"! {autopush.ENTRYPOINT} memory push --allow-secret-path memory/a.md"
+        " --allow-secret-path 'memory/with space.md' --yes"
+    )

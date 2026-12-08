@@ -221,7 +221,7 @@ def _announce_held_notes(value: dict) -> None:
     """Notes left out of the memory push stay here until someone looks at them."""
     if value.get("hook_event_name") != "SessionStart":
         return
-    from .autopush import HELD_NOTE_ADVICE, held_notes
+    from .autopush import HELD_NOTE_ADVICE, allow_command, held_notes
 
     held = held_notes()
     if not held:
@@ -232,8 +232,9 @@ def _announce_held_notes(value: dict) -> None:
         f"acg:共用記憶有筆記疑似含憑證,沒有上傳,其他筆記照常同步({paths}{more})。"
         "先自己讀那幾份,找出觸發的那一行。看得出是佔位值(例如 =unused、=foo)就把值改寫成"
         " <unused> 這種尖括號寫法再推,不需要放行;是說明文字或規則字面就跟使用者說明,"
-        "請使用者放行(放行要使用者自己同意,agent 不要自己帶 --yes);像真金鑰"
-        f"或讀不到時才請使用者確認:{HELD_NOTE_ADVICE}。處理後這則提醒就不會再出現。"
+        "請使用者原封不動貼上最後一行放行(放行是使用者的決定,agent 不要替他執行)。像真金鑰"
+        f"或讀不到時才請使用者確認:{HELD_NOTE_ADVICE}。處理後這則提醒就不會再出現。\n"
+        f"{allow_command(held)}"
     )
 
 
@@ -252,6 +253,28 @@ def _announce_failed_autoupdate(value: dict) -> None:
         f"acg:上次自動更新{what}({when[:16].replace('T', ' ')} UTC):{names}。"
         "請告訴使用者;處理後執行 acg autoupdate run,全部成功就會清掉這筆紀錄。"
     )
+
+
+def _announce_reset_credits(value: dict) -> None:
+    """Say when a Codex reset coupon is about to expire or the weekly quota is nearly gone.
+
+    Reads only what keepalive last recorded: no network call at session start.
+    """
+    if value.get("hook_event_name") != "SessionStart":
+        return
+    from datetime import UTC, datetime
+
+    from . import keepalive_limits
+
+    now = datetime.now(UTC)
+    lines = []
+    for home, record in sorted(keepalive_limits.read_json(keepalive_limits.limits_path()).items()):
+        lines.extend(f"{home}:{alert}" for alert in keepalive_limits.reset_reminders(record, now)[1])
+    if lines:
+        print(
+            f"acg:Codex 重置券提醒({';'.join(lines)})。"
+            "請告訴使用者;兌換由使用者自己決定,agent 不要代為兌換。"
+        )
 
 
 def _session_name(value: dict) -> None:
@@ -305,6 +328,7 @@ def run(args: list[str]) -> int:
         _announce_held_notes(value)
         _announce_failed_autoupdate(value)
         _announce_failed_repos(value)
+        _announce_reset_credits(value)
         _session_name(value)
         root = Path(value["cwd"])
         if not root.is_absolute() or not root.is_dir():

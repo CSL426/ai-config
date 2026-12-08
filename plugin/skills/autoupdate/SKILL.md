@@ -22,7 +22,7 @@ plugin),然後才用剛裝好的 acg 上傳記憶。所以白天發布的修正,
 工具直接略過;一個失敗不會擋住其他的,也不會擋住上傳。
 
 acg 跟的是哪個管道由 `acg update channel` 決定(每台各自設定):預設 `stable` 只拿測過一週、
-升成正式版的版本;`preview` 每個新版一發就拿。新版一律先以預覽版(prerelease)發布，每週由
+升成正式版的版本;`preview` 每個新版一發就拿。新版一律先以預覽版(prerelease)發布，每天由
 GitHub 的排程把放了一週的那版升成正式版，並刪掉最新 20 版以外的 release(標籤保留)。
 
 有裝 herdr 的機器也會更新 herdr(acg 從不安裝它)。但 `herdr update` 會重開 server、中斷窗格裡的

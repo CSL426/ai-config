@@ -226,3 +226,14 @@ def _no_real_keepalive_wake(monkeypatch: pytest.MonkeyPatch) -> None:
         raise AssertionError(f"a test reached the real scheduler: {argv}")
 
     monkeypatch.setattr(keepalive_scheduler, "_wake_command", refuse)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_codex_app_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Asking for reset coupons starts the real codex and calls its backend.
+
+    Tests of the coupon recording replace this with their own reply.
+    """
+    from ai_config import keepalive_credits
+
+    monkeypatch.setattr(keepalive_credits, "read_result", lambda home, timeout=0: None)

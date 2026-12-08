@@ -32,6 +32,12 @@ SLOT_MARGIN = timedelta(minutes=10)
 # 重置時間一到就打,可能比伺服器真的放行早一點
 WAKE_DELAY = timedelta(minutes=2)
 _WINDOWS = ("five_hour", "weekly")
+# 每週額度用到這個比例以上、又還有重置券,就該提醒使用者現在值得用掉一張
+NEAR_FULL_USE = 85.0
+# 重置券離到期不到這麼久,提醒要更大聲
+EXPIRY_SOON = timedelta(hours=48)
+# 券的紀錄比這舊,可能已經在別處用掉了;不再拿來提醒
+CREDITS_MAX_AGE = timedelta(days=3)
 
 
 def limits_path() -> Path:
@@ -221,6 +227,78 @@ def remember(home_name: str, windows: dict, now: "datetime | None" = None) -> No
     write_json(path, record)
 
 
+def parse_reset_credits(result: object) -> "list[int]":
+    """Expiry times of the reset coupons still available in an account/rateLimits/read result.
+
+    A coupon without a usable expiry is dropped: there is nothing to warn about.
+    """
+    block = result.get("rateLimitResetCredits") if isinstance(result, dict) else None
+    entries = block.get("credits") if isinstance(block, dict) else None
+    if not isinstance(entries, list):
+        return []
+    found = []
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("status") != "available":
+            continue
+        expires = entry.get("expiresAt")
+        if _number(expires):
+            found.append(int(expires))
+    return sorted(found)
+
+
+def remember_credits(home_name: str, expiries: "list[int]", now: "datetime | None" = None) -> None:
+    """Keep one account's coupon expiries beside its limits. Raises OSError when it cannot."""
+    moment = now or datetime.now(UTC)
+    path = limits_path()
+    if path.exists() and not read_json(path):
+        raise OSError(f"{path.name} is unreadable; not overwriting it")
+    record = read_json(path)
+    earlier = record.get(home_name)
+    if not isinstance(earlier, dict):
+        earlier = {}
+    record[home_name] = {
+        **earlier, "reset_credits": list(expiries), "credits_recorded_at": int(moment.timestamp()),
+    }
+    write_json(path, record)
+
+
+def reset_reminders(record: object, now: datetime) -> "tuple[str, list[str]]":
+    """(what coupons an account has, warnings worth interrupting for), from its record.
+
+    Warns when a coupon expires within EXPIRY_SOON, and when the weekly
+    quota is nearly used up while a coupon is there to spend. Both are
+    empty for an account with no coupon, or whose record is too old to trust.
+    """
+    if not isinstance(record, dict):
+        return "", []
+    recorded = _stamp(record.get("credits_recorded_at"))
+    if recorded is None or now - recorded > CREDITS_MAX_AGE:
+        return "", []
+    stored = record.get("reset_credits")
+    expiries = sorted(
+        moment for moment in (_stamp(value) for value in (stored if isinstance(stored, list) else []))
+        if moment is not None and moment > now
+    )
+    if not expiries:
+        return "", []
+    when = "、".join(f"{moment.astimezone():%m-%d %H:%M}" for moment in expiries)
+    summary = f"有 {len(expiries)} 張重置券,到期:{when}"
+    alerts = []
+    soon = [moment for moment in expiries if moment - now <= EXPIRY_SOON]
+    if soon:
+        alerts.append(
+            f"重置券 {'、'.join(f'{moment.astimezone():%m-%d %H:%M}' for moment in soon)} "
+            "即將到期(48 小時內),不用就作廢"
+        )
+    weekly = record.get("weekly")
+    reset = _stamp(weekly.get("resets_at")) if isinstance(weekly, dict) else None
+    used = weekly.get("used_percent") if isinstance(weekly, dict) else None
+    # 週視窗已經換過一輪時,記下的用量不再代表現在
+    if reset is not None and reset > now and _number(used) and used >= NEAR_FULL_USE:
+        alerts.append(f"每週額度已用 {used:g}%,又有 {len(expiries)} 張重置券可用")
+    return summary, alerts
+
+
 def _stamp(value: object) -> "datetime | None":
     if not _number(value):
         return None
@@ -314,6 +392,10 @@ def account_notes(now: "datetime | None" = None) -> dict:
             if recorded is not None:
                 text += f"(記錄於 {recorded.astimezone():%m-%d %H:%M})"
             parts.append(text)
+        summary, alerts = reset_reminders(record, moment)
+        if summary:
+            parts.append(summary)
+        parts.extend(f"【注意】{alert}" for alert in alerts)
         if home in wakes:
             parts.append(f"預定 {wakes[home].astimezone():%m-%d %H:%M} 單獨喚醒")
         if parts:

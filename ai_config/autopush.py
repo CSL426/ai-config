@@ -80,8 +80,22 @@ def failure_path() -> Path:
 # 疑似含憑證的筆記怎麼處理;status、session 提醒、memory status 共用一句
 HELD_NOTE_ADVICE = (
     "真的是金鑰就刪掉那個值並換一組新的;值只是佔位詞就改寫成 <unused> 這種寫法;"
-    f"其他誤判由使用者自己執行 {ENTRYPOINT} memory push --allow-secret-path <路徑>(只放行那一份)"
+    f"其他誤判由使用者自己執行 {ENTRYPOINT} memory push --allow-secret-path <路徑> --yes"
+    "(只放行那一份)"
 )
+
+
+def allow_command(paths: "list[str]") -> str:
+    """The exact line a user pastes to waive the check for these notes.
+
+    It carries --yes because the user runs it with Claude Code's `!`, which
+    has no terminal to answer the commit prompt: without it the push is
+    cancelled and the user has to run it twice.
+    """
+    import shlex
+
+    waived = " ".join(f"--allow-secret-path {shlex.quote(p)}" for p in paths)
+    return f"! {ENTRYPOINT} memory push {waived} --yes"
 
 
 def held_notes() -> "list[str]":

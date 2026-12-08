@@ -306,7 +306,7 @@ confirmation but keep the credential check. A note that looks like it carries
 a credential is left out and the rest of the notebook still goes; the left-out
 notes are listed by `memory autopush status` and told to a new Claude session
 until a memory push includes none of them (the value removed, or a false
-positive pushed with `memory push --allow-secret-path <path>`, which waives the
+positive pushed with `memory push --allow-secret-path <path> --yes`, which waives the
 check for that reviewed note only, unlike `--allow-secrets`, which waives it
 for the whole push). Obvious placeholder values (`unused`, `dummy`, `example`, `placeholder`,
 `redacted`; not `none`, `changeme` or `***`, which can be real) and
@@ -337,7 +337,7 @@ stays while either is on, and its time is the autopush slot (change it with
 `memory autopush enable <hour>` or the desktop app). Each run asks every CLI on the
 machine to update itself — `claude update`, `codex update`, `agy update` — and
 then `acg update`, which also refreshes the /acg plugin. New versions are published as
-prereleases (the preview channel); a weekly workflow promotes the newest one
+prereleases (the preview channel); a daily workflow promotes the newest one
 that has been out a week to latest (the stable channel, what install.sh and a
 default `update` give) and deletes releases beyond the newest twenty, keeping
 their tags and never the current stable one. `update channel preview` makes
@@ -641,7 +641,15 @@ the account folder names `status` lists (`.codex-csl`); it calls only that
 account. One pending wake per account, replaced rather than added; a
 successful call for the account cancels it, `disable codex` removes them
 all, and `status codex` shows each account's recorded weekly quota and
-pending wake. Wakes are only planned while the codex schedule is enabled.
+pending wake.
+Each successful codex call also asks `codex app-server` (read only, one
+network call to the backend) which rate-limit reset coupons the account
+holds, and keeps their expiry times in the same record; no rollout or other
+local file has them, and acg never redeems one. `status codex` then lists
+them, and flags a coupon expiring within 48 hours or a weekly quota at 85%
+or more with a coupon left. A Claude session start repeats only those flags,
+from the record, with no network call; a record older than 3 days is
+ignored. Wakes are only planned while the codex schedule is enabled.
 Each tool is anchored separately, with its own times, schedule and log:
 three accounts, three windows, no reason for their boundaries to line up.
 Every call uses the weakest model and the least thinking that tool offers,
