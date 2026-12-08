@@ -358,6 +358,9 @@ def test_remove_worktree_force_survives_the_global_flag_strip(monkeypatch, tmp_p
     worktree = tmp_path / "wt"
     worktree.mkdir()
     seen = {}
-    monkeypatch.setattr(agent_helpers, "remove_worktree", lambda worktree, force=False: seen.update(force=force) or "ok")
+    monkeypatch.setattr(
+        agent_helpers, "remove_worktree",
+        lambda worktree, force=False: seen.update(force=force) or "ok",
+    )
     cli_dispatch.main(["agents", "remove-worktree", str(worktree), "--force"], lambda: None)
     assert seen == {"force": True}
