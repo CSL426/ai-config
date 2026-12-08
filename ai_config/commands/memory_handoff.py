@@ -61,15 +61,23 @@ def _handoff(rest: list[str]) -> int:
             )
             return 0
         if action == "restart" and len(args) <= 1:
-            from ..handoff_restart import RestartError, pickup_command, schedule
+            from .. import pane_agents
+            from ..handoff_restart import RestartError, _agent, pickup_command, schedule
 
+            thread_arg = args[0] if args else ""
             try:
-                pane = schedule(args[0] if args else "")
+                pane = schedule(thread_arg)
             except RestartError as exc:
                 log_error(str(exc))
                 return 1
-            pickup = pickup_command(args[0] if args else "")
-            log_success(f"這一輪結束後會在 herdr 窗格 {pane} 打 /clear,接著 {pickup}")
+            kind = (
+                pane_agents.get_kind(str(_agent(pane).get("agent") or ""))
+                or pane_agents.CLAUDE
+            )
+            pickup = pickup_command(thread_arg, kind)
+            log_success(
+                f"這一輪結束後會在 herdr 窗格 {pane} 打 {kind.new_command},接著 {pickup}"
+            )
             log_info("輸入框有字、或這一輪 30 分鐘內沒停下,就不會動作")
             return 0
         if action == "name" and len(args) == 1:
@@ -122,11 +130,12 @@ def _handoff_claim(target: str) -> int:
     if not me and pane and any(note.state != hand.DONE and note.author for note in candidates):
         from ..handoff_restart import _agent, _session
 
-        me = _session(_agent(pane))
+        me = _session(_agent(pane), pane)
 
     if hand.written_by_this_session(candidates, me):
         if pane:
-            from ..handoff_restart import RestartError, pickup_command, schedule
+            from .. import pane_agents
+            from ..handoff_restart import RestartError, _agent, pickup_command, schedule
 
             try:
                 scheduled_pane = schedule(restart_target)
@@ -135,12 +144,17 @@ def _handoff_claim(target: str) -> int:
                 if "已經排了一次" in str(exc):
                     log_info("還沒認領這則交接,等已排定的清空接手完成即可")
                 else:
-                    log_info("還沒認領這則交接;請先 /clear 再接手")
+                    log_info("還沒認領這則交接;請先清空對話再接手")
                 return 1
-            pickup = pickup_command(restart_target)
+            kind = (
+                pane_agents.get_kind(str(_agent(scheduled_pane).get("agent") or ""))
+                or pane_agents.CLAUDE
+            )
+            pickup = pickup_command(restart_target, kind)
             log_info("這條線是這段對話自己寫的,還沒清空對話就接手不會清掉 context")
             log_success(
-                f"這一輪結束後會自動清空再接手(在 herdr 窗格 {scheduled_pane} 打 /clear,接著 {pickup})"
+                f"這一輪結束後會自動清空再接手(在 herdr 窗格 {scheduled_pane} "
+                f"打 {kind.new_command},接著 {pickup})"
             )
             log_info("輸入框有字、或這一輪 30 分鐘內沒停下,就不會動作")
             return 0

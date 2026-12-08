@@ -121,11 +121,38 @@ def in_pane(monkeypatch: pytest.MonkeyPatch) -> list:
     return started
 
 
-def test_only_a_claude_pane_is_restarted(monkeypatch: pytest.MonkeyPatch, in_pane: list) -> None:
-    monkeypatch.setattr(hr, "_agent", lambda pane: _agent("idle", kind="codex"))
-    with pytest.raises(hr.RestartError, match="不是 Claude"):
-        hr.schedule()
+def test_unsupported_kind_or_nameless_codex_agy_restart_is_refused(
+    monkeypatch: pytest.MonkeyPatch, in_pane: list,
+) -> None:
+    monkeypatch.setattr(hr, "_agent", lambda pane: _agent("idle", kind="shell"))
+    with pytest.raises(hr.RestartError, match="不是支援的 agent"):
+        hr.schedule("t")
     assert in_pane == []
+
+    for kind in ("codex", "agy"):
+        monkeypatch.setattr(hr, "_agent", lambda pane, k=kind: _agent("idle", kind=k))
+        with pytest.raises(hr.RestartError, match="交接線名稱"):
+            hr.schedule("")
+    assert in_pane == []
+
+
+def test_codex_and_agy_schedule_with_thread_and_codex_can_probe_status(
+    monkeypatch: pytest.MonkeyPatch, in_pane: list,
+) -> None:
+    monkeypatch.setattr(hr, "_require_pending", lambda thread: None)
+    # Codex without agent_session schedules using PROBE_SESSION
+    monkeypatch.setattr(hr, "_agent", lambda pane: {"agent": "codex", "agent_status": "working"})
+    monkeypatch.setattr(hr.pane_agents, "pane_pid", lambda pane, kind: None)
+    assert hr.schedule("fix-flow") == "w1:p1"
+    assert in_pane[-1][-3:] == ["w1:p1", hr.PROBE_SESSION, "fix-flow"]
+
+    # Clean lock and test agy using presence lock session id
+    hr._lock_path("w1:p1").unlink(missing_ok=True)
+    monkeypatch.setattr(hr, "_agent", lambda pane: {"agent": "agy", "agent_status": "working"})
+    monkeypatch.setattr(hr.pane_agents, "pane_pid", lambda pane, kind: 777)
+    monkeypatch.setattr(hr.pane_agents, "session_id", lambda agent, pid: "conv-agy-1")
+    assert hr.schedule("agy-thread") == "w1:p1"
+    assert in_pane[-1][-3:] == ["w1:p1", "conv-agy-1", "agy-thread"]
 
 
 def test_without_a_handoff_left_nothing_is_started(monkeypatch: pytest.MonkeyPatch, in_pane: list) -> None:
@@ -278,3 +305,90 @@ def test_a_missing_herdr_does_not_break_the_failure_report(monkeypatch: pytest.M
     monkeypatch.setattr(shared_hooks, "_log", lambda name, message: None)
     monkeypatch.setattr(hr, "_run", lambda *a: (1, "herdr not found"))
     hr.report_failure(hr.COMMAND, "x")
+
+
+def test_type_waits_enter_delay_1_2s_before_enter(monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list = []
+    monkeypatch.setattr(hr.time, "sleep", lambda s: events.append(("sleep", s)))
+    monkeypatch.setattr(hr, "_run", lambda *a: events.append(("run", a)) or (0, ""))
+
+    hr._type("w1:p1", "/new")
+
+    assert events == [
+        ("run", ("pane", "send-text", "w1:p1", "/new")),
+        ("sleep", 1.2),
+        ("run", ("pane", "send-keys", "w1:p1", "Enter")),
+    ]
+
+
+def test_codex_restart_probes_status_and_sends_new_and_claim_text(
+    monkeypatch: pytest.MonkeyPatch, waiting,
+) -> None:
+    old_id = "019a0000-0000-7000-8000-000000000001"
+    new_id = "019a0000-0000-7000-8000-000000000002"
+    actions: list = []
+    status_calls = 0
+
+    monkeypatch.setattr(hr, "_agent", lambda pane: {"agent": "codex", "agent_status": "idle"})
+    monkeypatch.setattr(hr.pane_agents, "pane_pid", lambda pane, kind: None)
+
+    def fake_run(*args):
+        nonlocal status_calls
+        actions.append(args)
+        if args[:2] == ("pane", "send-text") and args[3] == "/status":
+            status_calls += 1
+        return 0, ""
+
+    def fake_text(*args):
+        # Return the Session card only after `/status` + Enter + two `Right` presses
+        if len(actions) >= 2 and actions[-2:] == [
+            ("pane", "send-keys", "w1:p2", "Right"),
+            ("pane", "send-keys", "w1:p2", "Right"),
+        ]:
+            sid = old_id if status_calls == 1 else new_id
+            return f"│ Session: {sid} │\n"
+        return "› \x1b[2mAsk Codex to do anything\x1b[0m\n  gpt-5.4 · Context 95% left\n"
+
+    monkeypatch.setattr(hr, "_run", fake_run)
+    monkeypatch.setattr(messaging, "_herdr_text", fake_text)
+
+    hr.restart("w1:p2", hr.PROBE_SESSION, "codex-thread")
+
+    sent_texts = [a[3] for a in actions if a[:2] == ("pane", "send-text")]
+    sent_keys = [a[3] for a in actions if a[:2] == ("pane", "send-keys")]
+    assert sent_texts == [
+        "/status",
+        "/new",
+        "/status",
+        hr.pane_agents.CODEX.pickup_text("codex-thread"),
+    ]
+    assert sent_keys.count("Right") == 4
+    assert sent_keys.count("Escape") == 2
+
+
+def test_agy_restart_uses_clear_presence_session_and_claim_text(
+    monkeypatch: pytest.MonkeyPatch, waiting,
+) -> None:
+    session_seq = iter(["conv-1", "conv-1", "conv-2", "conv-2"])
+    current = {"id": "conv-1"}
+
+    def fake_session_id(agent, pid):
+        current["id"] = next(session_seq, current["id"])
+        return current["id"]
+
+    monkeypatch.setattr(hr, "_agent", lambda pane: {"agent": "agy", "agent_status": "idle"})
+    monkeypatch.setattr(hr.pane_agents, "pane_pid", lambda pane, kind: 500)
+    monkeypatch.setattr(hr.pane_agents, "session_id", fake_session_id)
+    monkeypatch.setattr(
+        messaging, "_herdr_text",
+        lambda *a: "─" * 20 + "\n> \x1b[38;5;8mAuto mode\x1b[0m\n" + "─" * 20 + "\n",
+    )
+    typed: list[str] = []
+    monkeypatch.setattr(
+        hr, "_run",
+        lambda *a: (typed.append(a[3]) if a[:2] == ("pane", "send-text") else None) or (0, ""),
+    )
+
+    hr.restart("w1:p9", "conv-1", "agy-thread")
+
+    assert typed == ["/clear", hr.pane_agents.AGY.pickup_text("agy-thread")]

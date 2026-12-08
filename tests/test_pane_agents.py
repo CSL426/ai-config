@@ -238,6 +238,11 @@ def test_input_empty_delegates_to_messaging(monkeypatch: pytest.MonkeyPatch) -> 
         "  Session: 019A1234-5678-7ABC-DEF0-123456789ABC\n",
         "019a1234-5678-7abc-def0-123456789abc",
     ),
+    # Codex 0.174.0 Session tab selected item (›) and narrow-pane line wrap
+    (
+        "  › Session:\n    019a1234-5678-7abc-def0-123456789abc\n",
+        "019a1234-5678-7abc-def0-123456789abc",
+    ),
     # Multiple /status cards in scrollback -> pick the latest one
     (
         "│ Session: 019a0000-0000-7000-8000-000000000001 │\n"

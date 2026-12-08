@@ -83,6 +83,10 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
         from .session_naming import run_detached as rename_detached
 
         return rename_detached(args[1:])
+    if args and args[0] == "__agents-restart":
+        from .agents_restart import run_detached as agents_restart_detached
+
+        return agents_restart_detached(args[1:])
     if args and args[0] == "__commit-style":
         from .commit_style import run_hook
 
@@ -228,6 +232,11 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
         from .commands.info import run_config_info
 
         return run_config_info()
+
+    if cmd == "agents":
+        from .commands.agents import run_agents
+
+        return run_agents(args[1:])
 
     # gui 放在設定檢查之前:未設定時 GUI 內建首次設定表單
     if cmd in ("gui", "desktop"):

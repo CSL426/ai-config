@@ -193,3 +193,40 @@ def test_the_detached_rename_failure_is_logged_and_shown(monkeypatch: pytest.Mon
     monkeypatch.setattr(hr, "_lock_path", lambda pane: __import__("pathlib").Path("/nonexistent/x.lock"))
     assert session_naming.run_detached(["w1:p1", "s1", "proj-main"]) == 1
     assert shown == [("notification", "show", "acg", "--body", "輸入框有字")]
+
+
+def test_rename_now_supports_codex_and_agy_panes(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Codex gets /rename + herdr agent rename
+    monkeypatch.setattr(
+        hr, "_agent",
+        lambda pane: {"agent": "codex", "agent_status": "idle", "agent_session": {"value": "s2"}},
+    )
+    monkeypatch.setattr(hr, "POLL_SECONDS", 0.0)
+    monkeypatch.setattr(hr.time, "sleep", lambda s: None)
+    monkeypatch.setattr(
+        messaging, "_herdr_text",
+        lambda *a: "› \x1b[2mAsk Codex\x1b[0m\n  gpt-5.4 · Context 95% left\n",
+    )
+    typed: list = []
+    monkeypatch.setattr(hr, "_run", lambda *a: typed.append(a) or (0, ""))
+    renamed: list = []
+    monkeypatch.setattr(messaging, "_herdr", lambda *a, timeout=10.0: renamed.append(a) or {"result": {}})
+
+    session_naming.rename_now("w1:p2", "s2", "worker-one")
+    assert ("pane", "send-text", "w1:p2", "/rename worker-one") in typed
+    assert renamed == [("agent", "rename", "w1:p2", "worker-one")]
+
+    # agy has no /rename slash command, so it skips typing /rename and still renames the herdr pane
+    typed.clear()
+    renamed.clear()
+    monkeypatch.setattr(
+        hr, "_agent",
+        lambda pane: {"agent": "agy", "agent_status": "idle"},
+    )
+    monkeypatch.setattr(hr.pane_agents, "pane_pid", lambda pane, kind: 300)
+    monkeypatch.setattr(hr.pane_agents, "session_id", lambda agent, pid: "conv-3")
+    monkeypatch.setattr(messaging, "_herdr_text", lambda *a: "─" * 20 + "\n>\n" + "─" * 20 + "\n")
+
+    session_naming.rename_now("w1:p9", "conv-3", "reviewer")
+    assert not any(a[:2] == ("pane", "send-text") for a in typed)
+    assert renamed == [("agent", "rename", "w1:p9", "reviewer")]

@@ -486,6 +486,26 @@ def disable() -> list:
     return nightly.turn_off("autoupdate")
 
 
+def restart_sessions_path() -> Path:
+    return state_dir() / "restart-sessions.json"
+
+
+def restart_sessions_enabled() -> bool:
+    """Whether nightly autoupdate should run `agents restart --stale` afterwards (default off)."""
+    try:
+        raw = json.loads(restart_sessions_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(raw, dict) and raw.get("enabled") is True
+
+
+def set_restart_sessions(enabled: bool) -> bool:
+    path = restart_sessions_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"enabled": bool(enabled)}), encoding="utf-8")
+    return bool(enabled)
+
+
 def status() -> dict:
     from . import autopush, nightly
 
@@ -494,6 +514,7 @@ def status() -> dict:
     return {
         "installed": nightly.enabled("autoupdate"),
         "time": f"{at[0]:02d}:{at[1]:02d}" if at else "",
+        "restart_sessions": restart_sessions_enabled(),
         "last_run": last["when"] if last else "",
         "steps": [asdict(step) for step in last["steps"]] if last else [],
     }

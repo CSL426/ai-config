@@ -307,11 +307,30 @@ def _announce_failed_repos(value: dict) -> None:
     )
 
 
+def _announce_failed_agent_restarts(value: dict) -> None:
+    """Tell a new session when a previous stale-agent restart failed."""
+    if value.get("hook_event_name") != "SessionStart":
+        return
+    from .agents_restart import failures
+
+    failed = failures()
+    if not failed:
+        return
+    summary = ";".join(
+        f"{pane}({info.get('kind', '')}):{info.get('reason', '')}"
+        for pane, info in sorted(failed.items())[:3]
+    )
+    print(
+        f"acg:上次自動重開舊版 agent 窗格有 {len(failed)} 個失敗({summary})。"
+        "請告訴使用者檢查該窗格;處理後執行 acg agents restart <窗格>,成功就會清掉這筆紀錄。"
+    )
+
+
 def run(args: list[str]) -> int:
     """Hook entry point: no transcript reads or provider updates.
 
-    It prints only to report a failed nightly memory push, tool update or
-    repo sync at session start.
+    It prints only to report a failed nightly memory push, tool update,
+    agent restart, or repo sync at session start.
     """
     from .locking import apply_lock
 
@@ -327,6 +346,7 @@ def run(args: list[str]) -> int:
         _announce_failed_autopush(value)
         _announce_held_notes(value)
         _announce_failed_autoupdate(value)
+        _announce_failed_agent_restarts(value)
         _announce_failed_repos(value)
         _announce_reset_credits(value)
         _session_name(value)
