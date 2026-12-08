@@ -130,6 +130,16 @@ one session's memory. Mechanics go into acg, judgment into a skill.
     did start (seen with Codex): check the pane before calling it a failure.
   - Codex may stop on "Hooks need review": report it to the caller; trusting
     hooks is the user's decision, never answered by acg.
+- Authority (seen 2026-12-08): a helper started with the brief as its
+  initial prompt (`agent start ... -- <prompt>`) treats it as the user's
+  request and works; a Codex that was already running answered a task sent
+  with `acg msg` (labelled "from another agent, not the user") with "waiting
+  for the user to confirm" and did nothing. So `spawn` always passes the
+  first brief as the initial prompt, and that prompt states that later
+  `acg msg` tasks from the lead pane are authorised by the user.
+- Never remove a worktree that a helper pane is still sitting in: a Codex
+  whose cwd was deleted failed its hooks and could not resume until moved.
+  Removing a worktree goes through acg, which checks herdr panes' `cwd`.
 - `acg agents send <pane> <text>` — the typing rule (text, 1.2 s, Enter;
   refuse when the box holds a draft), for agents that are not acg msg peers.
 - `acg agents close <pane>` — only panes acg spawned (keep a record under
