@@ -1,5 +1,6 @@
 """Machine-local hooks restoring the journal's project entry after migration."""
 
+import contextlib
 import json
 import os
 import re
@@ -327,6 +328,17 @@ def _announce_failed_agent_restarts(value: dict) -> None:
     )
 
 
+def _rc_autostart(value: dict, data_dir: Path) -> None:
+    """In a herdr pane without Remote Control, schedule `/remote-control` when enabled."""
+    if value.get("hook_event_name") != "SessionStart":
+        return
+    from . import rc_autostart
+
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
+        # 自動開 RC 只是輔助,失敗不能擋住日誌入口的修復
+        rc_autostart.maybe_schedule(value, data_dir=data_dir)
+
+
 def run(args: list[str]) -> int:
     """Hook entry point: no transcript reads or provider updates.
 
@@ -351,6 +363,7 @@ def run(args: list[str]) -> int:
         _announce_failed_repos(value)
         _announce_reset_credits(value)
         _session_name(value)
+        _rc_autostart(value, Path(args[0]))
         root = Path(value["cwd"])
         if not root.is_absolute() or not root.is_dir():
             return 0

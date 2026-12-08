@@ -122,9 +122,11 @@ def bash_completion() -> str:
             ;;
         agents)
             if (( COMP_CWORD == 2 )); then
-                COMPREPLY=( $(compgen -W 'list restart tidy' -- "$current") )
+                COMPREPLY=( $(compgen -W 'list restart rc tidy' -- "$current") )
             elif [[ "${{COMP_WORDS[2]}}" == restart ]]; then
                 COMPREPLY=( $(compgen -W '--stale --dry-run' -- "$current") )
+            elif (( COMP_CWORD == 3 )) && [[ "${{COMP_WORDS[2]}}" == rc ]]; then
+                COMPREPLY=( $(compgen -W 'status enable disable' -- "$current") )
             elif [[ "${{COMP_WORDS[2]}}" == tidy ]]; then
                 COMPREPLY=( $(compgen -W '--dry-run --yes --older-than-hours --json' -- "$current") )
             fi
@@ -262,10 +264,13 @@ def powershell_completion() -> str:
                 $arguments.Count -eq 1 -or
                 ($arguments.Count -eq 2 -and $arguments[-1] -eq $wordToComplete)
             ) {{
-                $candidates = @('list', 'restart', 'tidy')
+                $candidates = @('list', 'restart', 'rc', 'tidy')
             }}
             elseif ($arguments[1] -eq 'restart') {{
                 $candidates = @('--stale', '--dry-run')
+            }}
+            elseif ($arguments[1] -eq 'rc') {{
+                $candidates = @('status', 'enable', 'disable')
             }}
             elseif ($arguments[1] -eq 'tidy') {{
                 $candidates = @('--dry-run', '--yes', '--older-than-hours', '--json')

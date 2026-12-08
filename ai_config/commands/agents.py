@@ -3,18 +3,20 @@
 import argparse
 import unicodedata
 
-from .. import agents_restart, codex_archive
+from .. import agents_restart, codex_archive, hooks, rc_autostart
 from ..console import HELP_FLAGS, forced, log_error, log_info, log_success, log_warn
 from ..paths import ENTRYPOINT
 
 USAGE = (
     "Usage: {entry} agents list | restart (<窗格> | --stale) [--dry-run]\n"
+    "       {entry} agents rc [status|enable|disable]\n"
     "       {entry} agents spawn <claude|codex|agy> [--name <任務>] [--cwd <目錄>]"
     " [--brief <檔> | --prompt <文字>]\n"
     "       {entry} agents send <窗格> <文字> | close <窗格> | switch-account <窗格>\n"
     "       {entry} agents tidy [--dry-run | --yes] [--older-than-hours N]\n"
     "       {entry} agents remove-worktree <worktree> [--force]"
 )
+_RC_USAGE = "Usage: {entry} agents rc [status|enable|disable]"
 
 
 def _display_width(text: str) -> int:
@@ -155,6 +157,58 @@ def _run_tidy(args: list[str]) -> int:
         return 1
 
 
+def _has_session_start_hook() -> bool:
+    try:
+        return hooks.installed(hooks.read_settings(), hooks.MEMORY_ENTRY)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _run_rc(args: list[str]) -> int:
+    usage = _RC_USAGE.format(entry=ENTRYPOINT)
+    sub = args[0] if args else "status"
+    if sub in HELP_FLAGS:
+        log_info(usage)
+        return 0
+    if len(args) > 1 or sub not in {"status", "enable", "disable"}:
+        log_error(usage)
+        return 1
+    try:
+        if sub == "enable":
+            rc_autostart.set_enabled(True)
+            log_success(
+                "已啟用：herdr 裡的 Claude 會自動開啟 Remote Control，"
+                f"且 {ENTRYPOINT} agents restart 一律帶 --rc（設定在 claude/remote-control.json）"
+            )
+            if not _has_session_start_hook():
+                log_info(
+                    f"提醒：這台尚未安裝 Claude SessionStart hook（{ENTRYPOINT} hooks enable memory-entry "
+                    f"或 {ENTRYPOINT} memory enable），新啟動的窗格暫不會自動送出 /remote-control"
+                )
+            log_info(f"若要同步到其他機器，請執行 {ENTRYPOINT} push claude")
+            return 0
+        if sub == "disable":
+            rc_autostart.set_enabled(False)
+            log_info("已關閉：不再自動開啟 herdr 裡 Claude 的 Remote Control")
+            return 0
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        log_error(str(exc))
+        return 1
+    if rc_autostart.enabled():
+        log_success("herdr 裡的 Claude 自動開 Remote Control：已啟用（remote_control: always）")
+        if not _has_session_start_hook():
+            log_warn(
+                f"這台尚未安裝 Claude SessionStart hook（{ENTRYPOINT} hooks enable memory-entry "
+                f"或 {ENTRYPOINT} memory enable），重開機恢復的窗格不會自動送出 /remote-control"
+            )
+    else:
+        log_info(
+            "herdr 裡的 Claude 自動開 Remote Control：未啟用"
+            f"（開啟：{ENTRYPOINT} agents rc enable）"
+        )
+    return 0
+
+
 def run_agents(args: list[str]) -> int:
     usage_text = _usage()
     action = args[0] if args else "list"
@@ -171,6 +225,8 @@ def run_agents(args: list[str]) -> int:
         return _run_list()
     if action == "restart":
         return _run_restart(args[1:])
+    if action == "rc":
+        return _run_rc(args[1:])
     if action == "tidy":
         return _run_tidy(args[1:])
     from .agents_helpers import HELPER_ACTIONS, run_agents_helper
