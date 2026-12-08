@@ -78,7 +78,7 @@ presence lock) → wait stopped → box empty → type `pickup_text(thread)`.
 For Codex/agy the thread name is required (`restart <thread>`); without
 one, refuse with the reason.
 
-## Flow 2: restart on update (CIPM request, file in inbox)
+## Flow 2: restart on update (user request)
 
 New subcommand group `acg agents`:
 
@@ -102,7 +102,7 @@ New subcommand group `acg agents`:
 - Scheduling: the nightly autoupdate already updates claude/codex/agy;
   after it, run `agents restart --stale` when enabled:
   `acg autoupdate restart-sessions enable|disable|status` (off by default;
-  this is how CIPM's "how to turn it off" is answered).
+  this is how "how to turn it off" is answered).
 - Codex/agy: same flow; agy staleness detection stays "unknown" until
   verified, so `--stale` skips agy unless its staleness is proven.
 
