@@ -20,6 +20,7 @@ COMMANDS = (
     "memory",
     "hooks",
     "msg",
+    "agents",
     "autoupdate",
     "repos",
     "gui",
@@ -117,6 +118,20 @@ def bash_completion() -> str:
                 elif (( COMP_CWORD == 4 )) && [[ "${{COMP_WORDS[3]}}" == remind ]]; then
                     COMPREPLY=( $(compgen -W 'status enable disable' -- "$current") )
                 fi
+            fi
+            ;;
+        agents)
+            if (( COMP_CWORD == 2 )); then
+                COMPREPLY=( $(compgen -W 'list restart' -- "$current") )
+            elif [[ "${{COMP_WORDS[2]}}" == restart ]]; then
+                COMPREPLY=( $(compgen -W '--stale --dry-run' -- "$current") )
+            fi
+            ;;
+        autoupdate)
+            if (( COMP_CWORD == 2 )); then
+                COMPREPLY=( $(compgen -W 'status enable disable run restart-sessions' -- "$current") )
+            elif (( COMP_CWORD == 3 )) && [[ "${{COMP_WORDS[2]}}" == restart-sessions ]]; then
+                COMPREPLY=( $(compgen -W 'status enable disable' -- "$current") )
             fi
             ;;
         completion)
@@ -234,6 +249,34 @@ def powershell_completion() -> str:
                     $candidates = @('status', 'enable', 'disable')
                 }}
                 else {{ $candidates = @() }}
+            }}
+            else {{
+                $candidates = @()
+            }}
+        }}
+        elseif ($command -eq 'agents') {{
+            if (
+                $arguments.Count -eq 1 -or
+                ($arguments.Count -eq 2 -and $arguments[-1] -eq $wordToComplete)
+            ) {{
+                $candidates = @('list', 'restart')
+            }}
+            elseif ($arguments[1] -eq 'restart') {{
+                $candidates = @('--stale', '--dry-run')
+            }}
+            else {{
+                $candidates = @()
+            }}
+        }}
+        elseif ($command -eq 'autoupdate') {{
+            if (
+                $arguments.Count -eq 1 -or
+                ($arguments.Count -eq 2 -and $arguments[-1] -eq $wordToComplete)
+            ) {{
+                $candidates = @('status', 'enable', 'disable', 'run', 'restart-sessions')
+            }}
+            elseif ($arguments[1] -eq 'restart-sessions') {{
+                $candidates = @('status', 'enable', 'disable')
             }}
             else {{
                 $candidates = @()

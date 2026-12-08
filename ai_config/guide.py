@@ -40,7 +40,8 @@ project, status, pull, push, and sync.
 | `deploy --remove [dir]` | take back everything deploy put into that project |
 | `list` | managed tools, file counts, backup snapshot count |
 | `keepalive <status\\|enable [HH:MM ...]\\|disable\\|send> [tool]` | anchor this machine's usage window for claude, codex or agy; off by default, settings stay local |
-| `autoupdate <status\\|enable [hour]\\|disable\\|run>` | update acg, Claude Code, Codex, Antigravity and herdr nightly, before the memory push; off by default |
+| `autoupdate <status\\|enable [hour]\\|disable\\|run\\|restart-sessions [status\\|enable\\|disable]>` | update acg, Claude Code, Codex, Antigravity and herdr nightly, before the memory push; off by default; `restart-sessions` optionally runs `agents restart --stale` afterwards |
+| `agents list \\| restart (<pane> \\| --stale) [--dry-run]` | list local herdr panes running claude/codex/agy with versions and staleness, or safely restart idle panes in place while preserving sessions |
 | `repos <list\\|add <path>\\|remove <path>\\|sync [path]>` | git repos this machine commits, rebases and pushes every night on the nightly schedule; the list is per machine |
 | `package [skill]` | zip a shared skill for Claude Desktop upload |
 | `gui [--shortcut\\|--browser\\|--port <n>]` | open the desktop app: a window on Windows, the same page in the browser on Linux and macOS or without a display; `--port` only prints the URL, for `ssh -L`; `--shortcut` puts acg on the desktop and in the app menu (Windows, Linux; the Windows installer does it on first install) |
@@ -380,6 +381,32 @@ needs a person, such as a codex installed through npm that cannot update
 itself, is marked ⚠ and reported the same way, without failing the nightly
 run. A run where everything succeeds without a warning clears it.
 
+`{entrypoint} autoupdate restart-sessions enable|disable|status` (off by
+default) controls whether the nightly update automatically runs
+`{entrypoint} agents restart --stale` right after updating the CLIs.
+
+## Listing and restarting pane agents
+
+`{entrypoint} agents list` shows every Claude Code, Codex, and Antigravity
+pane in the local herdr session: pane id, pane label, kind, session id
+(read-only, never types), running version, installed version, staleness, and
+status.
+
+`{entrypoint} agents restart <pane> | --stale [--dry-run]` restarts idle panes
+in place while keeping the same conversation. Each target must stay `idle`
+for two consecutive checks and have an empty input box (working, blocked, and
+draft-holding panes are skipped and listed). acg types `/exit`, waits until
+the shell returns, then types the per-kind resume command (`claude -r <id>`
+plus `--rc` when the old session record carried `bridgeSessionId`; Codex
+`CODEX_HOME=... CODEX_SQLITE_HOME=... command codex resume <id>`; Antigravity
+`agy --conversation=<id>`) and verifies that the session id matches (and for
+Claude `--rc`, that `bridgeSessionId` matches and `remote-control is active`
+appears on screen) and status settles to `idle`. On failure it retries once;
+if still failing it logs to the hook log, shows a herdr notification, records
+a SessionStart reminder, and never leaves a bare shell behind. If a target is
+the caller's own pane (`HERDR_PANE_ID`), it detaches into a background worker
+so exiting does not kill the running `acg` process.
+
 ## Keeping other git repositories in step
 
 `{entrypoint} repos add <path>` puts a git repository (a knowledge base, notes)
@@ -447,9 +474,9 @@ plugin version for each tool.
 
 Each subcommand is its own entry (`/acg:status`, `/acg:sync`, `/acg:save`,
 `/acg:share`, `/acg:skills`, `/acg:hooks`, `/acg:memory`, `/acg:keepalive`,
-`/acg:autoupdate`, `/acg:repos`, `/acg:msg`, `/acg:handoff`, `/acg:handoffs`,
-`/acg:pickup`; Codex lists them as `acg:<name>`). Those 14 entries are
-user-only — both `disable-model-invocation: true` in `SKILL.md` and
+`/acg:autoupdate`, `/acg:repos`, `/acg:msg`, `/acg:agents`, `/acg:handoff`,
+`/acg:handoffs`, `/acg:pickup`; Codex lists them as `acg:<name>`). Those 15
+entries are user-only — both `disable-model-invocation: true` in `SKILL.md` and
 `allow_implicit_invocation: false` in `agents/openai.yaml` — so neither
 Claude nor Codex invokes them unasked and they cost no context until picked.
 The `acg` skill reads the same files: type `/acg <subcommand>`, or just say
@@ -474,18 +501,20 @@ this same conversation — pickup ran before `/clear` — inside a herdr pane
 `claim` leaves it open and schedules the same clear-and-pickup restart as
 `handoff restart`, while outside herdr it keeps claiming and warns to
 `/clear` first), `handoff done <thread>` to close one nobody will pick up.
-A Claude session running in a herdr pane can finish the cycle itself:
-`handoff restart [thread]` starts a detached process that waits until the
-turn has ended, checks the pane still holds the same conversation and its
-input box holds no draft, types `/clear`, waits for a new conversation id,
-checks the box again, then types `/acg:pickup` (with the thread when the
-session has no name). It refuses outside herdr, for an agent that is not
-Claude, and when no thread is waiting (this session's own, or the named one
-is missing or already taken); when it cannot go on it types nothing more and
-leaves a line in acg's hook log. One restart runs per pane at a time, the
-thread is checked again right before `/clear`, and each command is typed
-only after re-reading that the pane holds the expected conversation. It is
-for continuing in the same pane: a
+A Claude, Codex, or Antigravity session running in a herdr pane can finish the
+cycle itself: `handoff restart [thread]` starts a detached process that waits
+until the turn has ended, checks the pane still holds the same conversation
+and its input box holds no draft, types `/clear` (or `/new` for Codex), waits
+for a new session id (herdr `agent_session`, Codex `/status` + `Escape`, or
+Antigravity's presence lock), checks the box again, then types `/acg:pickup`
+for Claude or a plain `acg memory handoff claim` instruction for Codex and
+Antigravity (thread name required for Codex and Antigravity). It refuses
+outside herdr, for unsupported agents, when Codex/Antigravity omits a thread
+name, and when no thread is waiting; when it cannot go on it types nothing
+more and leaves a line in acg's hook log. One restart runs per pane at a time,
+the thread is checked again right before clearing, and each command waits
+1.2 s before `Enter` after re-reading that the pane holds the expected
+conversation. It is for continuing in the same pane: a
 thread meant for another session would be claimed back by this one.
 
 Long-running sessions carry a name (handoffs and herdr go by it). A project

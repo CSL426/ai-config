@@ -31,7 +31,7 @@ QUIET_POLLS = 2
 _ENV_ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 _UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 _CODEX_STATUS_SESSION = re.compile(
-    rf"(?:^|[│┃|]\s*|\s)Session(?:\s+ID)?\s*:\s*({_UUID})\b",
+    rf"(?:^|[│┃|›]\s*|\s)Session(?:\s+ID)?\s*:[\s│┃|]*({_UUID})\b",
     re.IGNORECASE | re.MULTILINE,
 )
 _SEMVER = re.compile(r"\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)\b")

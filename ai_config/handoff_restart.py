@@ -9,18 +9,24 @@ it, and /clear would not run), then types the two commands.
 
 import os
 import re
-import shlex
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+from . import pane_agents
+
 COMMAND = "__handoff-restart"
 CLEAR = "/clear"
 PICKUP = "/acg:pickup"
+PROBE_SESSION = "__codex_status__"
+ENTER_DELAY = pane_agents.ENTER_DELAY
+STATUS_DELAY = 1.0
+STATUS_KEY_DELAY = 0.3
+STATUS_LIMIT = 10.0
 POLL_SECONDS = 2.0
 # 狀態要連續幾次都是停著才算這一輪真的結束:回報 idle 之後還可能接著跑下一步
-QUIET_POLLS = 2
+QUIET_POLLS = pane_agents.QUIET_POLLS
 TURN_LIMIT = 1800.0
 STEP_LIMIT = 120.0
 _STOPPED = {"idle", "done"}
@@ -38,31 +44,53 @@ def _agent(pane: str) -> dict:
     return agent if isinstance(agent, dict) else {}
 
 
-def _session(agent: dict) -> str:
-    session = agent.get("agent_session")
-    return str(session.get("value", "")) if isinstance(session, dict) else ""
+def _session(agent: dict, pane: str = "") -> str:
+    from_herdr = pane_agents.herdr_session_id(agent)
+    if from_herdr:
+        return from_herdr
+    kind = pane_agents.get_kind(str(agent.get("agent") or ""))
+    if kind is None or not pane:
+        return ""
+    pid = pane_agents.pane_pid(pane, kind)
+    return pane_agents.session_id(agent, pid)
 
 
-def pickup_command(thread: str = "") -> str:
+def pickup_command(
+    thread: str = "", kind: "pane_agents.Kind | str" = pane_agents.CLAUDE,
+) -> str:
     """What to type once the conversation is cleared.
 
-    Without a thread, pickup claims every thread this session's name left,
-    which survives /clear. A session with no name has to say which thread.
+    Without a thread, Claude pickup claims every thread this session's name
+    left, which survives /clear. Codex and agy require an explicit thread name.
     """
-    return f"{PICKUP} {shlex.quote(thread)}" if thread else PICKUP
+    resolved = pane_agents.get_kind(kind) or pane_agents.CLAUDE
+    return resolved.pickup_text(thread)
 
 
 def schedule(thread: str = "") -> str:
     """Start the detached half for this session's herdr pane; returns the pane."""
     pane = os.environ.get("HERDR_PANE_ID", "").strip()
     if not pane:
-        raise RestartError("這個 session 不在 herdr 窗格裡;請自己 /clear,再 /acg pickup")
+        raise RestartError("這個 session 不在 herdr 窗格裡;請自己清空對話再接手")
     agent = _agent(pane)
-    if agent.get("agent") != "claude":
-        raise RestartError(f"herdr 窗格 {pane} 裡不是 Claude Code;只有 Claude 能這樣清空接手")
-    session = _session(agent)
+    kind = pane_agents.get_kind(str(agent.get("agent") or ""))
+    if kind is None:
+        raise RestartError(
+            f"herdr 窗格 {pane} 裡不是支援的 agent(僅支援 claude/codex/agy);無法自動清空接手"
+        )
+    try:
+        kind.pickup_text(thread)
+    except ValueError as exc:
+        raise RestartError(str(exc)) from exc
+    session = _session(agent, pane)
     if not session:
-        raise RestartError(f"herdr 讀不到窗格 {pane} 的 Claude session;請自己 /clear")
+        if kind == pane_agents.CODEX:
+            # Codex 的 herdr agent_session 不是每次都有:等這一輪結束後用 /status 讀取
+            session = PROBE_SESSION
+        else:
+            raise RestartError(
+                f"herdr 讀不到窗格 {pane} 的 {kind.name} session;請自己 {kind.new_command}"
+            )
     _require_pending(thread)
     _take_lock(pane)
     # 清空前要確認窗格裡還是寫交接的這段對話:等的時候使用者可能 /exit 又 resume 了別段
@@ -160,14 +188,8 @@ def _wait_stopped(pane: str, limit: float) -> dict:
 
 
 def input_empty(screen: str, tool: str = "claude") -> bool:
-    """Whether the input box (the last prompt line and what follows it up to its rule) holds no draft.
-
-    The screen may carry ANSI styling: Claude Code shows a suggested next
-    prompt dimmed in an empty box, and that is not a draft.
-    """
-    from .messaging import input_empty as pane_input_empty
-
-    return pane_input_empty(screen, tool)
+    """Whether the input box holds no user draft (delegates to pane_agents.input_empty)."""
+    return pane_agents.input_empty(screen, tool)
 
 
 def _run(*args: str) -> "tuple[int, str]":
@@ -204,53 +226,134 @@ def _type(pane: str, text: str) -> None:
             raise RestartError(f"herdr 沒能送出 {args[1]} 到窗格 {pane}:{output[:200]}")
 
     sent("pane", "send-text", pane, text)
-    # 文字和 Enter 分開送:同一筆送進去時,Claude 會把 Enter 當成貼上內容的一部分
-    time.sleep(0.5)
+    # 文字和 Enter 分開送,等 1.2 秒:agy 打斜線會跳選單,太快按 Enter 會被吃掉
+    time.sleep(ENTER_DELAY)
     sent("pane", "send-keys", pane, "Enter")
 
 
-def _still(pane: str, session: str) -> None:
+def _codex_status_session(pane: str) -> str:
+    """Open Codex `/status`, switch two tabs right to Session, parse UUID, then press Escape.
+
+    Codex 0.174.0 opens `/status` on the Overview tab; pressing `Right` twice
+    moves to the Session tab where `Session: <uuid>` is shown (Tab does not
+    switch tabs). In short panes where the Session card scrolls (`↓`), press
+    `Down` until `Session:` scrolls into view. Always closes with `Escape`.
+    """
+    from .messaging import _herdr_text
+
+    _box_empty(pane, "讀取 /status", pane_agents.CODEX)
+    _type(pane, "/status")
+    deadline = time.monotonic() + STATUS_LIMIT
+    found = ""
+    try:
+        time.sleep(STATUS_DELAY)
+        for _ in range(2):
+            _run("pane", "send-keys", pane, "Right")
+            time.sleep(STATUS_KEY_DELAY)
+        scrolls = 0
+        while True:
+            screen = _herdr_text("pane", "read", "--source", "visible", "--format", "ansi", pane)
+            found = pane_agents.parse_codex_status_session(screen)
+            if found or time.monotonic() >= deadline:
+                break
+            if "↓" in screen and scrolls < 8:
+                _run("pane", "send-keys", pane, "Down")
+                scrolls += 1
+                time.sleep(STATUS_KEY_DELAY)
+                continue
+            time.sleep(STATUS_DELAY)
+    finally:
+        _run("pane", "send-keys", pane, "Escape")
+        time.sleep(min(POLL_SECONDS, 0.5))
+    return found
+
+
+def _still(
+    pane: str,
+    session: str,
+    kind: "pane_agents.Kind | str" = pane_agents.CLAUDE,
+    *,
+    allow_empty_session: bool = False,
+) -> None:
     """Right before typing: the pane still holds that conversation, stopped, with an empty box."""
+    expected = pane_agents.get_kind(kind) or pane_agents.CLAUDE
     agent = _agent(pane)
-    if agent.get("agent") != "claude" or _session(agent) != session:
+    current = _session(agent, pane)
+    if agent.get("agent") != expected.name or (
+        current != session and not (allow_empty_session and not current)
+    ):
         raise RestartError(f"窗格 {pane} 裡已經不是預期的那段對話;沒有再打字")
     if agent.get("agent_status") not in _STOPPED:
         raise RestartError(f"窗格 {pane} 又開始跑了;沒有再打字")
 
 
-def _box_empty(pane: str, what: str) -> None:
+def _box_empty(
+    pane: str, what: str, kind: "pane_agents.Kind | str" = pane_agents.CLAUDE,
+) -> None:
     from .messaging import _herdr_text
 
     screen = _herdr_text("pane", "read", "--source", "visible", "--format", "ansi", pane)
-    if not input_empty(screen):
+    if not input_empty(screen, pane_agents._kind_name(kind)):
         raise RestartError(f"窗格 {pane} 的輸入框有還沒送出的字;沒有{what}")
 
 
 def restart(pane: str, session: str, thread: str) -> None:
     agent = _wait_stopped(pane, TURN_LIMIT)
-    if agent.get("agent") != "claude" or _session(agent) != session:
-        raise RestartError(f"窗格 {pane} 裡已經不是寫交接的那段對話;沒有清空")
-    # 等的這段時間裡,這條線可能已經被別的 session 接走
-    _require_pending(thread)
-    _box_empty(pane, "清空,請自己 /clear")
-    _still(pane, session)
-    _type(pane, CLEAR)
+    kind = pane_agents.get_kind(str(agent.get("agent") or ""))
+    if kind is None:
+        raise RestartError(f"窗格 {pane} 裡已經不是支援的 agent;沒有清空")
+    try:
+        pickup = kind.pickup_text(thread)
+    except ValueError as exc:
+        raise RestartError(str(exc)) from exc
+
+    codex_probe = kind == pane_agents.CODEX and session == PROBE_SESSION
+    if codex_probe:
+        _require_pending(thread)
+        session = _codex_status_session(pane)
+        if not session:
+            raise RestartError(f"窗格 {pane} 讀不到 Codex 的 session id;沒有清空")
+    else:
+        if _session(agent, pane) != session:
+            raise RestartError(f"窗格 {pane} 裡已經不是寫交接的那段對話;沒有清空")
+        # 等的這段時間裡,這條線可能已經被別的 session 接走
+        _require_pending(thread)
+
+    _box_empty(pane, f"清空,請自己 {kind.new_command}", kind)
+    _still(pane, session, kind, allow_empty_session=codex_probe)
+    _type(pane, kind.new_command)
+
     deadline = time.monotonic() + STEP_LIMIT
     fresh = ""
+    probed_fresh = False
     while True:
-        # 讀失敗(空字串)不算換新:不然 /clear 沒生效也會接著打 pickup
-        now = _session(_agent(pane))
+        # 讀失敗(空字串)不算換新:不然清空指令沒生效也會接著打 pickup
+        now_agent = _agent(pane)
+        now = _session(now_agent, pane)
         if now and now != session:
             fresh = now
             break
+        if (
+            not now
+            and kind == pane_agents.CODEX
+            and now_agent.get("agent") == kind.name
+            and now_agent.get("agent_status") in _STOPPED
+        ):
+            probed = _codex_status_session(pane)
+            if probed and probed != session:
+                fresh = probed
+                probed_fresh = True
+                break
         if time.monotonic() > deadline:
-            raise RestartError(f"窗格 {pane} 打了 {CLEAR} 但對話沒有換新;沒有接著 pickup")
+            raise RestartError(
+                f"窗格 {pane} 打了 {kind.new_command} 但對話沒有換新;沒有接著 pickup"
+            )
         time.sleep(POLL_SECONDS)
     _wait_stopped(pane, STEP_LIMIT)
     # 清空後使用者可能馬上開始打字:草稿會跟 pickup 黏成同一則送出
-    _box_empty(pane, f"打 {PICKUP},請自己接手")
-    _still(pane, fresh)
-    _type(pane, pickup_command(thread))
+    _box_empty(pane, f"打 {pickup},請自己接手", kind)
+    _still(pane, fresh, kind, allow_empty_session=probed_fresh)
+    _type(pane, pickup)
 
 
 def run_detached(args: list[str]) -> int:

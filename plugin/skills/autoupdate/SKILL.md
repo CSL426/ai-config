@@ -2,7 +2,7 @@
 name: autoupdate
 description: 查這台機器每晚排程(自動更新 acg 與各家 AI CLI、上傳記憶)的設定與昨晚結果
 disable-model-invocation: true
-allowed-tools: Bash(acg autoupdate status), Bash(ai-config autoupdate status), Bash(acg update channel), Bash(ai-config update channel), Bash(acg memory autopush status), Bash(ai-config memory autopush status)
+allowed-tools: Bash(acg autoupdate status), Bash(ai-config autoupdate status), Bash(acg autoupdate restart-sessions status), Bash(ai-config autoupdate restart-sessions status), Bash(acg update channel), Bash(ai-config update channel), Bash(acg memory autopush status), Bash(ai-config memory autopush status)
 ---
 
 # autoupdate:查每天自動更新
@@ -51,5 +51,9 @@ Codex 自己不清舊版:獨立安裝版與 app-server daemon 每升一版就在
 
 沒啟用就照實說,啟用方式是 `acg autoupdate enable [時]`。不要替使用者決定時間,也不要
 自己去啟用或執行 `run`,那會真的下載並替換這台的工具。
+
+若使用者希望每晚更新工具後自動重開本機 herdr 裡跑著舊版的 idle 窗格，可透過
+`acg autoupdate restart-sessions enable|disable|status` 開關（預設關閉；開啟時會在每晚
+`autoupdate` 完成後接著跑 `acg agents restart --stale`，細節見 `/acg:agents`）。一樣不要替使用者自行開啟。
 
 引數:`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

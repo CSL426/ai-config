@@ -14,6 +14,7 @@ import re
 import sys
 from pathlib import Path
 
+from . import pane_agents
 from .paths import CLAUDE_HOME
 
 # 第一則就提醒:這個專案還沒有取名的長期 session;已經有的話,聊到第幾則還沒取名再提醒
@@ -139,7 +140,7 @@ def sync_herdr(value: dict) -> None:
     from .messaging import _herdr
 
     agent = ((_herdr("agent", "get", pane, timeout=5.0) or {}).get("result") or {}).get("agent")
-    if not isinstance(agent, dict) or agent.get("agent") != "claude":
+    if not isinstance(agent, dict) or pane_agents.get_kind(str(agent.get("agent") or "")) is None:
         return
     target = herdr_name(name)
     if not target or agent.get("name") == target:
@@ -173,26 +174,28 @@ def valid(name: str) -> str:
 
 
 def rename_now(pane: str, session: str, name: str) -> None:
-    """The detached half: once the turn ends, type /rename and name the pane."""
+    """The detached half: once the turn ends, type /rename (when supported) and name the pane."""
     from . import handoff_restart as hr
     from .messaging import _herdr
 
     agent = hr._wait_stopped(pane, hr.TURN_LIMIT)
-    if agent.get("agent") != "claude" or hr._session(agent) != session:
+    kind = pane_agents.get_kind(str(agent.get("agent") or ""))
+    if kind is None or hr._session(agent, pane) != session:
         raise hr.RestartError(f"窗格 {pane} 裡已經不是要取名的那段對話;沒有改名")
-    hr._box_empty(pane, "改名,請自己 /rename")
-    hr._still(pane, session)
-    hr._type(pane, f"/rename {name}")
+    hr._box_empty(pane, "改名,請自己 /rename", kind)
+    hr._still(pane, session, kind)
+    if kind in (pane_agents.CLAUDE, pane_agents.CODEX):
+        hr._type(pane, f"/rename {name}")
     target = herdr_name(name)
     if not target:
         hr.report_failure(
             COMMAND,
-            f"「{name}」沒有 herdr 能用的字元(只收英文小寫、數字、_、-);Claude 的名稱已改,窗格名稱沒動",
+            f"「{name}」沒有 herdr 能用的字元(只收英文小寫、數字、_、-);對話名稱已改,窗格名稱沒動",
             notify=False,
         )
         return
     if not _renamed(_herdr("agent", "rename", pane, target, timeout=10.0)):
-        raise hr.RestartError(f"Claude 的名稱已改,但 herdr 沒接受窗格 {pane} 的名稱 {target}")
+        raise hr.RestartError(f"對話名稱已改,但 herdr 沒接受窗格 {pane} 的名稱 {target}")
 
 
 COMMAND = "__session-rename"
@@ -206,10 +209,12 @@ def schedule(name: str) -> str:
     if not pane:
         return ""
     agent = hr._agent(pane)
-    if agent.get("agent") != "claude" or not hr._session(agent):
+    kind = pane_agents.get_kind(str(agent.get("agent") or ""))
+    session = hr._session(agent, pane) if kind is not None else ""
+    if kind is None or not session:
         return ""
     hr._take_lock(pane)
-    return hr.spawn([COMMAND, pane, hr._session(agent), name], pane)
+    return hr.spawn([COMMAND, pane, session, name], pane)
 
 
 def run_detached(args: list[str]) -> int:
