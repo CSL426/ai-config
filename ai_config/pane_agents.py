@@ -30,10 +30,10 @@ QUIET_POLLS = 2
 
 _ENV_ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 _UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
-_CODEX_STATUS_SESSION = re.compile(
-    rf"(?:^|[│┃|›]\s*|\s)Session(?:\s+ID)?\s*:[\s│┃|]*({_UUID})\b",
-    re.IGNORECASE | re.MULTILINE,
+_CODEX_STATUS_LABEL = re.compile(
+    r"(?:^|[│┃|›]\s*|\s)Session(?:\s+ID)?\s*:", re.IGNORECASE | re.MULTILINE,
 )
+_UUID_PREFIX = re.compile(_UUID, re.IGNORECASE)
 _SEMVER = re.compile(r"\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)\b")
 _CODEX_EXE_VERSION = re.compile(
     r"(?:^|[/\\])releases[/\\](\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)*?)"
@@ -211,8 +211,14 @@ def parse_codex_status_session(screen: str) -> str:
     from . import messaging
 
     plain = messaging._strip_ansi(screen)
-    matches = _CODEX_STATUS_SESSION.findall(plain)
-    return matches[-1].lower() if matches else ""
+    found = ""
+    for label in _CODEX_STATUS_LABEL.finditer(plain):
+        # 窄窗格會把 UUID 折成好幾行(實測):去掉空白與框線再從標籤後面接起來
+        compact = re.sub(r"[\s│┃|]+", "", plain[label.end():label.end() + 400])
+        match = _UUID_PREFIX.match(compact)
+        if match:
+            found = match.group(0)
+    return found.lower()
 
 
 def _is_proc_available(proc_root: Path) -> bool:
@@ -544,82 +550,62 @@ def resolve_codex_pane(
     fallback_pane: str = "",
     cwd: "Path | None" = None,
 ) -> str:
-    """Resolve the herdr pane hosting `codex_thread`, immune to shared app-server HERDR_PANE_ID.
+    """Find the herdr pane whose Codex is running this tool call; '' when not sure.
 
-    Codex 0.174+ runs tool commands through one shared `codex app-server` daemon
-    that inherits `HERDR_PANE_ID` from whichever Codex pane booted it first.
-    Never guesses when multiple Codex panes remain ambiguous; returns '' instead.
+    Codex 0.174+ runs tool commands under one shared `codex app-server`
+    daemon, which keeps `HERDR_PANE_ID` from whichever Codex pane started it
+    first, so that variable is only a fallback. The caller is in the middle
+    of a tool call, so its pane is `working` and its directory contains the
+    tool's cwd. A `codex resume <id>` cmdline only narrows ties: it stays the
+    same after `/new` (verified 2026-12-08). herdr's agent_session for Codex
+    can belong to another pane and is not used. Callers that act on the
+    answer confirm the thread with `/status` first.
     """
-    from . import messaging
+    from . import pane_driver
 
     target = codex_thread.strip().lower()
     if not target:
         return fallback_pane
-    listed = messaging._herdr("agent", "list", timeout=10.0)
+    listed = pane_driver.call("agent", "list", timeout=10.0)
     raw_agents = (listed or {}).get("result", {}).get("agents")
     if not isinstance(raw_agents, list):
         return ""
 
-    codex_panes: list[tuple[str, dict, int | None, str, str]] = []
+    codex_panes: dict[str, dict] = {}
     for agent in raw_agents:
         if not isinstance(agent, dict) or agent.get("agent") != CODEX.name:
             continue
         pane_id = str(agent.get("pane_id") or "").strip()
-        if not pane_id:
-            continue
-        pid = pane_pid(pane_id, CODEX)
-        cmd_sid = codex_cmdline_session(pid)
-        herdr_sid = herdr_session_id(agent).lower()
-        codex_panes.append((pane_id, agent, pid, cmd_sid, herdr_sid))
-
-    # 1. OS-level exact match from `codex resume <uuid>` in /proc/<pid>/cmdline.
-    cmdline_hits = [p for p, _a, _pid, cmd_sid, _h in codex_panes if cmd_sid == target]
-    if len(cmdline_hits) == 1:
-        return cmdline_hits[0]
-    if len(cmdline_hits) > 1:
-        return ""
+        if pane_id:
+            codex_panes[pane_id] = agent
 
     try:
         target_cwd = (cwd or Path.cwd()).resolve()
     except OSError:
-        target_cwd = None
-
-    # 2. The caller is executing a tool call right now, so its own pane is `working`.
-    # Do not exclude panes whose launch cmdline had an older `resume <old>` (after `/new`,
-    # cmdline keeps the original UUID), and do not trust contaminated `herdr:codex` ids.
-    working = [(p, a, pid, h) for p, a, pid, _cmd, h in codex_panes if a.get("agent_status") == "working"]
-    if len(working) == 1:
-        return working[0][0]
-    if len(working) > 1:
-        if target_cwd is not None:
-            scored = [(d, p) for p, a, _pid, _h in working if (d := _cwd_match_depth(a, target_cwd)) >= 0]
-            if scored:
-                top = max(d for d, _p in scored)
-                best = [p for d, p in scored if d == top]
-                if len(best) == 1:
-                    return best[0]
         return ""
 
-    # 3. Verified herdr_session match (rollout cwd == pane cwd) when no pane is working.
-    herdr_hits = [
-        p for p, a, pid, _cmd, h in codex_panes
-        if h == target and verify_codex_session_cwd(target, a, pid)[0]
-    ]
-    if len(herdr_hits) == 1:
-        return herdr_hits[0]
+    def deepest(candidates: "dict[str, dict]") -> list[str]:
+        scored = [(d, p) for p, a in candidates.items() if (d := _cwd_match_depth(a, target_cwd)) >= 0]
+        if not scored:
+            return []
+        top = max(d for d, _p in scored)
+        return [p for d, p in scored if d == top]
 
-    # 4. Unambiguous fallback pane (e.g. manual shell run with CODEX_THREAD_ID set).
-    pane_map = {p: a for p, a, _pid, _cmd, _h in codex_panes}
-    if fallback_pane and fallback_pane in pane_map:
-        if len(codex_panes) == 1:
-            return fallback_pane
-        if target_cwd is not None:
-            scored = [(d, p) for p, a in pane_map.items() if (d := _cwd_match_depth(a, target_cwd)) >= 0]
-            if scored:
-                top = max(d for d, _p in scored)
-                best = [p for d, p in scored if d == top]
-                if best == [fallback_pane]:
-                    return fallback_pane
+    working = {p: a for p, a in codex_panes.items() if a.get("agent_status") == "working"}
+    inside = {p: a for p, a in working.items() if _cwd_match_depth(a, target_cwd) >= 0}
+    if len(inside) == 1:
+        return next(iter(inside))
+    if len(inside) > 1:
+        hits = [p for p in inside if codex_cmdline_session(pane_pid(p, CODEX)) == target]
+        if len(hits) == 1:
+            return hits[0]
+        best = deepest(inside)
+        return best[0] if len(best) == 1 else ""
+
+    # 沒有任何 working 的窗格在這個目錄裡(例如手動在 shell 帶著 CODEX_THREAD_ID 執行):
+    # 只接受唯一包含這個目錄的 fallback 窗格
+    if fallback_pane and fallback_pane in codex_panes and deepest(codex_panes) == [fallback_pane]:
+        return fallback_pane
     return ""
 
 

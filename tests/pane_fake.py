@@ -247,6 +247,14 @@ class FakeHerdr:
         return err("unsupported")
 
 
+def next_id(session: str) -> str:
+    """A new conversation id of the same shape (Codex ids must stay UUIDs)."""
+    try:
+        return f"{session[:-4]}{(int(session[-4:], 16) + 1) % 0x10000:04x}"
+    except ValueError:
+        return f"{session}-new"
+
+
 def default_submit(fake: FakeHerdr, pane: Pane, line: str) -> None:
     """What an Enter does by default: agents run slash commands, shells start agents."""
     if pane.kind is None:
@@ -280,7 +288,7 @@ def default_submit(fake: FakeHerdr, pane: Pane, line: str) -> None:
         pane.overlay = 0
         return
     if line in ("/new", "/clear"):
-        pane.real = f"{pane.real}-new"
+        pane.real = next_id(pane.real)
         if pane.kind != "codex" or pane.session:
             pane.session = pane.real
         return
@@ -342,3 +350,43 @@ def install(monkeypatch, clock: "Clock | None" = None) -> FakeHerdr:
         ),
     )
     return fake
+
+
+def route_driver_through_messaging(monkeypatch) -> None:
+    """For tests written against messaging's herdr wrappers: send pane_driver's executor to them.
+
+    A wrapper the test did not replace answers as if herdr were not installed,
+    so nothing reaches a real herdr and the wrappers cannot call each other in a loop.
+    """
+    from ai_config import messaging, pane_driver
+
+    originals = {name: getattr(messaging, name) for name in ("_herdr", "_herdr_run", "_herdr_text")}
+    # 窗格鎖的鍵值要知道 herdr socket;給一個固定的,就不會多問一次 session list
+    monkeypatch.setenv("HERDR_SOCKET_PATH", SOCKET)
+
+    def stub(name: str):
+        current = getattr(messaging, name)
+        return None if current is originals[name] else current
+
+    def run(*args: str, timeout: float = 30.0, machine: str = "", socket_path: str = ""):
+        remote = {"machine": machine} if machine else {}
+        head = tuple(args[:2])
+        if head in {("pane", "send-text"), ("pane", "send-keys"), ("agent", "start")}:
+            typed = stub("_herdr_run")
+            if typed is None:
+                return -1, "", "herdr not found"
+            code, out = typed(*args, timeout=timeout, **remote)
+            return code, out, ""
+        if head == ("pane", "read"):
+            read = stub("_herdr_text")
+            if read is None:
+                return -1, "", "herdr not found"
+            out = read(*args, **remote)
+            return (0, out, "") if out else (1, "", "")
+        query = stub("_herdr")
+        if query is None:
+            return -1, "", "herdr not found"
+        answer = query(*args, timeout=timeout, **remote)
+        return (0, json.dumps(answer), "") if answer is not None else (-1, "", "")
+
+    monkeypatch.setattr(pane_driver, "run", run)

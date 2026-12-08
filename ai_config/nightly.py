@@ -21,7 +21,8 @@ from . import autopush, paths
 FEATURES = ("autopush", "autoupdate", "repos")
 _LABELS = {"autopush": "每天自動上傳記憶", "autoupdate": "每天自動更新", "repos": "每晚同步 git repo"}
 _PUSH_TIMEOUT = 900
-_RESTART_TIMEOUT = 900
+# 要比 agents_restart.RESTART_BUDGET 長:砍在 /exit 與接回之間會留下空 shell
+_RESTART_TIMEOUT = 1800
 _REPOS_TIMEOUT = 1800
 
 

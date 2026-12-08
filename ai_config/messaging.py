@@ -44,7 +44,7 @@ from typing import Self, cast
 
 from .paths import HOME
 from .processes import pid_alive
-from .subproc import NATIVE, UTF8
+from .subproc import NATIVE
 
 SOCKET = Path("app-server-control") / "app-server-control.sock"
 
@@ -411,23 +411,10 @@ def _lock_holder(path: Path) -> int:
 
 
 def _herdr_socket() -> str:
-    """The socket of the herdr session herdr's own CLI talks to.
+    """The socket of the herdr session herdr's own CLI talks to (see pane_driver.socket)."""
+    from . import pane_driver
 
-    HERDR_SOCKET_PATH wins over HERDR_SESSION, which wins over the default
-    session (checked against herdr 0.9.3). Empty when it cannot be told.
-    """
-    explicit = os.environ.get("HERDR_SOCKET_PATH", "").strip()
-    if explicit:
-        return explicit
-    wanted = os.environ.get("HERDR_SESSION", "").strip()
-    listed = _herdr("session", "list", "--json", timeout=5.0)
-    sessions = (listed or {}).get("sessions")
-    for session in sessions if isinstance(sessions, list) else []:
-        if not isinstance(session, dict):
-            continue
-        if (session.get("name") == wanted) if wanted else session.get("default"):
-            return str(session.get("socket_path") or "")
-    return ""
+    return pane_driver.socket()
 
 
 def _herdr_pane(pid: int, socket_path: str) -> str:
@@ -550,30 +537,11 @@ def _herdr(
 
     machine runs it against a saved SSH machine's server instead of this one.
     socket_path selects a local server independently of the caller's session.
+    The executor itself lives in pane_driver; this keeps the lenient form for listings.
     """
-    binary = shutil.which("herdr")
-    if binary is None:
-        return None
-    target = ["--machine", machine] if machine else []
-    env = {**os.environ, "HERDR_SOCKET_PATH": socket_path} if socket_path else None
-    try:
-        done = subprocess.run(
-            # herdr 的輸出一律是 UTF-8;照系統語系解碼的話 Windows 上中文會亂掉
-            [binary, *target, *args], capture_output=True, text=True, encoding="utf-8",
-            # 遠端機器走 SSH:要問密碼或主機金鑰時不能卡在終端機上
-            stdin=subprocess.DEVNULL, env=env,
-            errors="replace", timeout=timeout, check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    for text in (done.stdout, done.stderr):
-        try:
-            value = json.loads(text)
-        except ValueError:
-            continue
-        if isinstance(value, dict):
-            return value
-    return None
+    from . import pane_driver
+
+    return pane_driver.call(*args, timeout=timeout, machine=machine, socket_path=socket_path)
 
 
 def herdr_peers(machine: str = "") -> list:
@@ -611,17 +579,12 @@ def _herdr_agents(machine: str = "") -> "list | None":
 
 def herdr_machines() -> list:
     """Labels of the enabled SSH machines saved in this herdr (`herdr machine add`)."""
-    binary = shutil.which("herdr")
-    if binary is None:
-        return []
+    from . import pane_driver
+
+    code, out, _err = pane_driver.run("machine", "list", "--json", timeout=10)
     try:
-        done = subprocess.run(
-            [binary, "machine", "list", "--json"], capture_output=True, text=True,
-            stdin=subprocess.DEVNULL,
-            encoding="utf-8", errors="replace", timeout=10, check=False,
-        )
-        saved = json.loads(done.stdout) if done.returncode == 0 else []
-    except (OSError, subprocess.SubprocessError, ValueError):
+        saved = json.loads(out) if code == 0 else []
+    except ValueError:
         return []
     return [
         str(entry["label"]) for entry in saved if isinstance(saved, list)
@@ -949,6 +912,7 @@ _OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _CSI = re.compile(r"\x1b\[([0-9:;<=>?]*)([ -/]*)([@-~])")
 _BOX_RULE = re.compile(r"^[─━═]{4,}(?:\s+.+\s+[─━═]+)?$")
 _CODEX_FOOTER = re.compile(r"(?:·.*\b\d+%\s*left\b|\?\s+for\s+shortcuts\b)", re.IGNORECASE)
+_CODEX_FOOTER_TAIL = re.compile(r"(?:\b\d+%\s*left\b|\?\s+for\s+shortcuts\b|←\s*for\s+agents\b)", re.IGNORECASE)
 
 
 def _apply_sgr(params: str, dim: bool, muted: bool) -> "tuple[bool, bool]":
@@ -1084,10 +1048,31 @@ def _codex_input_state(
     marker = next(m for m in markers if prompt_line.startswith(m))
     box = [prompt_line[len(marker):]]
     for i in range(start + 1, len(clean_lines)):
-        if _CODEX_FOOTER.search(raw_lines[i]):
+        if _codex_footer_starts(raw_lines, i):
             break
         box.append(clean_lines[i])
     return "draft" if any(part.strip() for part in box) else "empty"
+
+
+def _codex_footer_starts(raw_lines: list[str], i: int) -> bool:
+    """Whether Codex's status footer begins at line i.
+
+    A narrow pane wraps the footer, so its first line may hold only
+    `<model> · Context` or `<model> · /some/pa`: a ` · ` line counts when
+    the footer proper (`% left` or `? for shortcuts`) follows without a
+    blank line in between (verified 2026-12-08). The composer always ends
+    in a blank padding line, so a draft line is never directly followed by it.
+    """
+    if _CODEX_FOOTER.search(raw_lines[i]):
+        return True
+    if " · " not in raw_lines[i]:
+        return False
+    for j in range(i + 1, min(i + 4, len(raw_lines))):
+        if not raw_lines[j].strip():
+            return False
+        if _CODEX_FOOTER_TAIL.search(raw_lines[j]):
+            return True
+    return False
 
 
 def _ruled_input_state(
@@ -1141,60 +1126,16 @@ def input_empty(screen: str, tool: str = "claude") -> bool:
 
 def _herdr_run(*args: str, timeout: float = 30.0, machine: str = "") -> "tuple[int, str]":
     """Run one herdr CLI command; returns (-1, reason) on missing binary/timeout."""
-    binary = shutil.which("herdr")
-    if binary is None:
-        return -1, "herdr not found"
-    target = ["--machine", machine] if machine else []
-    try:
-        done = subprocess.run(
-            [binary, *target, *args], capture_output=True, text=True, **UTF8,
-            stdin=subprocess.DEVNULL, timeout=timeout, check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return -1, "timeout"
-    except (OSError, subprocess.SubprocessError) as exc:
-        return -1, str(exc)
-    return done.returncode, (done.stdout + done.stderr).strip()
+    from . import pane_driver
+
+    code, out, err = pane_driver.run(*args, timeout=timeout, machine=machine)
+    return code, (out + err).strip()
 
 
 def _herdr_error(output: str) -> str:
-    try:
-        data = json.loads(output)
-    except ValueError:
-        return output[:200]
-    if isinstance(data, dict) and isinstance(data.get("error"), dict):
-        err = data["error"]
-        return str(err.get("message") or err.get("code") or output[:200])
-    return output[:200]
+    from . import pane_driver
 
-
-def _check_herdr_box(peer: Peer, remote: dict) -> None:
-    screen = _herdr_text(
-        "pane", "read", "--source", "visible", "--format", "ansi", peer.id, **remote,
-    )
-    if not screen.strip():
-        raise MessagingError(f"讀不到 {peer.label} 的畫面,無法確認輸入框是否空白;沒有送出")
-    state = _input_state(screen, peer.tool)
-    if state == "draft":
-        raise MessagingError(f"{peer.label} 的輸入框裡有還沒送出的草稿;沒有送出,免得黏在草稿後面")
-    if state == "no_prompt":
-        raise MessagingError(f"在 {peer.label} 的畫面找不到輸入框(可能在選單或確認畫面);沒有送出")
-
-
-def _type_herdr(peer: Peer, body: str, remote: dict) -> None:
-    where = f"{peer.machine} 的 herdr(或連過去的 SSH)" if peer.machine else "herdr(herdr status)"
-    code, output = _herdr_run("pane", "send-text", peer.id, body, timeout=30.0, **remote)
-    if code < 0:
-        raise MessagingError(f"{where} 沒有回應;訊息可能已經送到,重送前先看對方畫面")
-    if code != 0:
-        raise MessagingError(f"herdr:{_herdr_error(output) or f'send-text exit {code}'}")
-    # agy 打字時會跳出斜線選單,太快按 Enter 會被吃掉(實測 0.5 秒不夠,要 1.2 秒)
-    time.sleep(ENTER_DELAY)
-    code, output = _herdr_run("pane", "send-keys", peer.id, "Enter", timeout=30.0, **remote)
-    if code < 0:
-        raise MessagingError(f"{where} 沒有回應;訊息可能已經送到,重送前先看對方畫面")
-    if code != 0:
-        raise MessagingError(f"herdr:{_herdr_error(output) or f'send-keys exit {code}'}")
+    return pane_driver.error_text(output)
 
 
 def _wait_herdr_reply(peer: Peer, body: str, tag: str, wait: float, remote: dict) -> str:
@@ -1237,27 +1178,18 @@ def _wait_herdr_reply(peer: Peer, body: str, tag: str, wait: float, remote: dict
 
 def send_herdr(peer: Peer, body: str, tag: str, wait: float) -> str:
     """Have herdr type the message into the agent's pane; with wait, read its reply."""
+    from . import pane_driver
+
     remote = {"machine": peer.machine} if peer.machine else {}
-    now = (_herdr("agent", "get", peer.id, timeout=10.0, **remote) or {}).get("result", {})
-    agent = now.get("agent") if isinstance(now, dict) else None
-    # 不管有沒有 --wait 都要確認窗格裡還是原本的 agent:agent 離開回到 shell 後,
-    # shell 的 ❯ / > 提示字元會長得像空輸入框,直接打字會把訊息當指令執行
-    if not isinstance(agent, dict):
-        raise MessagingError(f"讀不到 {peer.label} 現在的狀態(窗格可能已沒有 agent);沒有送出")
-    kind = str(agent.get("agent", ""))
-    if kind != peer.tool:
-        raise MessagingError(
-            f"{peer.label} 窗格現在不是 {peer.tool}(目前為 {kind or '未知'});沒有送出"
+    try:
+        # 打字前在窗格鎖裡重新確認:agent 還在(回到 shell 後 ❯ / > 提示字元會像空輸入框)、
+        # 是同一種、沒停在確認畫面、輸入框是空的。沒加 --wait 的訊息可以排進忙碌中的 agent;
+        # 加了 --wait 就不行,否則會把正在跑的那一輪當成回覆
+        pane_driver.type_into_agent(
+            peer.id, peer.tool, "", body, allow_working=wait <= 0, machine=peer.machine,
         )
-    status = str(agent.get("agent_status", ""))
-    if wait > 0 and status == "working":
-        # 列表的狀態可能已經舊了:送之前再問一次。打進忙碌中的終端機會排隊,
-        # --wait 卻可能把正在跑的那一輪當成回覆
-        raise MessagingError(f"{peer.label} 正在忙;等它停下再送,或不加 --wait")
-    if status == "blocked":
-        raise MessagingError(f"{peer.label} 停在確認或問題畫面,先在 herdr 裡處理")
-    _check_herdr_box(peer, remote)
-    _type_herdr(peer, body, remote)
+    except pane_driver.PaneError as exc:
+        raise MessagingError(f"{peer.label}:{exc}") from exc
     if wait <= 0:
         return ""
     return _wait_herdr_reply(peer, body, tag, wait, remote)
@@ -1279,20 +1211,9 @@ def _through_pane(peer: Peer, target: str, wait: float) -> bool:
 
 
 def _herdr_text(*args: str, machine: str = "") -> str:
-    binary = shutil.which("herdr")
-    if binary is None:
-        return ""
-    target = ["--machine", machine] if machine else []
-    try:
-        done = subprocess.run(
-            [binary, *target, *args], capture_output=True, text=True, encoding="utf-8",
-            # 遠端機器走 SSH:要問密碼或主機金鑰時不能卡在終端機上
-            stdin=subprocess.DEVNULL,
-            errors="replace", timeout=30, check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return done.stdout if done.returncode == 0 else ""
+    from . import pane_driver
+
+    return pane_driver.text(*args, machine=machine)
 
 
 def send(
