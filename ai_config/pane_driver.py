@@ -60,7 +60,7 @@ _EXIT_HINT = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 _CODEX_NEW_PROMPT = "where should the new conversation run?"
-_CODEX_NEW_CURRENT_WORKTREE = re.compile(r"›\s*1\.\s*use current git worktree\b", re.IGNORECASE)
+_CODEX_NEW_CURRENT_WORKTREE = re.compile(r"›\s*1\.\s*use\s+current\s+git\s+worktree\b", re.IGNORECASE)
 
 
 class PaneError(Exception):
@@ -506,7 +506,8 @@ def confirm_codex_new_picker(pane: str, pid: int) -> bool:
     from . import messaging
 
     with pane_lock(pane):
-        plain = messaging._strip_ansi(screen(pane))
+        # 窄窗格會把題目折成兩行(實測):比對前把空白併起來
+        plain = " ".join(messaging._strip_ansi(screen(pane)).split())
         if _CODEX_NEW_PROMPT not in plain.lower():
             return False
         if not _CODEX_NEW_CURRENT_WORKTREE.search(plain):

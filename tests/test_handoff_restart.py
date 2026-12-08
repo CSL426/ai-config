@@ -404,3 +404,13 @@ def test_agy_restart_uses_live_presence_lock_even_when_herdr_agent_session_stays
     hr.restart("w1:p1H", stale, "agy-thread")
 
     assert fake.typed_lines() == ["/clear", pane_agents.AGY.pickup_text("agy-thread")]
+
+
+def test_codex_new_picker_is_recognised_when_a_narrow_pane_wraps_it(fake: pane_fake.FakeHerdr) -> None:
+    pane = fake.add("w1:p2", kind="codex", real=OLD)
+    pane.screen_override = lambda _p: (
+        "  Where should the new\n  conversation run?\n"
+        "› 1. Use current Git\n     worktree\n  2. Create new Git worktree\n  enter select · esc back\n"
+    )
+    assert pane_driver.confirm_codex_new_picker("w1:p2", pane.pid) is True
+    assert fake.keys == [("w1:p2", "Enter")]
