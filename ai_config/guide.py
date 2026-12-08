@@ -70,7 +70,8 @@ project, status, pull, push, and sync.
 | `agy/` | Antigravity | `~/.gemini/antigravity-cli/`, skills to `~/.gemini/config/skills/` |
 
 For Claude, the managed set is `CLAUDE.md`, `settings.json`, `mcp.json`,
-`statusline.sh`, and the `rules/ agents/ commands/ skills/` directories.
+`statusline.sh`, `keybindings.json`, and the `rules/ agents/ commands/ skills/`
+directories.
 
 Codex's `~/.codex/AGENTS.md` gets Claude's instructions. `apply` makes it a
 link to `~/.claude/CLAUDE.md` when the data repo has no `codex/AGENTS.md` of
