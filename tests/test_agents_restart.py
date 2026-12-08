@@ -30,6 +30,9 @@ def _fast_and_isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(agents_restart, "IDLE_CHECK_DELAY", 0.0)
     monkeypatch.setattr(agents_restart, "POLL_SECONDS", 0.0)
     monkeypatch.setattr(agents_restart.time, "sleep", lambda s: None)
+    monkeypatch.setattr(agents_restart, "_process_info", lambda pane: {})
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    monkeypatch.delenv("CODEX_SESSION_ID", raising=False)
     monkeypatch.setattr(hr, "POLL_SECONDS", 0.0)
     monkeypatch.setattr(hr, "STATUS_DELAY", 0.0)
     monkeypatch.setattr(hr, "STATUS_KEY_DELAY", 0.0)
@@ -168,30 +171,43 @@ def test_restart_claude_with_rc_preserves_session_and_bridge_and_banner(
 
 
 def test_restart_codex_preserves_codex_home_and_sqlite_home_via_status_probe(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sid = "019a0000-0000-7000-8000-000000000099"
+    proj = tmp_path / "repo"
+    proj.mkdir()
+    codex_home = tmp_path / ".codex-work"
+    sqlite_home = tmp_path / ".codex"
+    sessions_dir = codex_home / "sessions" / "2026" / "12" / "08"
+    sessions_dir.mkdir(parents=True)
+    (sessions_dir / f"rollout-2026-12-08T17-00-00-{sid}.jsonl").write_text(
+        f'{{"type":"session_meta","payload":{{"id":"{sid}","cwd":"{proj.as_posix()}"}}}}\n',
+        encoding="utf-8",
+    )
+
+    pane_done = {"agent": "codex", "agent_status": "done", "cwd": str(proj)}
     agent_states = iter([
-        {"agent": "codex", "agent_status": "idle"},
-        {"agent": "codex", "agent_status": "idle"},
-        {"agent": "codex", "agent_status": "done"},
-        {"agent": "codex", "agent_status": "done"},
-        {"agent": "codex", "agent_status": "working"},
-        {"agent": "codex", "agent_status": "idle"},
-        {"agent": "codex", "agent_status": "idle"},
-        {"agent": "codex", "agent_status": "idle"},
+        # Background panes in herdr report agent_status="done" while still running at prompt.
+        pane_done,
+        pane_done,
+        # Still shutting down as "done" must NOT be mistaken for exited; wait until {}.
+        pane_done,
+        {},
+        {},
+        {"agent": "codex", "agent_status": "working", "cwd": str(proj)},
+        pane_done,
+        pane_done,
+        pane_done,
     ])
     typed: list[str] = []
 
-    monkeypatch.setattr(hr, "_agent", lambda pane: next(agent_states, {
-        "agent": "codex", "agent_status": "idle",
-    }))
+    monkeypatch.setattr(hr, "_agent", lambda pane: next(agent_states, pane_done))
     monkeypatch.setattr(pane_agents, "pane_pid", lambda pane, kind: 404)
     monkeypatch.setattr(
         pane_agents, "codex_env",
-        lambda pid: {
-            "CODEX_HOME": "/home/user/.codex-work",
-            "CODEX_SQLITE_HOME": "/home/user/.codex",
+        lambda pid, **k: {
+            "CODEX_HOME": str(codex_home),
+            "CODEX_SQLITE_HOME": str(sqlite_home),
         },
     )
     monkeypatch.setattr(hr, "_codex_status_session", lambda pane: sid)
@@ -205,8 +221,43 @@ def test_restart_codex_preserves_codex_home_and_sqlite_home_via_status_probe(
     assert outcome.status == "restarted"
     assert typed == [
         "/exit",
-        f"CODEX_HOME=/home/user/.codex-work CODEX_SQLITE_HOME=/home/user/.codex command codex resume {sid}",
+        pane_agents.CODEX.resume_command(sid, home=str(codex_home), sqlite_home=str(sqlite_home)),
     ]
+
+
+def test_wait_for_exit_waits_past_done_and_until_shell_is_foreground(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agents = iter([
+        {"agent": "codex", "agent_status": "done"},
+        {},
+        {},
+    ])
+    infos = iter([
+        {
+            "shell_pid": 100,
+            "foreground_process_group_id": 404,
+            "foreground_processes": [{"pid": 404, "name": "codex"}],
+        },
+        {
+            "shell_pid": 100,
+            "foreground_process_group_id": 100,
+            "foreground_processes": [{"pid": 100, "name": "bash"}],
+        },
+    ])
+    monkeypatch.setattr(hr, "_agent", lambda pane: next(agents, {}))
+    monkeypatch.setattr(agents_restart, "_process_info", lambda pane: next(infos, {}))
+
+    assert agents_restart._wait_for_exit("w1:p2", old_pid=404, timeout=5.0) is True
+    assert next(infos, "exhausted") == "exhausted"
+
+
+def test_ensure_not_bare_shell_does_not_type_into_running_done_agent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(hr, "_agent", lambda pane: {"agent": "codex", "agent_status": "done"})
+    monkeypatch.setattr(hr, "_type", lambda *a: pytest.fail("must not type into running agent"))
+    agents_restart._ensure_not_bare_shell("w1:p2", "command codex resume s1")
 
 
 def test_restart_skips_working_blocked_and_draft_panes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -442,3 +493,175 @@ def test_cli_restart_stale_targets_only_stale_panes(
     assert run_agents(["restart", "--stale", "--dry-run"]) == 0
     assert seen_targets == [["w1:p1"]]
     assert "將重開" in capsys.readouterr().out
+
+
+def test_restart_restores_herdr_agent_name_after_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+    before = {
+        "agent": "claude",
+        "name": "model-eval-benchmark-1",
+        "agent_status": "idle",
+        "agent_session": {"value": "cl-9"},
+    }
+    after = {"agent": "claude", "agent_status": "idle", "agent_session": {"value": "cl-9"}}
+    agent_states = iter([before, before, {}, {}, after, after, after, after])
+    renames: list[tuple] = []
+    monkeypatch.setattr(hr, "_agent", lambda pane: next(agent_states, after))
+    monkeypatch.setattr(pane_agents, "pane_pid", lambda pane, kind: 303)
+    monkeypatch.setattr(pane_agents, "claude_session_record", lambda pid: {"pid": pid, "sessionId": "cl-9"})
+    monkeypatch.setattr(hr, "_type", lambda pane, text: None)
+    monkeypatch.setattr(messaging, "_herdr_text", lambda *a: "─" * 20 + "\n❯\n" + "─" * 20 + "\n")
+    monkeypatch.setattr(
+        messaging, "_herdr",
+        lambda *args, **kw: renames.append(args) or {"result": {"ok": True}},
+    )
+
+    outcome = agents_restart.restart_pane("w1:p4")
+    assert outcome.status == "restarted"
+    assert renames == [("agent", "rename", "w1:p4", "model-eval-benchmark-1")]
+
+
+@pytest.mark.parametrize("bad_name", ["", "UpperCase", "-flag", "1starts-digit", "has space", "a" * 33])
+def test_restore_agent_name_ignores_invalid_herdr_names(
+    monkeypatch: pytest.MonkeyPatch, bad_name: str,
+) -> None:
+    assert agents_restart._valid_agent_name({"name": bad_name}) == ""
+    monkeypatch.setattr(messaging, "_herdr", lambda *a, **k: pytest.fail("must not rename invalid name"))
+    agents_restart._restore_agent_name("w1:p4", bad_name)
+
+
+def test_current_self_pane_uses_codex_resolver_when_codex_thread_env_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HERDR_PANE_ID", "w4:p4")
+    monkeypatch.delenv("HERDR_SOCKET_PATH", raising=False)
+    monkeypatch.setenv("CODEX_THREAD_ID", "019a0000-0000-7000-8000-000000000055")
+    monkeypatch.setattr(
+        pane_agents, "resolve_codex_pane",
+        lambda thread, fallback_pane="": "w1:p1G" if thread.endswith("0055") else "",
+    )
+    assert agents_restart._current_self_pane() == "w1:p1G"
+
+
+def test_agents_list_verifies_codex_rollout_cwd_and_marks_mismatch_as_question_mark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    sid_ok = "019a0000-0000-7000-8000-000000000101"
+    sid_bad = "019a0000-0000-7000-8000-000000000102"
+    sid_missing = "019a0000-0000-7000-8000-000000000103"
+    proj_a = tmp_path / "proj-a"
+    proj_b = tmp_path / "proj-b"
+    proj_a.mkdir()
+    proj_b.mkdir()
+    codex_home = tmp_path / ".codex"
+    sess_dir = codex_home / "sessions" / "2026" / "12" / "08"
+    sess_dir.mkdir(parents=True)
+    for sid, cwd in ((sid_ok, proj_a), (sid_bad, proj_b)):
+        (sess_dir / f"rollout-2026-12-08T17-00-00-{sid}.jsonl").write_text(
+            f'{{"type":"session_meta","payload":{{"id":"{sid}","cwd":"{cwd.as_posix()}"}}}}\n',
+            encoding="utf-8",
+        )
+
+    def fake_herdr(*args, **kw):
+        if args[:2] == ("agent", "list"):
+            return {"result": {"agents": [
+                {
+                    "pane_id": "w1:p1", "agent": "codex", "agent_status": "idle",
+                    "cwd": str(proj_a), "agent_session": {"value": sid_ok},
+                },
+                {
+                    "pane_id": "w4:p4", "agent": "codex", "agent_status": "idle",
+                    "cwd": str(proj_a), "agent_session": {"value": sid_bad},
+                },
+                {
+                    "pane_id": "w4:p5", "agent": "codex", "agent_status": "idle",
+                    "cwd": str(proj_a), "agent_session": {"value": sid_missing},
+                },
+                {
+                    "pane_id": "w4:p6", "agent": "codex", "agent_status": "idle",
+                    "cwd": str(proj_a),
+                },
+            ]}}
+        if args[:2] == ("pane", "list"):
+            return {"result": {"panes": []}}
+        return None
+
+    monkeypatch.setattr(messaging, "_herdr", fake_herdr)
+    monkeypatch.setattr(hr, "_type", lambda *a: pytest.fail("agents list must never type"))
+    monkeypatch.setattr(pane_agents, "pane_pid", lambda pane, kind: 500)
+    monkeypatch.setattr(pane_agents, "codex_env", lambda pid, **k: {"CODEX_HOME": str(codex_home)})
+    monkeypatch.setattr(pane_agents, "running_version", lambda kind, pid: "0.174.0")
+    monkeypatch.setattr(pane_agents, "installed_version", lambda kind: "0.174.0")
+    monkeypatch.setattr(pane_agents, "running_exe", lambda pid: "/bin/codex")
+    monkeypatch.setattr(pane_agents, "installed_exe", lambda kind: "/bin/codex")
+
+    items = agents_restart.list_pane_agents()
+    assert items is not None
+    assert [(i.pane, i.session_id) for i in items] == [
+        ("w1:p1", sid_ok),
+        ("w4:p4", "?"),
+        ("w4:p5", "?"),
+        ("w4:p6", ""),
+    ]
+    assert run_agents(["list"]) == 0
+    out = capsys.readouterr().out
+    assert sid_ok in out
+    assert sid_bad not in out
+    assert sid_missing not in out
+
+
+def test_restart_codex_falls_back_to_status_on_contaminated_herdr_session_and_refuses_double_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sid_wrong = "019a0000-0000-7000-8000-000000000201"
+    sid_real = "019a0000-0000-7000-8000-000000000202"
+    proj_here = tmp_path / "open-project"
+    proj_other = tmp_path / "other-project"
+    proj_here.mkdir()
+    proj_other.mkdir()
+    codex_home = tmp_path / ".codex"
+    sess_dir = codex_home / "sessions" / "2026" / "12" / "08"
+    sess_dir.mkdir(parents=True)
+    (sess_dir / f"rollout-2026-12-08T17-00-00-{sid_wrong}.jsonl").write_text(
+        f'{{"type":"session_meta","payload":{{"id":"{sid_wrong}","cwd":"{proj_other.as_posix()}"}}}}\n',
+        encoding="utf-8",
+    )
+    (sess_dir / f"rollout-2026-12-08T17-00-00-{sid_real}.jsonl").write_text(
+        f'{{"type":"session_meta","payload":{{"id":"{sid_real}","cwd":"{proj_here.as_posix()}"}}}}\n',
+        encoding="utf-8",
+    )
+
+    contaminated = {
+        "agent": "codex", "agent_status": "idle", "cwd": str(proj_here),
+        "agent_session": {"value": sid_wrong},
+    }
+    monkeypatch.setattr(pane_agents, "pane_pid", lambda pane, kind: 501)
+    monkeypatch.setattr(pane_agents, "codex_env", lambda pid, **k: {"CODEX_HOME": str(codex_home)})
+    monkeypatch.setattr(
+        messaging, "_herdr_text",
+        lambda *a: "› \x1b[2mAsk Codex to do anything\x1b[0m\n  gpt-5.4 · Context 95% left\n",
+    )
+
+    # 1. Dry-run flags mismatch and does NOT preview contaminated UUID.
+    monkeypatch.setattr(hr, "_agent", lambda pane: contaminated)
+    dry = agents_restart.restart_pane("w4:p4", dry_run=True)
+    assert dry.status == "dry_run" and "不符" in dry.detail and f"resume {sid_wrong}" not in dry.detail
+
+    # 2. Real restart falls back to /status, verifies rollout cwd matches, and resumes real UUID.
+    states = iter([contaminated, contaminated, {}, {}, contaminated, contaminated, contaminated])
+    typed: list[str] = []
+    monkeypatch.setattr(hr, "_agent", lambda pane: next(states, contaminated))
+    monkeypatch.setattr(hr, "_codex_status_session", lambda pane: sid_real)
+    monkeypatch.setattr(hr, "_type", lambda pane, text: typed.append(text))
+
+    ok_out = agents_restart.restart_pane("w4:p4")
+    assert ok_out.status == "restarted" and sid_real in ok_out.detail
+    assert typed == ["/exit", pane_agents.CODEX.resume_command(sid_real, home=str(codex_home))]
+
+    # 3. If /status also points to a rollout with mismatched cwd, refuse without typing /exit.
+    monkeypatch.setattr(hr, "_agent", lambda pane: contaminated)
+    monkeypatch.setattr(hr, "_codex_status_session", lambda pane: sid_wrong)
+    monkeypatch.setattr(hr, "_type", lambda *a: pytest.fail("must refuse before typing /exit"))
+
+    bad_out = agents_restart.restart_pane("w4:p4")
+    assert bad_out.status == "skipped"
+    assert "不符" in bad_out.detail and "拒絕重開" in bad_out.detail

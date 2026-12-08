@@ -32,6 +32,8 @@ RC_TIMEOUT = 15.0
 TURN_LIMIT = hr.TURN_LIMIT
 _LOCK_STALE = TURN_LIMIT + 4 * RESUME_TIMEOUT
 _RC_ACTIVE_MARKER = "remote-control is active"
+_STOPPED = hr._STOPPED
+_HERDR_AGENT_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 
 
 @dataclass(frozen=True)
@@ -158,6 +160,12 @@ def list_pane_agents() -> "list[PaneAgent] | None":
             inst_exes[kind.name] = pane_agents.installed_exe(kind)
         pid = pane_agents.pane_pid(pane_id, kind)
         sid = pane_agents.session_id(agent, pid)
+        if kind == pane_agents.CODEX and sid:
+            # 共用 app-server 的 Codex integration hook 會把別格的 thread 串到這格：
+            # rollout 的 session_meta.cwd 與窗格 cwd 不符（或讀不到）就標為 ?，絕不誤信
+            matched, _rcwd, _pcwd = pane_agents.verify_codex_session_cwd(sid, agent, pid)
+            if not matched:
+                sid = "?"
         run_ver = pane_agents.running_version(kind, pid)
         run_exe = pane_agents.running_exe(pid)
         inst_ver = inst_versions[kind.name]
@@ -232,14 +240,37 @@ def _spawn_detached(args: list[str], pane: str) -> str:
 
 def _current_self_pane() -> str:
     pane = os.environ.get("HERDR_PANE_ID", "").strip()
-    if not pane:
-        return ""
     env_sock = os.environ.get("HERDR_SOCKET_PATH", "").strip()
     if env_sock:
         active_sock = messaging._herdr_socket()
         if active_sock and os.path.normpath(env_sock) != os.path.normpath(active_sock):
             return ""
+    codex_thread = pane_agents.codex_env_session()
+    if codex_thread:
+        return pane_agents.resolve_codex_pane(codex_thread, fallback_pane=pane)
     return pane
+
+
+def _valid_agent_name(agent: dict) -> str:
+    """Return herdr's agent name when valid for `herdr agent rename`, else ''."""
+    raw = str(agent.get("name") or "").strip()
+    return raw if _HERDR_AGENT_NAME.fullmatch(raw) else ""
+
+
+def _restore_agent_name(pane: str, name: str) -> None:
+    """Restore herdr's agent name after restart (herdr clears it when the agent exits)."""
+    if not name or not _HERDR_AGENT_NAME.fullmatch(name):
+        return
+    current = hr._agent(pane)
+    if current.get("name") == name:
+        return
+    answer = messaging._herdr("agent", "rename", pane, name, timeout=10.0)
+    if not isinstance(answer, dict) or answer.get("error"):
+        hr.report_failure(
+            "agents-restart",
+            f"窗格 {pane} 已重開，但還原 herdr agent 名稱 {name!r} 失敗",
+            notify=False,
+        )
 
 
 def schedule_self_restart(pane: str) -> str:
@@ -251,8 +282,34 @@ def schedule_self_restart(pane: str) -> str:
 # ─── restart execution ────────────────────────────────────────
 
 
+def _process_info(pane: str) -> dict:
+    """Return herdr's pane process-info record, or {} when unavailable."""
+    got = messaging._herdr("pane", "process-info", "--pane", pane, timeout=10.0)
+    info = (got or {}).get("result", {}).get("process_info")
+    return info if isinstance(info, dict) else {}
+
+
+def _shell_is_ready(pane: str, old_pid: "int | None" = None) -> bool:
+    """Whether the pane's shell is back in the foreground (or process-info is unavailable)."""
+    info = _process_info(pane)
+    shell = info.get("shell_pid")
+    if not shell:
+        return True
+    if shell != info.get("foreground_process_group_id"):
+        return False
+    if old_pid is None:
+        return True
+    fg = info.get("foreground_processes")
+    if not isinstance(fg, list):
+        return True
+    return all(
+        not (isinstance(proc, dict) and proc.get("pid") == old_pid)
+        for proc in fg
+    )
+
+
 def _check_quiet_idle(pane: str, *, wait_for_idle: bool) -> "tuple[dict | None, str]":
-    """Verify `QUIET_POLLS` consecutive idle readings; returns (agent_dict, skip_reason)."""
+    """Verify `QUIET_POLLS` consecutive stopped (idle/done) readings; returns (agent, reason)."""
     if wait_for_idle:
         deadline = time.monotonic() + TURN_LIMIT
         quiet = 0
@@ -263,14 +320,14 @@ def _check_quiet_idle(pane: str, *, wait_for_idle: bool) -> "tuple[dict | None, 
             status = str(agent.get("agent_status") or "")
             if status == "blocked":
                 return None, "停在確認或問題畫面（blocked）"
-            if status == "idle":
+            if status in _STOPPED:
                 quiet += 1
                 if quiet >= QUIET_POLLS:
                     return agent, ""
             else:
                 quiet = 0
             if time.monotonic() >= deadline:
-                return None, f"等了 {int(TURN_LIMIT)} 秒還沒進入 idle"
+                return None, f"等了 {int(TURN_LIMIT)} 秒還沒進入閒置"
             time.sleep(POLL_SECONDS)
 
     agent: dict = {}
@@ -283,19 +340,24 @@ def _check_quiet_idle(pane: str, *, wait_for_idle: bool) -> "tuple[dict | None, 
             return None, "正在忙（working）"
         if status == "blocked":
             return None, "停在確認或問題畫面（blocked）"
-        if status != "idle":
-            return None, f"目前狀態為 {status or '未知'}（非 idle）"
+        if status not in _STOPPED:
+            return None, f"目前狀態為 {status or '未知'}（非閒置）"
         if attempt + 1 < QUIET_POLLS:
             time.sleep(IDLE_CHECK_DELAY)
     return agent, ""
 
 
-def _wait_for_exit(pane: str, timeout: float = EXIT_TIMEOUT) -> bool:
-    """Wait until the agent exits back to the shell (absent from herdr or status `done`)."""
+def _wait_for_exit(
+    pane: str,
+    *,
+    old_pid: "int | None" = None,
+    timeout: float = EXIT_TIMEOUT,
+) -> bool:
+    """Wait until the agent exits back to the shell (no active agent in herdr, shell foreground)."""
     deadline = time.monotonic() + timeout
     while True:
         agent = hr._agent(pane)
-        if not agent or str(agent.get("agent_status") or "") == "done":
+        if not agent and _shell_is_ready(pane, old_pid):
             return True
         if time.monotonic() >= deadline:
             return False
@@ -305,7 +367,7 @@ def _wait_for_exit(pane: str, timeout: float = EXIT_TIMEOUT) -> bool:
 def _wait_for_resumed_idle(
     pane: str, kind: pane_agents.Kind, timeout: float = RESUME_TIMEOUT,
 ) -> "tuple[dict | None, str]":
-    """Wait for the resumed `kind` agent to settle into `QUIET_POLLS` consecutive idle readings."""
+    """Wait for the resumed `kind` agent to settle into `QUIET_POLLS` stopped (idle/done) polls."""
     deadline = time.monotonic() + timeout
     quiet = 0
     while True:
@@ -314,7 +376,7 @@ def _wait_for_resumed_idle(
             status = str(agent.get("agent_status") or "")
             if status == "blocked":
                 return None, "重開後停在確認或問題畫面（blocked）"
-            if status == "idle":
+            if status in _STOPPED:
                 quiet += 1
                 if quiet >= QUIET_POLLS:
                     return agent, ""
@@ -323,7 +385,7 @@ def _wait_for_resumed_idle(
         else:
             quiet = 0
         if time.monotonic() >= deadline:
-            return None, f"重開後 {int(timeout)} 秒內沒有回到 idle"
+            return None, f"重開後 {int(timeout)} 秒內沒有回到閒置"
         time.sleep(POLL_SECONDS)
 
 
@@ -353,6 +415,17 @@ def _verify_claude_rc(pane: str, old_bridge: str, timeout: float = RC_TIMEOUT) -
         time.sleep(POLL_SECONDS)
 
 
+def _codex_cwd_mismatch_reason(session: str, rollout_cwd: str, target_cwd: str) -> str:
+    if rollout_cwd and target_cwd:
+        return (
+            f"Codex session {session} 的 rollout 目錄（{rollout_cwd}）"
+            f"與窗格目錄（{target_cwd}）不符，拒絕重開"
+        )
+    if not rollout_cwd:
+        return f"找不到 Codex session {session} 的 rollout session_meta.cwd，無法驗證目錄，拒絕重開"
+    return f"無法讀取窗格目錄，無法驗證 Codex session {session}，拒絕重開"
+
+
 def _attempt_resume_and_verify(
     pane: str,
     kind: pane_agents.Kind,
@@ -363,12 +436,13 @@ def _attempt_resume_and_verify(
     """Run one resume + verification cycle; returns '' on success or an error reason."""
     # 重試前若窗格裡已有 agent，先送 exit 回到 shell 再打 resume
     existing = hr._agent(pane)
-    if existing and str(existing.get("agent_status") or "") != "done":
+    if existing:
+        existing_pid = pane_agents.pane_pid(pane, kind)
         try:
             hr._type(pane, kind.exit_command)
         except hr.RestartError as exc:
             return str(exc)
-        if not _wait_for_exit(pane):
+        if not _wait_for_exit(pane, old_pid=existing_pid):
             return f"重試前打了 {kind.exit_command}，但 agent 沒有離開"
 
     try:
@@ -382,6 +456,10 @@ def _attempt_resume_and_verify(
 
     new_pid = pane_agents.pane_pid(pane, kind)
     new_session = pane_agents.session_id(resumed, new_pid)
+    if kind == pane_agents.CODEX and new_session:
+        matched, _rcwd, _pcwd = pane_agents.verify_codex_session_cwd(new_session, resumed, new_pid)
+        if not matched:
+            new_session = ""
     if not new_session and kind == pane_agents.CODEX:
         try:
             new_session = hr._codex_status_session(pane)
@@ -396,15 +474,15 @@ def _attempt_resume_and_verify(
             return rc_err
 
     settled = hr._agent(pane)
-    if not settled or str(settled.get("agent_status") or "") != "idle":
-        return f"重開驗證後狀態未停在 idle（目前為 {settled.get('agent_status') if settled else '無'}）"
+    if not settled or str(settled.get("agent_status") or "") not in _STOPPED:
+        return f"重開驗證後狀態未停在閒置（目前為 {settled.get('agent_status') if settled else '無'}）"
     return ""
 
 
 def _ensure_not_bare_shell(pane: str, resume_cmd: str) -> None:
     """Never leave a bare shell behind after a failed restart."""
     now = hr._agent(pane)
-    if not now or str(now.get("agent_status") or "") == "done":
+    if not now:
         with contextlib.suppress(hr.RestartError):
             hr._type(pane, resume_cmd)
 
@@ -443,13 +521,29 @@ def restart_pane(
     if not pane_agents.input_empty(screen, kind):
         return RestartOutcome(pane, kind.name, "skipped", "輸入框有草稿或找不到輸入框")
 
+    old_agent_name = _valid_agent_name(agent)
     pid = pane_agents.pane_pid(pane, kind)
-    old_session = pane_agents.session_id(agent, pid)
+    raw_session = pane_agents.session_id(agent, pid)
+    old_session = raw_session
+    codex_herdr_unverified = False
+    if kind == pane_agents.CODEX and raw_session:
+        matched, _rcwd, _pcwd = pane_agents.verify_codex_session_cwd(raw_session, agent, pid)
+        if not matched:
+            old_session = ""
+            codex_herdr_unverified = True
     if not old_session and kind == pane_agents.CODEX and not dry_run:
         try:
-            old_session = hr._codex_status_session(pane)
+            probed = hr._codex_status_session(pane)
         except hr.RestartError as exc:
             return RestartOutcome(pane, kind.name, "skipped", str(exc))
+        if probed:
+            matched, rcwd, pcwd = pane_agents.verify_codex_session_cwd(probed, agent, pid)
+            if not matched:
+                return RestartOutcome(
+                    pane, kind.name, "skipped",
+                    _codex_cwd_mismatch_reason(probed, rcwd, pcwd),
+                )
+            old_session = probed
 
     old_bridge = ""
     if kind == pane_agents.CLAUDE:
@@ -470,9 +564,15 @@ def restart_pane(
                 preview = kind.resume_command(old_session)
             return RestartOutcome(pane, kind.name, "dry_run", f"將重開：{preview}")
         if kind == pane_agents.CODEX:
+            if codex_herdr_unverified:
+                return RestartOutcome(
+                    pane, kind.name, "dry_run",
+                    f"herdr 回報的 session {raw_session} 與窗格目錄不符，"
+                    "執行時將改用 /status 讀取並驗證目錄後再 resume",
+                )
             return RestartOutcome(
                 pane, kind.name, "dry_run",
-                "將重開（執行時先以 /status 取得 session id 再 resume）",
+                "將重開（執行時先以 /status 取得 session id 並驗證目錄後再 resume）",
             )
         return RestartOutcome(pane, kind.name, "skipped", "讀不到 session id，無法安全重開")
 
@@ -506,7 +606,7 @@ def restart_pane(
         record_failure(pane, kind.name, reason)
         return RestartOutcome(pane, kind.name, "failed", reason)
 
-    if not _wait_for_exit(pane):
+    if not _wait_for_exit(pane, old_pid=pid):
         reason = f"打了 {kind.exit_command} 後 {int(EXIT_TIMEOUT)} 秒內沒有回到 shell"
         hr.report_failure("agents-restart", f"窗格 {pane} ({kind.name}) 重開失敗：{reason}")
         record_failure(pane, kind.name, reason)
@@ -516,6 +616,7 @@ def restart_pane(
     for _attempt in range(2):
         last_error = _attempt_resume_and_verify(pane, kind, old_session, old_bridge, resume_cmd)
         if not last_error:
+            _restore_agent_name(pane, old_agent_name)
             clear_failure(pane)
             return RestartOutcome(
                 pane, kind.name, "restarted", f"已重開並驗證 session {old_session}",

@@ -43,6 +43,7 @@ _CLAUDE_EXE_VERSION = re.compile(
     r"(?:^|[/\\])versions[/\\](\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)(?:\s+\(deleted\))?$"
 )
 _CODEX_ENV_KEYS = ("CODEX_HOME", "CODEX_SQLITE_HOME")
+_UUID_EXACT = re.compile(rf"^{_UUID}$", re.IGNORECASE)
 _HELPER_SUBCOMMANDS = {
     "claude": frozenset({"plugin", "--version", "-V", "--help", "-h"}),
     "codex": frozenset({"app-server", "plugin", "--version", "-V", "--help", "-h"}),
@@ -372,23 +373,253 @@ def session_id(
 ) -> str:
     """Session or conversation id for a pane agent without typing into the pane.
 
-    Checks herdr's `agent_session` first; then falls back to Claude's
-    `~/.claude/sessions/<pid>.json` or agy's open `presence/<id>.lock` fd.
-    Codex without `agent_session` returns '' here; callers that allow typing
-    parse `/status` with `parse_codex_status_session`.
+    For agy, prefers the live `presence/<id>.lock` fd when `pid` is available
+    because `herdr:antigravity_cli` only updates on hook turns (staying stale
+    after `/clear`). Otherwise checks herdr's `agent_session` first, then falls
+    back to Claude's `~/.claude/sessions/<pid>.json`. Codex without
+    `agent_session` returns '' here; callers that allow typing parse `/status`
+    with `parse_codex_status_session`.
     """
+    kind = _kind_name(str(pane_agent.get("agent") or ""))
+    if kind == AGY.name and pid is not None and pid > 0:
+        live = agy_presence_session(pid, proc_root=proc_root, agy_home=agy_home)
+        if live:
+            return live
     from_herdr = herdr_session_id(pane_agent)
     if from_herdr:
         return from_herdr
-    kind = _kind_name(str(pane_agent.get("agent") or ""))
     if pid is None or pid <= 0:
         return ""
     if kind == CLAUDE.name:
         record = claude_session_record(pid, claude_home=claude_home)
         value = record.get("sessionId")
         return value.strip() if isinstance(value, str) and value.strip() else ""
-    if kind == AGY.name:
-        return agy_presence_session(pid, proc_root=proc_root, agy_home=agy_home)
+    return ""
+
+
+def codex_env_session() -> str:
+    """Active Codex thread UUID from Codex's tool-shell environment, or ''."""
+    for key in ("CODEX_THREAD_ID", "CODEX_SESSION_ID"):
+        value = os.environ.get(key, "").strip()
+        if value:
+            return value
+    return ""
+
+
+def codex_cmdline_session(pid: "int | None", *, proc_root: Path = PROC_ROOT) -> str:
+    """Extract the resumed Codex UUID from `/proc/<pid>/cmdline` (`codex ... resume <uuid>`)."""
+    if pid is None or pid <= 0 or not _is_proc_available(proc_root):
+        return ""
+    argv = _read_cmdline(proc_root / str(pid))
+    for idx, token in enumerate(argv[:-1]):
+        if token == "resume":
+            for candidate in argv[idx + 1:]:
+                if candidate.startswith("-"):
+                    continue
+                return candidate.lower() if _UUID_EXACT.fullmatch(candidate) else ""
+    return ""
+
+
+def _normalize_cwd(raw: str) -> str:
+    cleaned = raw.strip()
+    if not cleaned:
+        return ""
+    try:
+        return os.path.normcase(os.path.normpath(os.path.realpath(cleaned)))
+    except OSError:
+        return os.path.normcase(os.path.normpath(cleaned))
+
+
+def pane_cwd(pane_agent: dict) -> str:
+    """Return a herdr pane agent's working directory (preferring foreground_cwd over cwd)."""
+    for key in ("foreground_cwd", "cwd"):
+        raw = pane_agent.get(key)
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+    return ""
+
+
+def codex_rollout_cwd(
+    session: str,
+    *,
+    pid: "int | None" = None,
+    codex_home: "Path | None" = None,
+    proc_root: Path = PROC_ROOT,
+) -> str:
+    """Read `session_meta.payload.cwd` from `$CODEX_HOME/sessions/**/rollout-*-<id>.jsonl`."""
+    sid = session.strip().lower()
+    if not _UUID_EXACT.fullmatch(sid):
+        return ""
+
+    homes: list[Path] = []
+    if codex_home is not None:
+        homes.append(codex_home)
+    else:
+        cenv = codex_env(pid) if proc_root == PROC_ROOT else codex_env(pid, proc_root=proc_root)
+        for key in _CODEX_ENV_KEYS:
+            val = cenv.get(key, "").strip()
+            if val:
+                homes.append(Path(val))
+        homes.append(paths.CODEX_HOME)
+
+    seen_dirs: set[str] = set()
+    pattern = f"rollout-*-{sid}.jsonl"
+    for home in homes:
+        sessions_dir = home / "sessions"
+        try:
+            resolved = sessions_dir.resolve()
+        except OSError:
+            resolved = sessions_dir
+        key = os.path.normcase(str(resolved))
+        if key in seen_dirs or not resolved.is_dir():
+            continue
+        seen_dirs.add(key)
+        try:
+            matches = sorted(resolved.rglob(pattern), key=lambda p: p.name, reverse=True)
+        except OSError:
+            continue
+        for rollout in matches:
+            try:
+                with rollout.open("r", encoding="utf-8", errors="replace") as handle:
+                    first_line = handle.readline()
+            except OSError:
+                continue
+            if not first_line.strip():
+                continue
+            try:
+                record = json.loads(first_line)
+            except ValueError:
+                continue
+            if not isinstance(record, dict) or record.get("type") != "session_meta":
+                continue
+            payload = record.get("payload")
+            cwd = payload.get("cwd") if isinstance(payload, dict) else record.get("cwd")
+            if isinstance(cwd, str) and cwd.strip():
+                return cwd.strip()
+    return ""
+
+
+def verify_codex_session_cwd(
+    session: str,
+    pane_agent: dict,
+    pid: "int | None" = None,
+    *,
+    codex_home: "Path | None" = None,
+    proc_root: Path = PROC_ROOT,
+) -> "tuple[bool, str, str]":
+    """Cross-check a Codex thread's rollout `session_meta.cwd` against the pane's cwd.
+
+    Returns `(matched, rollout_cwd, target_pane_cwd)`. Requires both paths to be
+    readable and equal after symlink/case normalization; returns `matched=False`
+    when the rollout is missing or points to a different directory.
+    """
+    target_cwd = pane_cwd(pane_agent)
+    rollout_cwd = codex_rollout_cwd(
+        session, pid=pid, codex_home=codex_home, proc_root=proc_root,
+    )
+    if not target_cwd or not rollout_cwd:
+        return False, rollout_cwd, target_cwd
+    return _normalize_cwd(rollout_cwd) == _normalize_cwd(target_cwd), rollout_cwd, target_cwd
+
+
+def _cwd_match_depth(pane_agent: dict, target_cwd: Path) -> int:
+    """Return matching path depth when `target_cwd` is inside the pane's cwd, else -1."""
+    best = -1
+    for key in ("foreground_cwd", "cwd"):
+        raw = pane_agent.get(key)
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        try:
+            pane_path = Path(raw).resolve()
+        except OSError:
+            continue
+        if target_cwd == pane_path or target_cwd.is_relative_to(pane_path):
+            best = max(best, len(pane_path.parts))
+    return best
+
+
+def resolve_codex_pane(
+    codex_thread: str,
+    *,
+    fallback_pane: str = "",
+    cwd: "Path | None" = None,
+) -> str:
+    """Resolve the herdr pane hosting `codex_thread`, immune to shared app-server HERDR_PANE_ID.
+
+    Codex 0.174+ runs tool commands through one shared `codex app-server` daemon
+    that inherits `HERDR_PANE_ID` from whichever Codex pane booted it first.
+    Never guesses when multiple Codex panes remain ambiguous; returns '' instead.
+    """
+    from . import messaging
+
+    target = codex_thread.strip().lower()
+    if not target:
+        return fallback_pane
+    listed = messaging._herdr("agent", "list", timeout=10.0)
+    raw_agents = (listed or {}).get("result", {}).get("agents")
+    if not isinstance(raw_agents, list):
+        return ""
+
+    codex_panes: list[tuple[str, dict, int | None, str, str]] = []
+    for agent in raw_agents:
+        if not isinstance(agent, dict) or agent.get("agent") != CODEX.name:
+            continue
+        pane_id = str(agent.get("pane_id") or "").strip()
+        if not pane_id:
+            continue
+        pid = pane_pid(pane_id, CODEX)
+        cmd_sid = codex_cmdline_session(pid)
+        herdr_sid = herdr_session_id(agent).lower()
+        codex_panes.append((pane_id, agent, pid, cmd_sid, herdr_sid))
+
+    # 1. OS-level exact match from `codex resume <uuid>` in /proc/<pid>/cmdline.
+    cmdline_hits = [p for p, _a, _pid, cmd_sid, _h in codex_panes if cmd_sid == target]
+    if len(cmdline_hits) == 1:
+        return cmdline_hits[0]
+    if len(cmdline_hits) > 1:
+        return ""
+
+    try:
+        target_cwd = (cwd or Path.cwd()).resolve()
+    except OSError:
+        target_cwd = None
+
+    # 2. The caller is executing a tool call right now, so its own pane is `working`.
+    # Do not exclude panes whose launch cmdline had an older `resume <old>` (after `/new`,
+    # cmdline keeps the original UUID), and do not trust contaminated `herdr:codex` ids.
+    working = [(p, a, pid, h) for p, a, pid, _cmd, h in codex_panes if a.get("agent_status") == "working"]
+    if len(working) == 1:
+        return working[0][0]
+    if len(working) > 1:
+        if target_cwd is not None:
+            scored = [(d, p) for p, a, _pid, _h in working if (d := _cwd_match_depth(a, target_cwd)) >= 0]
+            if scored:
+                top = max(d for d, _p in scored)
+                best = [p for d, p in scored if d == top]
+                if len(best) == 1:
+                    return best[0]
+        return ""
+
+    # 3. Verified herdr_session match (rollout cwd == pane cwd) when no pane is working.
+    herdr_hits = [
+        p for p, a, pid, _cmd, h in codex_panes
+        if h == target and verify_codex_session_cwd(target, a, pid)[0]
+    ]
+    if len(herdr_hits) == 1:
+        return herdr_hits[0]
+
+    # 4. Unambiguous fallback pane (e.g. manual shell run with CODEX_THREAD_ID set).
+    pane_map = {p: a for p, a, _pid, _cmd, _h in codex_panes}
+    if fallback_pane and fallback_pane in pane_map:
+        if len(codex_panes) == 1:
+            return fallback_pane
+        if target_cwd is not None:
+            scored = [(d, p) for p, a in pane_map.items() if (d := _cwd_match_depth(a, target_cwd)) >= 0]
+            if scored:
+                top = max(d for d, _p in scored)
+                best = [p for d, p in scored if d == top]
+                if best == [fallback_pane]:
+                    return fallback_pane
     return ""
 
 

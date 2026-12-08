@@ -343,6 +343,16 @@ def test_session_id_prefers_herdr_then_claude_record_and_agy_presence_lock(tmp_p
     assert pane_agents.session_id(
         {"agent": "agy"}, pid=601, proc_root=proc, agy_home=agy_home,
     ) == "conv-00001111"
+    # Live agy presence lock overrides stale herdr:antigravity_cli agent_session (e.g. after /clear).
+    assert pane_agents.session_id(
+        {"agent": "agy", "agent_session": {"kind": "id", "value": "conv-stale-herdr"}},
+        pid=601, proc_root=proc, agy_home=agy_home,
+    ) == "conv-00001111"
+    # Falls back to herdr agent_session when pid is unavailable (e.g. Windows).
+    assert pane_agents.session_id(
+        {"agent": "agy", "agent_session": {"kind": "id", "value": "conv-from-herdr"}},
+        pid=None, proc_root=proc, agy_home=agy_home,
+    ) == "conv-from-herdr"
 
 
 def test_agy_presence_session_falls_back_to_proc_locks(tmp_path: Path) -> None:
@@ -595,3 +605,124 @@ def test_pane_stale_uses_proc_exe_for_agy_and_codex(
     assert pane_agents.pane_stale(
         pane_agents.AGY, 951, binary=str(agy_current), proc_root=tmp_path / "missing-proc",
     ) is None
+
+
+def test_codex_cmdline_session_and_resolve_codex_pane(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import messaging
+
+    sid_a = "019a0000-0000-7000-8000-0000000000aa"
+    sid_b = "019a0000-0000-7000-8000-0000000000bb"
+    proc = tmp_path / "proc"
+    _make_proc(proc, 401, comm="codex", cmdline=["codex", "resume", sid_a])
+    _make_proc(proc, 402, comm="codex", cmdline=["codex", "resume", sid_b])
+    _make_proc(proc, 403, comm="codex", cmdline=["codex", "resume", "--last"])
+    _make_proc(proc, 404, comm="codex", cmdline=["codex"])
+
+    assert pane_agents.codex_cmdline_session(401, proc_root=proc) == sid_a
+    assert pane_agents.codex_cmdline_session(402, proc_root=proc) == sid_b
+    assert pane_agents.codex_cmdline_session(403, proc_root=proc) == ""
+    assert pane_agents.codex_cmdline_session(404, proc_root=proc) == ""
+
+    proj_other = tmp_path / "other"
+    proj_here = tmp_path / "here"
+    proj_other.mkdir()
+    proj_here.mkdir()
+
+    # 1. Cmdline match wins even when HERDR_PANE_ID is poisoned to w4:p4 (shared app-server).
+    monkeypatch.setattr(
+        messaging, "_herdr",
+        lambda *a, **k: {"result": {"agents": [
+            {
+                "pane_id": "w4:p4", "agent": "codex", "agent_status": "idle",
+                "cwd": str(proj_other), "agent_session": {"value": sid_a},
+            },
+            {
+                "pane_id": "w1:p1G", "agent": "codex", "agent_status": "working",
+                "cwd": str(proj_here),
+            },
+        ]}},
+    )
+    pids = {"w4:p4": 401, "w1:p1G": 402}
+    monkeypatch.setattr(pane_agents, "pane_pid", lambda pane, kind: pids.get(pane))
+    monkeypatch.setattr(
+        pane_agents, "codex_cmdline_session",
+        lambda pid, *, proc_root=proc: (sid_a if pid == 401 else sid_b if pid == 402 else ""),
+    )
+    assert pane_agents.resolve_codex_pane(sid_b, fallback_pane="w4:p4", cwd=proj_here) == "w1:p1G"
+
+    # 2. Fresh non-resumed Codex pane resolves uniquely via working status + cwd,
+    # even when another idle pane has a misattributed herdr:codex session.
+    monkeypatch.setattr(
+        messaging, "_herdr",
+        lambda *a, **k: {"result": {"agents": [
+            {
+                "pane_id": "w4:p4", "agent": "codex", "agent_status": "idle",
+                "cwd": str(proj_other), "agent_session": {"value": sid_b},
+            },
+            {
+                "pane_id": "w1:p1G", "agent": "codex", "agent_status": "working",
+                "cwd": str(proj_here),
+            },
+        ]}},
+    )
+    monkeypatch.setattr(pane_agents, "codex_cmdline_session", lambda pid, **k: "")
+    assert pane_agents.resolve_codex_pane(sid_b, fallback_pane="w4:p4", cwd=proj_here) == "w1:p1G"
+
+    # 3. Ambiguous: two fresh Codex panes simultaneously working in the same cwd -> ''.
+    monkeypatch.setattr(
+        messaging, "_herdr",
+        lambda *a, **k: {"result": {"agents": [
+            {"pane_id": "w1:pA", "agent": "codex", "agent_status": "working", "cwd": str(proj_here)},
+            {"pane_id": "w1:pB", "agent": "codex", "agent_status": "working", "cwd": str(proj_here)},
+        ]}},
+    )
+    assert pane_agents.resolve_codex_pane(sid_b, fallback_pane="w1:pA", cwd=proj_here) == ""
+
+
+def test_codex_rollout_cwd_and_verify_codex_session_cwd(tmp_path: Path) -> None:
+    sid = "019a0000-0000-7000-8000-0000000000cc"
+    proj_a = tmp_path / "proj-a"
+    proj_b = tmp_path / "proj-b"
+    proj_a.mkdir()
+    proj_b.mkdir()
+
+    real_sessions = tmp_path / ".codex" / "sessions" / "2026" / "12" / "08"
+    real_sessions.mkdir(parents=True)
+    rollout = real_sessions / f"rollout-2026-12-08T17-00-00-{sid}.jsonl"
+    rollout.write_text(
+        json.dumps({"type": "session_meta", "payload": {"id": sid, "cwd": str(proj_a)}})
+        + "\n"
+        + json.dumps({"type": "event_msg", "payload": {"text": "hi"}})
+        + "\n",
+        encoding="utf-8",
+    )
+
+    alt_home = tmp_path / ".codex-alt"
+    alt_home.mkdir()
+    try:
+        (alt_home / "sessions").symlink_to(tmp_path / ".codex" / "sessions")
+        lookup_home = alt_home
+    except OSError:
+        lookup_home = tmp_path / ".codex"
+
+    assert pane_agents.codex_rollout_cwd(sid, codex_home=lookup_home) == str(proj_a)
+    assert pane_agents.codex_rollout_cwd("not-a-uuid*", codex_home=lookup_home) == ""
+
+    ok, rcwd, pcwd = pane_agents.verify_codex_session_cwd(
+        sid, {"agent": "codex", "cwd": str(proj_a)}, codex_home=lookup_home,
+    )
+    assert ok is True and rcwd == str(proj_a) and pcwd == str(proj_a)
+
+    ok_bad, rcwd_bad, pcwd_bad = pane_agents.verify_codex_session_cwd(
+        sid, {"agent": "codex", "foreground_cwd": str(proj_b)}, codex_home=lookup_home,
+    )
+    assert ok_bad is False and rcwd_bad == str(proj_a) and pcwd_bad == str(proj_b)
+
+    ok_missing, rcwd_m, pcwd_m = pane_agents.verify_codex_session_cwd(
+        "019a0000-0000-7000-8000-0000000000ff",
+        {"agent": "codex", "cwd": str(proj_a)},
+        codex_home=lookup_home,
+    )
+    assert ok_missing is False and rcwd_m == "" and pcwd_m == str(proj_a)
