@@ -400,7 +400,12 @@ def test_autoupdate_restart_sessions_cli_and_nightly_integration(
 
     autoupdate.enable()
     order: list = []
-    monkeypatch.setattr(autoupdate, "run", lambda: order.append("update") or 0)
+    def update(*, scheduled):
+        assert scheduled
+        order.append("update")
+        return 0
+
+    monkeypatch.setattr(autoupdate, "run", update)
 
     def fake_subproc(argv, **kwargs):
         order.append(list(argv))

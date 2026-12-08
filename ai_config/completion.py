@@ -126,13 +126,14 @@ def bash_completion() -> str:
             elif [[ "${{COMP_WORDS[2]}}" == restart ]]; then
                 COMPREPLY=( $(compgen -W '--stale --dry-run' -- "$current") )
             elif [[ "${{COMP_WORDS[2]}}" == tidy ]]; then
-                COMPREPLY=( $(compgen -W '--dry-run --yes' -- "$current") )
+                COMPREPLY=( $(compgen -W '--dry-run --yes --older-than-hours --json' -- "$current") )
             fi
             ;;
         autoupdate)
             if (( COMP_CWORD == 2 )); then
-                COMPREPLY=( $(compgen -W 'status enable disable run restart-sessions' -- "$current") )
-            elif (( COMP_CWORD == 3 )) && [[ "${{COMP_WORDS[2]}}" == restart-sessions ]]; then
+                COMPREPLY=( $(compgen -W 'status enable disable run restart-sessions tidy' -- "$current") )
+            elif (( COMP_CWORD == 3 )) &&
+                [[ "${{COMP_WORDS[2]}}" == restart-sessions || "${{COMP_WORDS[2]}}" == tidy ]]; then
                 COMPREPLY=( $(compgen -W 'status enable disable' -- "$current") )
             fi
             ;;
@@ -267,7 +268,7 @@ def powershell_completion() -> str:
                 $candidates = @('--stale', '--dry-run')
             }}
             elseif ($arguments[1] -eq 'tidy') {{
-                $candidates = @('--dry-run', '--yes')
+                $candidates = @('--dry-run', '--yes', '--older-than-hours', '--json')
             }}
             else {{
                 $candidates = @()
@@ -278,9 +279,9 @@ def powershell_completion() -> str:
                 $arguments.Count -eq 1 -or
                 ($arguments.Count -eq 2 -and $arguments[-1] -eq $wordToComplete)
             ) {{
-                $candidates = @('status', 'enable', 'disable', 'run', 'restart-sessions')
+                $candidates = @('status', 'enable', 'disable', 'run', 'restart-sessions', 'tidy')
             }}
-            elseif ($arguments[1] -eq 'restart-sessions') {{
+            elseif ($arguments[1] -in @('restart-sessions', 'tidy')) {{
                 $candidates = @('status', 'enable', 'disable')
             }}
             else {{

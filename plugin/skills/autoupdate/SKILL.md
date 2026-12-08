@@ -1,14 +1,14 @@
 ---
 name: autoupdate
-description: 查這台機器每晚排程(自動更新 acg 與各家 AI CLI、上傳記憶)的設定與昨晚結果
+description: 查這台機器每晚排程(自動更新 acg 與各家 AI CLI、封存拋棄式 Codex 對話、上傳記憶)的設定與昨晚結果
 disable-model-invocation: true
-allowed-tools: Bash(acg autoupdate status), Bash(ai-config autoupdate status), Bash(acg autoupdate restart-sessions status), Bash(ai-config autoupdate restart-sessions status), Bash(acg update channel), Bash(ai-config update channel), Bash(acg memory autopush status), Bash(ai-config memory autopush status)
+allowed-tools: Bash(acg autoupdate tidy status), Bash(ai-config autoupdate tidy status), Bash(acg autoupdate status), Bash(ai-config autoupdate status), Bash(acg autoupdate restart-sessions status), Bash(ai-config autoupdate restart-sessions status), Bash(acg update channel), Bash(ai-config update channel), Bash(acg memory autopush status), Bash(ai-config memory autopush status)
 ---
 
 # autoupdate:查每天自動更新
 
 執行 `acg autoupdate status` 和 `acg memory autopush status`,把兩者合起來回答「昨晚的排程
-跑得怎樣」:有沒有啟用、每晚幾點、每個工具從哪版到哪版、記憶有沒有上傳(沒傳的原因,
+跑得怎樣」:有沒有啟用、每晚幾點、每個工具從哪版到哪版、封存了幾個 Codex thread、記憶有沒有上傳(沒傳的原因,
 例如十二小時內推過或沒有變更,都是正常的;上次上傳失敗會另外講)。
 
 要看完整的過程或查失敗原因,每晚的完整輸出在:Linux 是
@@ -55,5 +55,9 @@ Codex 自己不清舊版:獨立安裝版與 app-server daemon 每升一版就在
 若使用者希望每晚更新工具後自動重開本機 herdr 裡跑著舊版的 idle 窗格，可透過
 `acg autoupdate restart-sessions enable|disable|status` 開關（預設關閉；開啟時會在每晚
 `autoupdate` 完成後接著跑 `acg agents restart --stale`，細節見 `/acg:agents`）。一樣不要替使用者自行開啟。
+
+夜間自動更新後，預設會封存最後活動超過 24 小時的拋棄式 Codex thread；在用的 thread 會略過。
+筆數顯示在 `acg autoupdate status`。用 `acg autoupdate tidy disable` 關閉、
+`acg autoupdate tidy enable` 恢復，或 `acg autoupdate tidy status` 查詢。手動 `autoupdate run` 只更新工具。
 
 引數:`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

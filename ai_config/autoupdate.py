@@ -407,7 +407,33 @@ def _update_acg() -> Step:
 
 # ─── one run ──────────────────────────────────────────────────
 
-def run() -> int:
+def _tidy_codex() -> Step:
+    binary = _binary("codex")
+    if not binary:
+        return Step("Codex 封存", note="未安裝 Codex，略過")
+    code, output = _run(
+        [*paths.scheduled_command(), "agents", "tidy", "--yes", "--older-than-hours", "24", "--json"],
+        extra_env={"PATH": os.pathsep.join((str(Path(binary).absolute().parent), os.environ.get("PATH", "")))},
+    )
+    summary, _, details = output.partition("\n")
+    try:
+        counts = json.loads(summary)
+    except ValueError:
+        counts = None
+    if not isinstance(counts, dict):
+        return Step("Codex 封存", ok=False, note=_reason(code, output))
+    archived, failed = counts.get("archived"), counts.get("failed")
+    if type(archived) is not int or type(failed) is not int or min(archived, failed) < 0:
+        return Step("Codex 封存", ok=False, note="無法讀取封存筆數")
+    if details.strip():
+        print(details.rstrip(), flush=True)
+    note = f"已封存 {archived} 個 Codex thread"
+    if failed:
+        note += f"，{failed} 個失敗"
+    return Step("Codex 封存", ok=code == 0 and failed == 0, note=note)
+
+
+def run(*, scheduled: bool = False) -> int:
     """Update every tool, one failing not stopping the rest, and remember how it went.
 
     acg goes last: its update also refreshes the /acg plugin through
@@ -420,10 +446,10 @@ def run() -> int:
         if not acquired:
             print("✗ 已經有一次自動更新正在進行,這次不做", flush=True)
             return 1
-        return _run_all()
+        return _run_all(scheduled=scheduled)
 
 
-def _run_all() -> int:
+def _run_all(*, scheduled: bool) -> int:
     steps = [step for step in (_update_tool(tool) for tool in TOOLS) if step]
     herdr = _update_herdr()
     if herdr:
@@ -431,6 +457,10 @@ def _run_all() -> int:
     steps.append(_update_acg())
     for step in steps:
         print(step.line(), flush=True)
+    if scheduled and tidy_enabled():
+        tidy = _tidy_codex()
+        print(tidy.line(), flush=True)
+        steps.append(tidy)
     record = {"when": datetime.now(UTC).isoformat(), "steps": [asdict(s) for s in steps]}
     path = result_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -506,6 +536,26 @@ def set_restart_sessions(enabled: bool) -> bool:
     return bool(enabled)
 
 
+def _tidy_path() -> Path:
+    return state_dir() / "autoupdate-tidy.json"
+
+
+def tidy_enabled() -> bool:
+    try:
+        raw = json.loads(_tidy_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+    return isinstance(raw, dict) and raw.get("enabled") is True
+
+
+def set_tidy(enabled: bool) -> None:
+    from .memory_paths import _write_text_atomic
+
+    _write_text_atomic(_tidy_path(), json.dumps({"enabled": enabled}))
+
+
 def status() -> dict:
     from . import autopush, nightly
 
@@ -515,6 +565,7 @@ def status() -> dict:
         "installed": nightly.enabled("autoupdate"),
         "time": f"{at[0]:02d}:{at[1]:02d}" if at else "",
         "restart_sessions": restart_sessions_enabled(),
+        "tidy": tidy_enabled(),
         "last_run": last["when"] if last else "",
         "steps": [asdict(step) for step in last["steps"]] if last else [],
     }

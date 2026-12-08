@@ -1,5 +1,6 @@
 """`acg agents`: inspect and safely restart agent sessions in local herdr panes."""
 
+import argparse
 import unicodedata
 
 from .. import agents_restart, codex_archive
@@ -11,7 +12,7 @@ USAGE = (
     "       {entry} agents spawn <claude|codex|agy> [--name <任務>] [--cwd <目錄>]"
     " [--brief <檔> | --prompt <文字>]\n"
     "       {entry} agents send <窗格> <文字> | close <窗格> | switch-account <窗格>\n"
-    "       {entry} agents tidy [--dry-run | --yes]"
+    "       {entry} agents tidy [--dry-run | --yes] [--older-than-hours N]"
 )
 
 
@@ -129,14 +130,25 @@ def _run_restart(args: list[str]) -> int:
 
 
 def _run_tidy(args: list[str]) -> int:
-    if len(args) == 1 and args[0] in HELP_FLAGS:
-        log_info("agents tidy [--dry-run | --yes]：預覽或封存暫存區及已移除 worktree 的 Codex thread")
-        return 0
-    if args not in ([], ["--dry-run"]):
-        log_error(_usage())
+    parser = argparse.ArgumentParser(
+        prog=f"{ENTRYPOINT} agents tidy",
+        description="預覽或封存暫存區及已移除 worktree 的 Codex thread，加 --yes 才封存。",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="只預覽")
+    parser.add_argument("--older-than-hours", type=int, metavar="N", help="只處理最後活動超過 N 小時的 thread")
+    parser.add_argument("--json", action="store_true", dest="json_output", help="以 JSON 輸出封存與失敗筆數")
+    try:
+        options = parser.parse_args(args)
+    except SystemExit as exc:
+        return 0 if exc.code == 0 else 1
+    if options.older_than_hours is not None and options.older_than_hours < 1:
+        log_error("--older-than-hours 必須是正整數")
         return 1
     try:
-        return codex_archive.tidy(dry_run=bool(args) or not forced())
+        return codex_archive.tidy(
+            dry_run=options.dry_run or not forced(),
+            older_than_hours=options.older_than_hours, json_output=options.json_output,
+        )
     except (OSError, RuntimeError, ValueError) as exc:
         log_error(str(exc))
         return 1

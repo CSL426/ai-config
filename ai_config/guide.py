@@ -42,6 +42,7 @@ project, status, pull, push, and sync.
 | `keepalive <status\\|enable [HH:MM ...]\\|disable\\|send> [tool]` | anchor this machine's usage window for claude, codex or agy; off by default, settings stay local |
 | `autoupdate <status\\|enable [hour]\\|disable\\|run\\|restart-sessions [status\\|enable\\|disable]>` | update acg, Claude Code, Codex, Antigravity and herdr nightly, before the memory push; off by default; `restart-sessions` optionally runs `agents restart --stale` afterwards |
 | `agents list \\| restart (<pane> \\| --stale) [--dry-run]` | list local herdr panes running claude/codex/agy with versions and staleness, or safely restart idle panes in place while preserving sessions |
+| `autoupdate tidy [status\\|enable\\|disable]` | control nightly archiving of unused disposable Codex threads inactive for over 24 hours; on by default |
 | `agents tidy [--dry-run \\| --yes]` | preview or archive unused Codex threads from temporary directories and removed worktrees across local Codex homes |
 | `repos <list\\|add <path>\\|remove <path>\\|sync [path]>` | git repos this machine commits, rebases and pushes every night on the nightly schedule; the list is per machine |
 | `package [skill]` | zip a shared skill for Claude Desktop upload |
@@ -386,6 +387,15 @@ run. A run where everything succeeds without a warning clears it.
 default) controls whether the nightly update automatically runs
 `{entrypoint} agents restart --stale` right after updating the CLIs.
 
+When nightly updates are enabled, the newly installed acg also runs
+`agents tidy --yes --older-than-hours 24` by default, before the memory push.
+Used threads and disposable threads written to within the past 24 hours
+are left alone. `autoupdate status` and the desktop app show the archive
+count in the nightly run results. `autoupdate tidy disable` turns off the
+nightly archive step. Use `autoupdate tidy enable` to turn it back on, or
+`autoupdate tidy status` to check the setting. The manual `autoupdate run`
+updates tools only.
+
 ## Listing and restarting pane agents
 
 `{entrypoint} agents list` shows every Claude Code, Codex, and Antigravity
@@ -683,7 +693,8 @@ Codex to exit, preserves the SQLite home, and checks the resumed session ID.
 ### Archiving disposable Codex threads
 
 Run `{entrypoint} agents tidy` or add `--dry-run` to preview. Add `--yes`
-to archive across local Codex homes. Only threads started under the system
+to archive across local Codex homes. Add `--older-than-hours N` to require more than
+N hours since the last rollout write. Only threads started under the system
 temporary directory or a removed `.worktree/<name>` are selected, with one
 archive attempt per thread ID. Threads in use by a local pane are skipped.
 Codex archives spawned subagents with their parent, so tidy skips a parent

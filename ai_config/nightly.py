@@ -88,7 +88,7 @@ def run(stale_hours: float) -> int:
     if enabled("autoupdate"):
         from . import autoupdate
 
-        code = autoupdate.run()
+        code = autoupdate.run(scheduled=True)
         if autoupdate.restart_sessions_enabled():
             code = max(
                 code,

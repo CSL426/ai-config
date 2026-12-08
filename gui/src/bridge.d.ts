@@ -81,9 +81,9 @@ export interface MemoryInfo extends RunResult {
     last_failure?: { when: string; reason: string; paths: string[] } | null;
     slot: string; host: string; others: { host: string; slot: string }[];
   };
-  /** 每天自動更新 acg 與各家 CLI;steps 是上次執行每個工具的結果。 */
+  /** 每天自動更新與封存的設定，以及上次各步驟的結果。 */
   autoupdate?: {
-    installed: boolean; time: string; last_run: string;
+    installed: boolean; time: string; last_run: string; tidy?: boolean;
     steps: { name: string; before: string; after: string; ok: boolean; note: string; freed?: number; kept?: number; warn?: boolean }[];
   };
   keepalive: {

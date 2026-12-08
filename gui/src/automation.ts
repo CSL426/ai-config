@@ -226,18 +226,23 @@ function renderAutoupdate(info: MemoryInfo): void {
   // 沒更新成功的工具要看得到,不然一台落後好幾版也沒人發現
   // 安裝方式讓它沒辦法自動更新的（⚠）也要提醒，不只失敗的
   const failed = state.steps.filter((step) => !step.ok || step.warn);
-  const what = state.steps.some((step) => !step.ok) ? "有工具失敗" : "有工具需要處理";
+  const what = state.steps.some((step) => !step.ok) ? "有步驟失敗" : "有工具需要處理";
   const warning = $("#autoupdate-failure");
   warning.hidden = failed.length === 0;
   warning.textContent = failed.length
     ? `上次自動更新${what}（${localTime(state.last_run)}）：`
       + failed.map((step) => `${step.name} ${step.note}`).join("；")
-      + "。處理後在終端機執行 acg autoupdate run，全部成功就會清掉這則。"
+      + (failed.some((step) => step.name === "Codex 封存")
+        ? "。封存將在下次夜間更新後再執行。"
+        : "。處理後在終端機執行 acg autoupdate run，全部成功就會清掉這則。")
     : "";
 
-  $("#autoupdate-hint").textContent = state.installed && state.time
+  const hint = state.installed && state.time
     ? `每晚 ${state.time} 先更新 Claude Code、Codex、Antigravity、herdr（沒有 session 在跑時）和 acg，再用新版上傳記憶；時間在上方「每晚排程的時間」改。`
     : "每晚先更新 Claude Code、Codex、Antigravity、herdr（沒有 session 在跑時）和 acg，再用新版上傳記憶；沒裝的略過，一個失敗不影響其他。";
+  $("#autoupdate-hint").textContent = state.installed && state.tidy !== undefined
+    ? hint + (state.tidy ? "更新後會封存閒置超過 24 小時的拋棄式 Codex 對話。" : "夜間 Codex 封存已關閉。")
+    : hint;
   const row = $("#autoupdate-steps-row");
   row.hidden = !state.installed;
   if (!state.installed) return;
