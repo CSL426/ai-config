@@ -25,6 +25,8 @@ _DEFAULT_NAMES = tuple(f"helper-{letter}" for letter in "abcdef")
 _AGENT_STATUSES = {"idle", "working", "done"}
 _UNSAFE_AGENT_ARGS = "agent arguments cannot be encoded safely for the target shell"
 _TASK_TITLE_LIMIT = 12
+_NOT_A_SHELL = "is not an available shell"
+_SHELL_READY_SECONDS = 10.0
 _POLL_SECONDS = 0.5
 _STEP_SECONDS = 30.0
 _STATUS_NAV = "←/→ tabs"
@@ -211,8 +213,14 @@ def _close_failed_spawn(created: dict, registered: bool) -> None:
 def _start_helper(pane: str, terminal: str, kind: str, label: str, initial: str) -> None:
     agent_name = "helper-" + hashlib.sha256(terminal.encode()).hexdigest()[:16]
     start = ("agent", "start", agent_name, "--kind", kind, "--pane", pane)
-    code, output = messaging._herdr_run(*start, "--", initial, timeout=35.0)
-    reason = messaging._herdr_error(output) if code else ""
+    # 剛 split 出來的窗格,shell 還沒跑到提示字元前 herdr 會回 not an available shell
+    deadline = time.monotonic() + _SHELL_READY_SECONDS
+    while True:
+        code, output = messaging._herdr_run(*start, "--", initial, timeout=35.0)
+        reason = messaging._herdr_error(output) if code else ""
+        if not (code and _NOT_A_SHELL in reason.casefold()) or time.monotonic() > deadline:
+            break
+        time.sleep(_POLL_SECONDS)
     fallback = _UNSAFE_AGENT_ARGS in reason.casefold()
     if fallback:
         current = _pane(pane)
@@ -306,7 +314,8 @@ def spawn(kind: str, *, name: str = "", cwd: Path | None = None,
             if brief:
                 initial += f" 請讀取交辦檔 {json.dumps(str(brief), ensure_ascii=False)} 並照做。"
             elif prompt:
-                initial += f"\n\n{prompt}"
+                # herdr 不接受含換行的啟動參數(invalid_agent_argument),第一則提示壓成一行
+                initial += " " + " ".join(prompt.split())
             _check_text(initial)
 
             options = ["--cwd", str(directory), "--no-focus"]
