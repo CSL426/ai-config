@@ -32,9 +32,8 @@ acg 是跨機器、跨工具的 AI 設定管理 CLI。私人資料庫是設定�
 | `keepalive` | `../keepalive/SKILL.md` | 查用量視窗錨定設定 |
 | `autoupdate` | `../autoupdate/SKILL.md` | 查每晚排程:自動更新與記憶上傳的設定與昨晚結果 |
 | `repos` | `../repos/SKILL.md` | 這台每晚同步哪些 git repo(例如知識庫)、上次結果、加入或移除 |
-| `agents` | `../agents/SKILL.md` | 招募 herdr 幫手與切換 Codex 帳號 |
+| `agents` | `../agents/SKILL.md` | 列出 herdr 窗格的 agent 與版本、安全重開舊版、招小弟、切換 Codex 帳號 |
 | `msg` | `../msg/SKILL.md` | 傳話給 Codex 等其他正在跑的 session,或列出誰在線上 |
-| `agents` | `../agents/SKILL.md` | 列出本機 herdr 裡的 agent 窗格與版本，或安全重開舊版窗格 |
 | `handoff` | `../handoff/SKILL.md` | 把這條工作線交接給下一個 session,或管理 context 提醒 |
 | `handoffs` | `../handoffs/SKILL.md` | 列出這個專案還沒被接手的工作線 |
 | `pickup` | `../pickup/SKILL.md` | 接手一條交接出來的工作線 |
