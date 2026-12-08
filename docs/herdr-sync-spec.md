@@ -50,7 +50,9 @@ machines can skip it before installation.
   `all`, skipped silently when `herdr` is not on PATH.
 - `init` / gather: copy `config.toml`; write the manifest from
   `plugins.json` (only `kind: github` sources; skip others with a warning).
-- `status`: diff both files like other settings.
+- `status`: diff both files like other settings, and report Herdr agent
+  integration status (`claude`, `codex` for each local `CODEX_HOME`, and
+  `antigravity-cli`) for tools installed on this machine.
 - `apply`:
   - `config.toml`: same backup-then-write path as other settings, then
     `herdr server reload-config` when a server is running (ignore failure,
@@ -63,6 +65,14 @@ machines can skip it before installation.
     Herdr requires a running server for enable and disable. Existing installs
     from the same source keep their ref and still get their enabled state aligned.
   - A plugin whose `platforms` excludes this OS is skipped with a note.
+  - agent integrations: check `herdr integration status` for installed
+    `claude`, `codex` (per local `CODEX_HOME`: `~/.codex` and `~/.codex-*`),
+    and `agy` (`antigravity-cli`). Install or update any `not installed` /
+    `outdated` target with `herdr integration install <target>` (passing
+    `CODEX_HOME` for each Codex home), then trust newly installed/updated
+    Codex hooks via `codex_hook_trust`. Integrations are machine-local and
+    not stored in `data/herdr/`. Older `herdr` binaries without `integration`
+    are skipped gracefully.
 - Credentials: `config.toml` may in future carry tokens; run it through the
   existing credential check like every gathered file.
 

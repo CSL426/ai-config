@@ -616,6 +616,7 @@ def _status_herdr() -> bool:
         live_config = herdr.read_config(live.config)
         saved = herdr.read_manifest(repo_manifest)
         installed = herdr.read_registry(live.registry)
+        integrations = herdr.integration_statuses(live)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         log_error(f"Could not compare Herdr settings: {exc}")
         return False
@@ -624,6 +625,7 @@ def _status_herdr() -> bool:
     if (
         saved_config is None and live_config is None
         and not (repo_manifest.is_file() or live.registry.is_file())
+        and not integrations
     ):
         return True
     log_header("Status: herdr")
@@ -656,7 +658,16 @@ def _status_herdr() -> bool:
     local_only = sorted(installed.keys() - saved.keys())
     for name in local_only:
         log_info(f"Herdr plugin {name}: only on this machine")
-    if saved_config == live_config and applicable == manifest and not local_only:
+    for item in integrations:
+        ver = f" ({item.version})" if item.version else ""
+        if item.state == "current":
+            log_success(f"Herdr integration {item.label}: current{ver}")
+        elif item.state == "outdated":
+            print(f"  {YELLOW}~ integration {item.label}{NC}: outdated{ver} (apply updates it)")
+        else:
+            print(f"  {YELLOW}+ integration {item.label}{NC}: not installed (apply installs it)")
+    pending_integrations = any(item.needs_install for item in integrations)
+    if saved_config == live_config and applicable == manifest and not local_only and not pending_integrations:
         log_success("No differences found")
     return True
 

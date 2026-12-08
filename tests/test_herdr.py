@@ -23,12 +23,62 @@ args = sys.argv[1:]
 if args == ["--help"]:
     print(f"Config: {root / 'config.toml'}")
     sys.exit(0)
+if args == ["integration", "status"]:
+    if os.environ.get("TEST_HERDR_NO_INTEGRATION") == "1":
+        sys.exit(2)
+    state_file = root / "integrations.json"
+    states = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {}
+    home = Path.home()
+    codex_home = Path(os.environ.get("CODEX_HOME") or str(home / ".codex"))
+    specs = [
+        ("claude", "claude", home / ".claude" / "hooks" / "herdr-agent-state.sh", "v11"),
+        ("codex", f"codex:{codex_home}", codex_home / "herdr-agent-state.sh", "v10"),
+        ("antigravity-cli", "antigravity-cli", home / ".gemini" / "config" / "hooks" / "herdr-agent-state.sh", "v4"),
+    ]
+    for name, key, script, default_ver in specs:
+        entry = states.get(key, states.get(name))
+        if entry is None:
+            print(f"{name}: current ({default_ver}) ({script})")
+        else:
+            st = entry["state"]
+            ver = entry.get("version", "")
+            if st == "not installed":
+                print(f"{name}: not installed ({script})")
+            else:
+                print(f"{name}: {st} ({ver}) ({script})")
+    sys.exit(0)
 with (root / "commands.log").open("a", encoding="utf-8") as log:
     log.write(json.dumps(args) + "\n")
 if args == ["status", "server", "--json"]:
     print(json.dumps({"running": os.environ.get("TEST_HERDR_DOWN") != "1"}))
 elif args == ["server", "reload-config"]:
     sys.exit(int(os.environ.get("TEST_HERDR_RELOAD_EXIT", "0")))
+elif args[:2] == ["integration", "install"] and len(args) == 3:
+    target = args[2]
+    home = Path.home()
+    codex_home = Path(os.environ.get("CODEX_HOME") or str(home / ".codex"))
+    with (root / "integration-installs.log").open("a", encoding="utf-8") as log:
+        log.write(json.dumps({"target": target, "codex_home": os.environ.get("CODEX_HOME")}) + "\n")
+    state_file = root / "integrations.json"
+    states = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {}
+    if target == "codex":
+        codex_home.mkdir(parents=True, exist_ok=True)
+        script = codex_home / "herdr-agent-state.sh"
+        script.write_text("#!/bin/sh\n# installed by herdr\n# HERDR_INTEGRATION_ID=codex\n", encoding="utf-8")
+        literal = "'" + str(script).replace("'", "'\"'\"'") + "'"
+        (codex_home / "hooks.json").write_text(json.dumps({
+            "hooks": {"SessionStart": [{"hooks": [
+                {"type": "command", "command": f"bash {literal} session", "timeout": 10}
+            ]}]}
+        }), encoding="utf-8")
+        states[f"codex:{codex_home}"] = {"state": "current", "version": "v10"}
+    elif target == "claude":
+        states["claude"] = {"state": "current", "version": "v11"}
+    elif target == "antigravity-cli":
+        states["antigravity-cli"] = {"state": "current", "version": "v4"}
+    else:
+        sys.exit(2)
+    state_file.write_text(json.dumps(states), encoding="utf-8")
 elif args[:1] == ["plugin"]:
     registry = root / "plugins.json"
     installed = json.loads(registry.read_text()) if registry.exists() else []
@@ -318,3 +368,201 @@ def test_herdr_plain_file_allows_symlinked_config_home_but_rejects_herdr_links(
 def test_push_scope_only_admits_the_two_herdr_files():
     files = ["herdr/config.toml", "herdr/plugins.json", "herdr/client/endpoints.json"]
     assert push_preflight._paths_outside(files, ["herdr"]) == files[2:]
+
+
+def test_parse_integration_status_handles_all_states_and_windows_paths() -> None:
+    sample = "\n".join([
+        "claude: current (v11) (/home/user/.claude/hooks/herdr-agent-state.sh)",
+        "codex: outdated (v1 < v10) (C:\\Users\\demo\\.codex\\herdr-agent-state.ps1)",
+        "antigravity-cli: not installed (/home/user/.gemini/config/hooks/herdr-agent-state.sh)",
+        "letta (experimental): not installed (/home/user/.letta/herdr-agent-session.sh)",
+    ])
+    parsed = herdr.parse_integration_status(sample)
+    assert parsed == {
+        "claude": ("current", "v11", "/home/user/.claude/hooks/herdr-agent-state.sh"),
+        "codex": ("outdated", "v1 < v10", "C:\\Users\\demo\\.codex\\herdr-agent-state.ps1"),
+        "antigravity-cli": ("not installed", "", "/home/user/.gemini/config/hooks/herdr-agent-state.sh"),
+        "letta": ("not installed", "", "/home/user/.letta/herdr-agent-session.sh"),
+    }
+
+
+def _make_fake_tools(bin_dir: Path, names: tuple[str, ...]) -> None:
+    import shutil
+
+    for name in names:
+        exe = bin_dir / name
+        exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        exe.chmod(0o700)
+    git_bin = shutil.which("git")
+    if git_bin and not (bin_dir / "git").exists():
+        (bin_dir / "git").symlink_to(git_bin)
+
+
+def test_herdr_integrations_status_and_apply_across_tools_and_multiple_codex_homes(
+    setup, monkeypatch,
+) -> None:
+    _, home, root, cli = setup
+    bin_dir = root.parent / "fake-tools"
+    bin_dir.mkdir()
+    _make_fake_tools(bin_dir, ("claude", "codex", "agy"))
+    herdr_bin = Path(os.environ["PATH"].split(os.pathsep)[0])
+    monkeypatch.setenv("PATH", f"{herdr_bin}{os.pathsep}{bin_dir}")
+
+    codex_default = home / ".codex"
+    codex_work = home / ".codex-work"
+    codex_default.mkdir(exist_ok=True)
+    codex_work.mkdir(exist_ok=True)
+    (codex_default / "config.toml").write_text("", encoding="utf-8")
+    (codex_work / "config.toml").write_text("", encoding="utf-8")
+
+    _json(root / "integrations.json", {
+        "claude": {"state": "current", "version": "v11"},
+        f"codex:{codex_default}": {"state": "outdated", "version": "v1 < v10"},
+        f"codex:{codex_work}": {"state": "not installed", "version": ""},
+        "antigravity-cli": {"state": "not installed", "version": ""},
+    })
+
+    # status reports every installed tool & each CODEX_HOME without mutating
+    st = cli("status", "--category", "herdr")
+    assert st.returncode == 0, st.stderr
+    assert "Herdr integration claude: current (v11)" in st.stdout
+    assert "integration codex (.codex): outdated (v1 < v10)" in st.stdout
+    assert "integration codex (.codex-work): not installed" in st.stdout
+    assert "integration antigravity-cli: not installed" in st.stdout
+    assert "No differences found" not in st.stdout
+    assert _commands(root) == []
+
+    # apply --category herdr works even when data/herdr/ has no config.toml or plugins.json
+    applied = cli("apply", "--category", "herdr")
+    assert applied.returncode == 0, applied.stderr
+    assert "Updated Herdr integration codex (.codex)" in applied.stdout
+    assert "Installed Herdr integration codex (.codex-work)" in applied.stdout
+    assert "Installed Herdr integration antigravity-cli" in applied.stdout
+    assert "Installed Herdr integration claude" not in applied.stdout
+
+    installs = [
+        json.loads(line)
+        for line in (root / "integration-installs.log").read_text(encoding="utf-8").splitlines()
+    ]
+    assert installs == [
+        {"target": "codex", "codex_home": str(codex_default)},
+        {"target": "codex", "codex_home": str(codex_work)},
+        {"target": "antigravity-cli", "codex_home": None},
+    ]
+
+    # Second status shows all current; second apply is a no-op
+    st2 = cli("status", "--category", "herdr")
+    assert st2.returncode == 0, st2.stderr
+    assert "No differences found" in st2.stdout
+    (root / "commands.log").unlink()
+    applied2 = cli("apply", "--category", "herdr")
+    assert applied2.returncode == 0, applied2.stderr
+    assert _commands(root) == []
+
+
+def test_herdr_integrations_skips_uninstalled_tools_and_degrades_on_older_herdr(
+    setup, monkeypatch,
+) -> None:
+    repo, _, root, cli = setup
+    bin_dir = root.parent / "claude-only"
+    bin_dir.mkdir()
+    _make_fake_tools(bin_dir, ("claude",))
+    herdr_bin = Path(os.environ["PATH"].split(os.pathsep)[0])
+    monkeypatch.setenv("PATH", f"{herdr_bin}{os.pathsep}{bin_dir}")
+
+    _json(root / "integrations.json", {
+        "claude": {"state": "not installed", "version": ""},
+        "codex": {"state": "not installed", "version": ""},
+        "antigravity-cli": {"state": "not installed", "version": ""},
+    })
+
+    applied = cli("apply", "--category", "herdr")
+    assert applied.returncode == 0, applied.stderr
+    assert _commands(root) == [["integration", "install", "claude"]]
+
+    # Older herdr without `integration` subcommand degrades gracefully
+    monkeypatch.setenv("TEST_HERDR_NO_INTEGRATION", "1")
+    (repo / "herdr").mkdir(exist_ok=True)
+    (repo / "herdr/config.toml").write_bytes(_MARKER)
+    (root / "config.toml").write_bytes(_MARKER)
+    st = cli("status", "--category", "herdr")
+    assert st.returncode == 0, st.stderr
+    assert "No differences found" in st.stdout
+
+
+def test_herdr_codex_integration_install_triggers_codex_hook_trust(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import codex_hook_trust
+
+    home_a = tmp_path / ".codex"
+    home_b = tmp_path / ".codex-work"
+    home_a.mkdir()
+    home_b.mkdir()
+    script_b = home_b / "herdr-agent-state.sh"
+    script_b.write_text("#!/bin/sh\n# installed by herdr\n# HERDR_INTEGRATION_ID=codex\n", encoding="utf-8")
+    literal_b = "'" + str(script_b).replace("'", "'\"'\"'") + "'"
+    hooks_b = home_b / "hooks.json"
+    hooks_b.write_text(json.dumps({
+        "hooks": {"SessionStart": [{"hooks": [
+            {"type": "command", "command": f"bash {literal_b} session", "timeout": 10}
+        ]}]}
+    }), encoding="utf-8")
+
+    fake_herdr = herdr.Herdr("herdr", tmp_path / "config.toml", tmp_path / "plugins.json")
+    monkeypatch.setattr(herdr, "_run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(herdr, "_codex_homes", lambda: [home_a, home_b])
+
+    approved: list[tuple[Path, int, list[Path]]] = []
+    monkeypatch.setattr(
+        codex_hook_trust, "approve",
+        lambda path, raw, selected, homes: approved.append((path, len(selected), homes)),
+    )
+
+    change = herdr.Apply(
+        herdr=fake_herdr,
+        repo_config=tmp_path / "repo-config.toml",
+        repo_manifest=tmp_path / "repo-plugins.json",
+        old_config=None,
+        new_config=None,
+        actions=(),
+        notes=(),
+        conflicts=False,
+        integrations=(herdr.IntegrationStatus(
+            tool="codex", target="codex", state="not installed", codex_home=home_b,
+        ),),
+    )
+
+    assert herdr.finish(change) is True
+    assert approved == [(hooks_b, 1, [home_a, home_b])]
+
+
+def test_desktop_preview_shows_pending_herdr_integrations_and_confirm_installs(
+    setup, monkeypatch,
+) -> None:
+    repo, home, root, _ = setup
+    bin_dir = root.parent / "agy-only"
+    bin_dir.mkdir()
+    _make_fake_tools(bin_dir, ("agy",))
+    herdr_bin = Path(os.environ["PATH"].split(os.pathsep)[0])
+    monkeypatch.setenv("PATH", f"{herdr_bin}{os.pathsep}{bin_dir}")
+
+    _json(root / "integrations.json", {
+        "antigravity-cli": {"state": "not installed", "version": ""},
+    })
+
+    out = _drive(repo, home, [["preview_apply", ["all", "herdr"]]])
+    preview = out["preview_apply"]
+    assert preview["code"] == 0 and preview["needs_confirmation"], preview
+    assert any(
+        c["destination"] == "herdr/integrations/antigravity-cli" and c["operation"] == "create"
+        for c in preview["changes"]
+    )
+    assert _commands(root) == []
+
+    out = _drive(repo, home, [
+        ["preview_apply", ["all", "herdr"]],
+        ["confirm_apply", "preview_apply"],
+    ])
+    assert out["confirm_apply"]["code"] == 0, out["confirm_apply"]
+    assert _commands(root) == [["integration", "install", "antigravity-cli"]]
