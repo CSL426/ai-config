@@ -49,6 +49,7 @@ _HELPER_SUBCOMMANDS = {
     "agy": frozenset({"plugin", "--version", "-V", "--help", "-h"}),
 }
 _VERSION_TIMEOUT = 15.0
+_SCRIPT_SUFFIXES = frozenset({".js", ".mjs", ".cjs", ".sh", ".cmd", ".bat", ".ps1", ".py"})
 
 
 def _validate_session_id(session: str) -> str:
@@ -534,6 +535,30 @@ def parse_version_output(text: str) -> str:
     return match.group(1) if match else ""
 
 
+def running_exe(pid: "int | None", *, proc_root: Path = PROC_ROOT) -> str:
+    """Resolved `/proc/<pid>/exe` target for a running process, or '' when unavailable."""
+    if pid is None or pid <= 0 or not _is_proc_available(proc_root):
+        return ""
+    try:
+        return os.readlink(proc_root / str(pid) / "exe")
+    except OSError:
+        return ""
+
+
+def installed_exe(kind: "Kind | str", *, binary: "str | None" = None) -> str:
+    """Canonical realpath of the installed CLI binary for `kind`, or '' when missing."""
+    resolved_kind = get_kind(kind)
+    if resolved_kind is None:
+        return ""
+    exe = _resolve_binary(resolved_kind, binary)
+    if not exe:
+        return ""
+    try:
+        return os.path.realpath(exe)
+    except OSError:
+        return exe
+
+
 def running_version(
     kind: "Kind | str",
     pid: "int | None",
@@ -546,7 +571,8 @@ def running_version(
     - Claude: `version` from `~/.claude/sessions/<pid>.json`, falling back to
       `/proc/<pid>/exe` (`.../versions/<ver>`).
     - Codex: `/proc/<pid>/exe` (`.../releases/<ver>-<triple>/bin/codex`).
-    - agy: always '' until its in-place update detection is verified.
+    - agy: '' (in-place binary carries no semver in its path; use `stale` /
+      `pane_stale` with `running_exe` and `installed_exe` instead).
     """
     resolved_kind = get_kind(kind)
     if resolved_kind is None or pid is None or pid <= 0:
@@ -556,21 +582,9 @@ def running_version(
         ver = record.get("version")
         if isinstance(ver, str) and ver.strip():
             return ver.strip()
-        if _is_proc_available(proc_root):
-            try:
-                exe = os.readlink(proc_root / str(pid) / "exe")
-            except OSError:
-                return ""
-            return parse_exe_version(exe, CLAUDE)
-        return ""
+        return parse_exe_version(running_exe(pid, proc_root=proc_root), CLAUDE)
     if resolved_kind == CODEX:
-        if not _is_proc_available(proc_root):
-            return ""
-        try:
-            exe = os.readlink(proc_root / str(pid) / "exe")
-        except OSError:
-            return ""
-        return parse_exe_version(exe, CODEX)
+        return parse_exe_version(running_exe(pid, proc_root=proc_root), CODEX)
     return ""
 
 
@@ -642,19 +656,88 @@ def _semver_key(
     return (major, minor, patch, 0, tuple(pre_parts))
 
 
-def stale(running: str, installed: str) -> "bool | None":
-    """Whether `running` is older than `installed`; None when either is unknown."""
+def _exe_stale(running_path: str, installed_path: str) -> "bool | None":
+    raw_run = running_path.strip()
+    if not raw_run:
+        return None
+    if raw_run.endswith(" (deleted)") or raw_run.lower().endswith(".old"):
+        return True
+    raw_inst = installed_path.strip()
+    if not raw_inst:
+        return None
+    if Path(raw_inst).suffix.lower() in _SCRIPT_SUFFIXES:
+        return None
+    norm_run = os.path.normcase(os.path.realpath(raw_run))
+    norm_inst = os.path.normcase(os.path.realpath(raw_inst))
+    return norm_run != norm_inst
+
+
+def stale(
+    running: str = "",
+    installed: str = "",
+    *,
+    running_exe: str = "",
+    installed_exe: str = "",
+) -> "bool | None":
+    """Whether a running pane agent is older than the installed binary; None if unknown.
+
+    Checks both semver (`running` vs `installed`) and executable path
+    (`running_exe` vs `installed_exe`):
+    - If `running_exe` ends with `.old` (e.g. agy's `agy.<ts>.old` after an
+      in-place self-update) or ` (deleted)`, returns True even when `running`
+      has no version string.
+    - If `running_exe` and `installed_exe` are both native binaries and their
+      resolved paths differ, returns True (catches agy and adds a path safety
+      net for Codex).
+    - If versions are unknown (such as agy) and `running_exe` matches
+      `installed_exe`, returns False.
+    """
+    ver_stale: bool | None = None
     run_ver = running.strip()
     inst_ver = installed.strip()
-    if not run_ver or not inst_ver:
-        return None
-    if run_ver == inst_ver:
+    if run_ver and inst_ver:
+        if run_ver == inst_ver:
+            ver_stale = False
+        else:
+            run_key = _semver_key(run_ver)
+            inst_key = _semver_key(inst_ver)
+            ver_stale = (inst_key > run_key) if (run_key is not None and inst_key is not None) else True
+
+    exe_result = _exe_stale(running_exe, installed_exe)
+    if ver_stale is True or exe_result is True:
+        return True
+    if ver_stale is False or exe_result is False:
         return False
-    run_key = _semver_key(run_ver)
-    inst_key = _semver_key(inst_ver)
-    if run_key is not None and inst_key is not None:
-        return inst_key > run_key
-    return True
+    return None
+
+
+def pane_stale(
+    kind: "Kind | str",
+    pid: "int | None",
+    *,
+    installed: "str | None" = None,
+    installed_exe_path: "str | None" = None,
+    binary: "str | None" = None,
+    proc_root: Path = PROC_ROOT,
+    claude_home: "Path | None" = None,
+) -> "bool | None":
+    """Convenience staleness check for a pane process combining version and `/proc/<pid>/exe`."""
+    resolved_kind = get_kind(kind)
+    if resolved_kind is None or pid is None or pid <= 0:
+        return None
+    run_ver = running_version(resolved_kind, pid, proc_root=proc_root, claude_home=claude_home)
+    inst_ver = (
+        (installed_version(resolved_kind, binary=binary) if run_ver else "")
+        if installed is None
+        else installed
+    )
+    run_exe_path = running_exe(pid, proc_root=proc_root)
+    inst_exe = (
+        installed_exe(resolved_kind, binary=binary)
+        if installed_exe_path is None
+        else installed_exe_path
+    )
+    return stale(run_ver, inst_ver, running_exe=run_exe_path, installed_exe=inst_exe)
 
 
 def resume_argv_for_pid(

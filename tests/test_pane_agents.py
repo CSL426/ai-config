@@ -495,3 +495,98 @@ def test_pane_pid_prefers_direct_binary_and_session_owner(tmp_path: Path) -> Non
     assert pane_agents.pane_pid(
         "w1:p4", pane_agents.CLAUDE, socket_path=sock, proc_root=proc, claude_home=claude_home,
     ) == 910
+
+
+def test_stale_detects_agy_old_deleted_and_mismatched_exe_paths() -> None:
+    # agy in-place update renames the running binary to agy.<digits>.old.
+    assert pane_agents.stale(
+        running_exe="/home/user/.local/bin/agy.1796707106458690735.old",
+        installed_exe="/home/user/.local/bin/agy",
+    ) is True
+    # Even without installed_exe, a .old or (deleted) running exe is stale.
+    assert pane_agents.stale(running_exe="/home/user/.local/bin/agy.1796707106.old") is True
+    assert pane_agents.stale(running_exe="/home/user/.local/bin/agy (deleted)") is True
+    # Different binary path -> stale even when version strings are empty.
+    assert pane_agents.stale(
+        "", "1.5.26",
+        running_exe="/opt/old/bin/agy",
+        installed_exe="/home/user/.local/bin/agy",
+    ) is True
+    # Matching exe path with no running version -> up to date (False, not None).
+    assert pane_agents.stale(
+        "", "1.5.26",
+        running_exe="/home/user/.local/bin/agy",
+        installed_exe="/home/user/.local/bin/agy",
+    ) is False
+    # Missing running_exe and running version (e.g. Windows without /proc) -> None.
+    assert pane_agents.stale(
+        "", "1.5.26",
+        running_exe="",
+        installed_exe="/home/user/.local/bin/agy",
+    ) is None
+
+
+def test_stale_codex_exe_path_safety_net_and_script_wrapper_handling() -> None:
+    # Codex exe path differs from realpath(codex) -> stale even if version strings match or are empty.
+    assert pane_agents.stale(
+        "0.174.0", "0.174.0",
+        running_exe="/opt/old/releases/0.174.0-x86_64-unknown-linux-musl/bin/codex",
+        installed_exe="/opt/new/releases/0.174.0-x86_64-unknown-linux-musl/bin/codex",
+    ) is True
+    assert pane_agents.stale(
+        "", "0.174.0",
+        running_exe="/opt/old/bin/codex",
+        installed_exe="/opt/new/bin/codex",
+    ) is True
+    # Matching exe path and version -> False.
+    same = "/opt/releases/0.174.0-x86_64-unknown-linux-musl/bin/codex"
+    assert pane_agents.stale("0.174.0", "0.174.0", running_exe=same, installed_exe=same) is False
+    # npm wrapper (.js) with matching semver must not false-positive on path mismatch.
+    assert pane_agents.stale(
+        "0.174.0", "0.174.0",
+        running_exe="/opt/node_modules/@openai/codex/vendor/codex",
+        installed_exe="/opt/node_modules/@openai/codex/bin/codex.js",
+    ) is False
+
+
+def test_pane_stale_uses_proc_exe_for_agy_and_codex(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    agy_current = bin_dir / "agy"
+    agy_old = bin_dir / "agy.1796707106458690735.old"
+    agy_current.write_text("", encoding="utf-8")
+    agy_old.write_text("", encoding="utf-8")
+
+    codex_v1 = tmp_path / "releases" / "0.174.0-x86_64-unknown-linux-musl" / "bin" / "codex"
+    codex_v2 = tmp_path / "releases" / "0.175.0-x86_64-unknown-linux-musl" / "bin" / "codex"
+    codex_v1.parent.mkdir(parents=True)
+    codex_v2.parent.mkdir(parents=True)
+    codex_v1.write_text("", encoding="utf-8")
+    codex_v2.write_text("", encoding="utf-8")
+    codex_link = bin_dir / "codex"
+
+    proc = tmp_path / "proc"
+    try:
+        codex_link.symlink_to(codex_v2)
+        _make_proc(proc, 951, comm="agy", exe_target=agy_old)
+        _make_proc(proc, 952, comm="agy", exe_target=agy_current)
+        _make_proc(proc, 953, comm="codex", exe_target=codex_v1)
+        _make_proc(proc, 954, comm="codex", exe_target=codex_v2)
+    except OSError:
+        pytest.skip("symlinks unavailable on this platform")
+
+    monkeypatch.setattr(
+        pane_agents.subprocess,
+        "run",
+        lambda *a, **k: pytest.fail("exe-path checks should not spawn --version"),
+    )
+
+    assert pane_agents.pane_stale(pane_agents.AGY, 951, binary=str(agy_current), proc_root=proc) is True
+    assert pane_agents.pane_stale(pane_agents.AGY, 952, binary=str(agy_current), proc_root=proc) is False
+    assert pane_agents.pane_stale(pane_agents.CODEX, 953, binary=str(codex_link), proc_root=proc) is True
+    assert pane_agents.pane_stale(pane_agents.CODEX, 954, binary=str(codex_link), proc_root=proc) is False
+    assert pane_agents.pane_stale(
+        pane_agents.AGY, 951, binary=str(agy_current), proc_root=tmp_path / "missing-proc",
+    ) is None
