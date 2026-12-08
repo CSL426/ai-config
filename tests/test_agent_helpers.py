@@ -123,7 +123,86 @@ def test_timeout_checks_running_agent_and_hooks_never_get_input(herdr):
     with pytest.raises(helpers.HelperError, match="Hooks need review"):
         helpers.spawn("codex", prompt="task two")
     assert not any(call[:2] in {("pane", "send-text"), ("pane", "send-keys")} for call in herdr.calls)
-    assert HELPER in herdr.rows
+    assert HELPER not in herdr.rows
+    assert not helpers._state_path(HELPER).exists()
+
+
+@pytest.mark.parametrize("fail_enter", [False, True])
+def test_spawn_tries_plain_prompt_after_encoding_refusal(herdr, monkeypatch, fail_enter):
+    prompt = "這是 acg spawn 的測試。請只回覆 PONG,不要做其他事。"
+    sleeps = []
+    monkeypatch.setattr(messaging.time, "sleep", sleeps.append)
+
+    def command(*args, **kwargs):
+        herdr.calls.append(args)
+        if args[:2] == ("agent", "start"):
+            if "--" in args:
+                return 1, '{"error":{"message":"agent arguments cannot be encoded safely for the target shell"}}'
+            herdr.rows[HELPER]["agent"] = "agy"
+            herdr.screens[HELPER] = "────────\n> \n────────"
+        if args[:2] == ("pane", "send-keys") and fail_enter:
+            return 1, "Enter failed"
+        return 0, ""
+
+    monkeypatch.setattr(messaging, "_herdr_run", command)
+    if fail_enter:
+        with pytest.raises(messaging.MessagingError, match="Enter failed"):
+            helpers.spawn("agy", prompt=prompt)
+        assert HELPER not in herdr.rows
+        assert not helpers._state_path(HELPER).exists()
+    else:
+        expected_title = prompt[:12].rstrip()
+        assert f"helper-a（Antigravity {expected_title}）" in helpers.spawn("agy", prompt=prompt)
+        assert herdr.rows[HELPER]["label"] == f"helper-a（Antigravity {expected_title}）"
+    start, retry = [call for call in herdr.calls if call[:2] == ("agent", "start")]
+    assert retry == start[:-2]
+    sent = next(call for call in herdr.calls if call[:2] == ("pane", "send-text"))
+    assert sent == ("pane", "send-text", HELPER, start[-1])
+    assert sent[-1].endswith(prompt) and "[acg 訊息" not in sent[-1]
+    assert herdr.calls.index(sent) < herdr.calls.index(("pane", "send-keys", HELPER, "Enter"))
+    assert sleeps == [1.2]
+
+
+@pytest.mark.parametrize("step", ["state", "rename", "start", "replacement"])
+def test_failed_spawn_only_cleans_up_its_new_terminal(herdr, monkeypatch, step):
+    if step == "state":
+        original = helpers._write_text_atomic
+
+        def failed_write(path, content):
+            original(path, content)
+            raise OSError("state failed")
+
+        monkeypatch.setattr(helpers, "_write_text_atomic", failed_write)
+    elif step == "rename":
+        original = messaging._herdr
+
+        def failed_rename(*args, **kwargs):
+            if args[:2] == ("pane", "rename"):
+                return {"error": {"message": "rename failed"}}
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(messaging, "_herdr", failed_rename)
+    elif step == "start":
+        herdr.startup[:] = [1, "start failed"]
+    else:
+        def replace_terminal(pane, terminal, kind, label, initial):
+            herdr.rows[HELPER] = {**herdr.rows[HELPER], "terminal_id": "replacement"}
+            raise helpers.HelperError("replacement failed")
+
+        monkeypatch.setattr(helpers, "_start_helper", replace_terminal)
+    with pytest.raises((helpers.HelperError, OSError), match=f"{step} failed"):
+        helpers.spawn("agy", prompt="test")
+    assert LEAD in herdr.rows
+    assert (HELPER in herdr.rows) == (step == "replacement")
+    assert not helpers._state_path(HELPER).exists()
+
+
+def test_brief_file_stem_is_truncated_in_label(herdr, tmp_path):
+    brief = tmp_path / "超過十二個中文字元的交辦檔名.md"
+    brief.write_text("# 另一個標題\n", encoding="utf-8")
+    expected_title = brief.stem[:12]
+    assert f"helper-a（Claude {expected_title}）" in helpers.spawn("claude", brief=brief)
+    assert str(brief) in herdr.calls[-1][-1]
 
 
 def test_close_rejects_an_unowned_or_recreated_terminal(herdr):

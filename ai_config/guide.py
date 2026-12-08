@@ -658,8 +658,12 @@ helper its own `.worktree/` directory. The CLI offers idle helpers in the
 same tab first. If there is no available helper, it splits a new pane or,
 when the tab already holds five panes, opens a tab in the same workspace.
 The initial prompt tells the helper who recruited it and where to send its
-report using `{entrypoint} msg send <lead pane>`. Have the lead verify the
-diff and checks before integrating the result.
+report using `{entrypoint} msg send <lead pane>`. If herdr cannot pass the
+prompt at launch, acg sends it once the new agent's input box is empty.
+The task label uses up to 12 characters. With `--brief` and no `--name`,
+it comes from the filename stem. A failed spawn closes the new pane and
+clears its ownership record. Have the lead verify the diff and checks
+before integrating the result.
 
 `{entrypoint} agents send <pane> <text>` types into an empty agent input
 box and updates the task label for helpers created by acg.
