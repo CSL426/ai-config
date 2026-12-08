@@ -362,5 +362,12 @@ def test_remove_worktree_force_survives_the_global_flag_strip(monkeypatch, tmp_p
         agent_helpers, "remove_worktree",
         lambda worktree, force=False: seen.update(force=force) or "ok",
     )
-    cli_dispatch.main(["agents", "remove-worktree", str(worktree), "--force"], lambda: None)
+    from ai_config import console
+
+    # --force 會打開全域旗標;不還原的話後面的確認提示測試全部被跳過
+    monkeypatch.setattr(console, "_FORCE", console.forced())
+    try:
+        cli_dispatch.main(["agents", "remove-worktree", str(worktree), "--force"], lambda: None)
+    finally:
+        console.set_force(False)
     assert seen == {"force": True}
