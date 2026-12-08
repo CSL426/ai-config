@@ -110,6 +110,39 @@ New subcommand group `acg agents`:
 in the report (it is a per-user preference in `~/.claude.json`/settings,
 verify where it lives first).
 
+## Flow 3: helpers in the same herdr tab (user request 2026-12-08)
+
+The user wants agents to recruit helpers the way the lead session did by
+hand, and every agent (Claude, Codex, agy) to learn it from acg, not from
+one session's memory. Mechanics go into acg, judgment into a skill.
+
+- `acg agents spawn <claude|codex|agy> [--name <n>] [--cwd <dir>] [--brief <file> | --prompt <text>]`
+  - Reuse first: an idle agent of that kind already in the caller's tab
+    with nothing pending is offered instead of a new pane (print it; the
+    caller decides).
+  - Otherwise split a pane in the caller's own tab (`HERDR_PANE_ID` → its
+    tab); only when that tab already holds `MAX_PANES_PER_TAB` (5) panes,
+    open a new tab in the same workspace. Never a new workspace.
+  - Start the agent with `herdr agent start <name> --kind <kind> --pane
+    <new> [-- <prompt>]` (names must match `[a-z][a-z0-9_-]{0,31}`;
+    derive one). A brief file is passed as a one-line prompt pointing to it.
+  - herdr may report `timeout waiting for agent startup` while the agent
+    did start (seen with Codex): check the pane before calling it a failure.
+  - Codex may stop on "Hooks need review": report it to the caller; trusting
+    hooks is the user's decision, never answered by acg.
+- `acg agents send <pane> <text>` — the typing rule (text, 1.2 s, Enter;
+  refuse when the box holds a draft), for agents that are not acg msg peers.
+- `acg agents close <pane>` — only panes acg spawned (keep a record under
+  acg's state dir); refuse others.
+- Skill `plugin/skills/agents/SKILL.md` (reaches Codex and agy through the
+  plugin-everywhere work): when to recruit a helper and which kind
+  (Codex for implementation, agy for review or a second opinion, Claude
+  subagents only for read-only research), write a self-contained brief
+  file, assign one worktree per helper under `.worktree/`, the helper
+  reports back with `acg msg send <lead pane>`, and the lead reviews every
+  result itself (reads the diff, reruns checks) before merging. Up to 4–6
+  panes per tab.
+
 ## Surfaces
 
 CLI + `usage()`, `ai_config/guide.py`, plugin skills (`handoff`, `pickup`,
