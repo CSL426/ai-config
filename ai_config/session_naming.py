@@ -137,15 +137,15 @@ def sync_herdr(value: dict) -> None:
     name = chosen_name(record_of(session_id))
     if not name:
         return
-    from .messaging import _herdr
+    from . import pane_driver
 
-    agent = ((_herdr("agent", "get", pane, timeout=5.0) or {}).get("result") or {}).get("agent")
+    agent = ((pane_driver.call("agent", "get", pane, timeout=5.0) or {}).get("result") or {}).get("agent")
     if not isinstance(agent, dict) or pane_agents.get_kind(str(agent.get("agent") or "")) is None:
         return
     target = herdr_name(name)
     if not target or agent.get("name") == target:
         return
-    if not _renamed(_herdr("agent", "rename", pane, target, timeout=5.0)):
+    if not _renamed(pane_driver.call("agent", "rename", pane, target, timeout=5.0)):
         from .shared_hooks import _log
 
         _log("session-sync", f"herdr 沒接受窗格 {pane} 的名稱 {target}")
@@ -176,26 +176,29 @@ def valid(name: str) -> str:
 def rename_now(pane: str, session: str, name: str) -> None:
     """The detached half: once the turn ends, type /rename (when supported) and name the pane."""
     from . import handoff_restart as hr
-    from .messaging import _herdr
+    from . import pane_driver
 
-    agent = hr._wait_stopped(pane, hr.TURN_LIMIT)
-    kind = pane_agents.get_kind(str(agent.get("agent") or ""))
-    if kind is None or hr._session(agent, pane) != session:
-        raise hr.RestartError(f"窗格 {pane} 裡已經不是要取名的那段對話;沒有改名")
-    hr._box_empty(pane, "改名,請自己 /rename", kind)
-    hr._still(pane, session, kind)
-    if kind in (pane_agents.CLAUDE, pane_agents.CODEX):
-        hr._type(pane, f"/rename {name}")
+    hr._wait_stopped(pane, hr.TURN_LIMIT)
     target = herdr_name(name)
+    # 確認、打字、改 herdr 名字都在鎖裡,而且用鎖裡重讀的 agent
+    with pane_driver.pane_lock(pane):
+        agent = pane_driver.agent(pane)
+        kind = pane_agents.get_kind(str((agent or {}).get("agent") or ""))
+        if agent is None or kind is None:
+            raise hr.RestartError(f"窗格 {pane} 裡已經不是要取名的那段對話;沒有改名")
+        current, pid = hr.identity(pane, agent, kind)
+        if not current or not hr._same(current, session, kind):
+            raise hr.RestartError(f"窗格 {pane} 裡已經不是要取名的那段對話;沒有改名")
+        if kind in (pane_agents.CLAUDE, pane_agents.CODEX):
+            pane_driver.type_into_agent(pane, kind, session, f"/rename {name}", pid=pid)
+        if target and not _renamed(pane_driver.call("agent", "rename", pane, target, timeout=10.0)):
+            raise hr.RestartError(f"對話名稱已改,但 herdr 沒接受窗格 {pane} 的名稱 {target}")
     if not target:
         hr.report_failure(
             COMMAND,
             f"「{name}」沒有 herdr 能用的字元(只收英文小寫、數字、_、-);對話名稱已改,窗格名稱沒動",
             notify=False,
         )
-        return
-    if not _renamed(_herdr("agent", "rename", pane, target, timeout=10.0)):
-        raise hr.RestartError(f"對話名稱已改,但 herdr 沒接受窗格 {pane} 的名稱 {target}")
 
 
 COMMAND = "__session-rename"
@@ -204,23 +207,31 @@ COMMAND = "__session-rename"
 def schedule(name: str) -> str:
     """Name this session: through herdr when in a pane; returns the pane, "" outside herdr."""
     from . import handoff_restart as hr
+    from . import pane_driver
 
-    pane = os.environ.get("HERDR_PANE_ID", "").strip()
+    pane = pane_driver.self_pane()
     if not pane:
         return ""
     agent = hr._agent(pane)
     kind = pane_agents.get_kind(str(agent.get("agent") or ""))
-    session = hr._session(agent, pane) if kind is not None else ""
+    if kind == pane_agents.CODEX:
+        # Codex 只認 CODEX_THREAD_ID;herdr 給的值可能是別格的對話。
+        # 背景程序要用 /status 確認,沒有窗格裡的行程(沒有 /proc)就不排
+        has_process = pane_agents.pane_pid(pane, pane_agents.CODEX) is not None
+        session = pane_agents.codex_env_session().lower() if has_process else ""
+    else:
+        session = hr._session(agent, pane) if kind is not None else ""
     if kind is None or not session:
         return ""
-    hr._take_lock(pane)
-    return hr.spawn([COMMAND, pane, session, name], pane)
+    pane_driver.claim_schedule(pane)
+    return pane_driver.spawn_detached([COMMAND, pane, session, name], pane)
 
 
 def run_detached(args: list[str]) -> int:
     if len(args) != 3 or not valid(args[2]):
         return 1
     from . import handoff_restart as hr
+    from . import pane_driver
 
     try:
         rename_now(*args)
@@ -228,5 +239,5 @@ def run_detached(args: list[str]) -> int:
         hr.report_failure(COMMAND, str(exc))
         return 1
     finally:
-        hr._lock_path(args[0]).unlink(missing_ok=True)
+        pane_driver.release_schedule(args[0])
     return 0

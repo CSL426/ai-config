@@ -610,8 +610,11 @@ def test_pane_stale_uses_proc_exe_for_agy_and_codex(
 def test_codex_cmdline_session_and_resolve_codex_pane(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import pane_fake
+
     from ai_config import messaging
 
+    pane_fake.route_driver_through_messaging(monkeypatch)
     sid_a = "019a0000-0000-7000-8000-0000000000aa"
     sid_b = "019a0000-0000-7000-8000-0000000000bb"
     proc = tmp_path / "proc"

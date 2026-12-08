@@ -31,6 +31,31 @@ herdr `agent_status` lags right after a start or resume (reported
 `working` on an idle Codex for several seconds): require `QUIET_POLLS`
 consecutive stopped readings, as `handoff_restart._wait_stopped` does.
 
+Verified 2026-12-08 (herdr 0.9.5, Codex 0.174.0, throwaway panes):
+
+- `herdr pane send-text <pane> <text...>` joins every argument after the
+  pane id with spaces and types it literally; `--` is typed too, and text
+  starting with `-` is not parsed as an option. Pass the text as the one
+  last argument, without `--`.
+- The `codex resume <id>` Codex prints on `/exit` is that pane's own
+  current thread: it matched `/status` in two Codex panes sharing one
+  directory and after `/new`, while `/proc/<pid>/cmdline` still showed the
+  `resume <old>` it was launched with.
+- A Codex tool shell gets `HERDR_PANE_ID` from the app-server daemon (the
+  pane that started it first); `CODEX_THREAD_ID` is the caller's thread.
+- In a narrow pane `/status` wraps the session UUID over several lines and
+  its key hint no longer reads `←/→ tabs`.
+
+All typing goes through `ai_config/pane_driver.py`: one herdr executor (an
+unanswered query is never "no agent"), one lock per (herdr socket, pane)
+(refused when the socket cannot be told, re-entrant per thread),
+`type_into_agent` re-checking kind, status, empty box and conversation
+right before the keys, `type_into_shell` only once the shell is back and the
+old process is gone, one Codex `/status` probe, one detached spawner. Codex
+identity for exit/resume is the `/status` probe plus the printed exit id;
+herdr's value and the rollout cwd are hints only. A contract test fails if
+any other module spells `pane send-text` or `pane send-keys`.
+
 Windows: no `/proc`. Use herdr's `agent_session` when present, otherwise
 the flow refuses for that pane with a clear reason (do not guess).
 

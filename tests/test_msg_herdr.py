@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 
+import pane_fake
 import pytest
 
 from ai_config import messaging
@@ -12,6 +13,11 @@ AGENTS = {"result": {"agents": [
     {"agent": "agy", "agent_status": "idle", "cwd": "/w", "name": "agyy", "pane_id": "w1:p1"},
     {"agent": "codex", "agent_status": "blocked", "cwd": "/w", "pane_id": "w1:p2"},
 ]}}
+
+
+@pytest.fixture(autouse=True)
+def _driver_uses_the_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
+    pane_fake.route_driver_through_messaging(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -578,9 +584,13 @@ def test_an_unreachable_machine_is_not_reported_as_a_missing_agent(monkeypatch: 
 
 
 def test_only_enabled_saved_machines_are_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ai_config import pane_driver
+
     listed = '[{"label": "on", "enabled": true}, {"label": "off", "enabled": false}]'
-    monkeypatch.setattr(messaging.shutil, "which", lambda name: "/bin/herdr")
-    monkeypatch.setattr(messaging.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, listed, ""))
+    monkeypatch.setattr(
+        pane_driver, "run",
+        lambda *a, **k: (0, listed, "") if a[:2] == ("machine", "list") else (-1, "", ""),
+    )
     assert messaging.herdr_machines() == ["on"]
 
 
@@ -605,6 +615,13 @@ def test_an_unreadable_status_is_not_taken_for_idle(monkeypatch: pytest.MonkeyPa
     ("agy", "─" * 20 + "\n> half typed\n" + "─" * 20 + "\n", False),
     ("agy", "─" * 20 + "\n> \n  multiline draft\n" + "─" * 20 + "\n", False),
     ("codex", "Hooks need review\nPress Enter\n", False),
+    # 窄窗格:狀態列折成兩行,第一行只有「模型 · Context」
+    ("codex", "\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n\n"
+              "  GPT-6.2-Sol high · Context\n  93% left · /tmp/w…\n  ← for agents\n", True),
+    ("codex", "› fix the\n  wrapped bug\n\n  GPT-6.2-Sol high · Context\n  93% left · /tmp/w…\n", False),
+    ("codex", "› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  GPT-6.2-Sol default · /tmp/a/\n"
+              "  b/work · master · 5h 98% left · weekly 49% left\n  ← for agents\n", True),
+    ("codex", "› a · b\n\n  GPT-6.2-Sol default · /tmp/a/\n  b · 5h 98% left\n", False),
 ])
 def test_input_empty_across_claude_codex_and_agy(tool: str, screen: str, expected: bool) -> None:
     assert messaging.input_empty(screen, tool) is expected
@@ -794,7 +811,8 @@ def test_sgr_parser_and_multiline_draft_edge_cases(
 
 
 @pytest.mark.parametrize(("response", "pattern"), [
-    (None, "讀不到"),
+    # herdr 沒回答不等於窗格裡沒有 agent,一樣不打字
+    (None, "沒有回應"),
     ({"result": {}}, "讀不到"),
     ({"result": {"agent": None}}, "讀不到"),
     ({"error": {"code": "no_agent"}}, "讀不到"),

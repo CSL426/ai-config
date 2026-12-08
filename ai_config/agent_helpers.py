@@ -14,7 +14,15 @@ from pathlib import Path
 from secrets import choice
 from typing import TypeVar
 
-from . import codex_archive, handoff, keepalive_limits, keepalive_runner, messaging, pane_agents, paths
+from . import (
+    codex_archive,
+    handoff,
+    keepalive_limits,
+    keepalive_runner,
+    pane_agents,
+    pane_driver,
+    paths,
+)
 from .autoupdate import state_dir
 from .locking import exclusive_lock
 from .memory_paths import _write_text_atomic, assert_plain_path
@@ -32,7 +40,6 @@ _NOT_A_SHELL = "is not an available shell"
 _SHELL_READY_SECONDS = 10.0
 _POLL_SECONDS = 0.5
 _STEP_SECONDS = 30.0
-_STATUS_NAV = "←/→ tabs"
 _HOOKS_REVIEW = re.compile(r"hooks?\s+need\s+review", re.IGNORECASE)
 _QUOTA_MESSAGE = re.compile(
     r"^[ \t]*(?:[■✕×!][ \t]*)?(?:you(?:['’]ve| have) hit your (?:usage )?limit"
@@ -40,27 +47,17 @@ _QUOTA_MESSAGE = re.compile(
     re.MULTILINE | re.IGNORECASE,
 )
 _UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
-_EXIT_HINT = re.compile(
-    rf"^\s*(?:To continue this session, run\s*:?\s*)?codex resume ({_UUID})\s*$",
-    re.IGNORECASE | re.MULTILINE,
-)
 _PANE_ID = re.compile(r"w[A-Za-z0-9]+:p[A-Za-z0-9]+")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 _T = TypeVar("_T")
 
 
-class HelperError(Exception):
-    """A local herdr helper operation could not be completed."""
+# 幫手操作與 pane_driver 共用一種錯誤:窗格層的拒絕和這裡的拒絕由同一個 except 接住
+HelperError = pane_driver.PaneError
 
 
 def _result(*args: str, timeout: float = 10.0) -> dict:
-    response = messaging._herdr(*args, timeout=timeout) or {}
-    result = response.get("result")
-    if isinstance(result, dict):
-        return result
-    error = response.get("error")
-    reason = error.get("message") if isinstance(error, dict) else None
-    raise HelperError(f"herdr {' '.join(args[:2])}：{reason or '讀不到 herdr 回應'}")
+    return pane_driver.result(*args, timeout=timeout)
 
 
 def _record(result: dict, name: str) -> dict:
@@ -84,7 +81,7 @@ def _pane(pane: str) -> dict:
 
 
 def _screen(pane: str, *, ansi: bool = False, recent: bool = False) -> str:
-    return messaging._herdr_text(
+    return pane_driver.text(
         "pane", "read", "--source", "recent-unwrapped" if recent else "visible",
         "--format", "ansi" if ansi else "text", pane,
     )
@@ -98,7 +95,7 @@ def _field(record: dict, key: str) -> str:
 
 
 def _state_path(pane: str) -> Path:
-    socket = messaging._herdr_socket()
+    socket = pane_driver.socket()
     if not socket:
         raise HelperError("無法辨識 herdr 的本機 socket")
     key = hashlib.sha256(f"{os.path.normcase(os.path.abspath(socket))}\0{pane}".encode()).hexdigest()
@@ -151,8 +148,8 @@ def _check_text(text: str) -> None:
         raise ValueError("文字不能留空或含有終端控制字元")
 
 
-def _prepare_codex_shell(pane: str, home: Path) -> None:
-    info = _process_info(pane)
+def _prepare_codex_shell(pane: str, terminal: str, home: Path) -> None:
+    info = pane_driver.process_info(pane)
     shell = info.get("shell_pid")
     process = next(
         (row for row in info.get("foreground_processes", []) if row.get("pid") == shell), {},
@@ -170,8 +167,7 @@ def _prepare_codex_shell(pane: str, home: Path) -> None:
     # A shell echo can show the command before executing it. Wait for the joined marker.
     command = select + " && printf '%s%s\\n' acg_codex_ account_ready"
     _check_text(command)
-    peer = messaging.Peer("codex", pane, "", "", "", "")
-    messaging._type_herdr(peer, command, {})
+    pane_driver.type_into_shell(pane, command, None, terminal=terminal)
     _poll(
         lambda: True if "acg_codex_account_ready" in _screen(pane, recent=True).split() else None,
         f"窗格 {pane} 未確認 Codex 帳號環境",
@@ -219,8 +215,8 @@ def _start_helper(pane: str, terminal: str, kind: str, label: str, initial: str)
     # 剛 split 出來的窗格,shell 還沒跑到提示字元前 herdr 會回 not an available shell
     deadline = time.monotonic() + _SHELL_READY_SECONDS
     while True:
-        code, output = messaging._herdr_run(*start, "--", initial, timeout=35.0)
-        reason = messaging._herdr_error(output) if code else ""
+        code, out, err = pane_driver.run(*start, "--", initial, timeout=35.0)
+        reason = pane_driver.error_text(err or out) if code else ""
         if not (code and _NOT_A_SHELL in reason.casefold()) or time.monotonic() > deadline:
             break
         time.sleep(_POLL_SECONDS)
@@ -229,8 +225,8 @@ def _start_helper(pane: str, terminal: str, kind: str, label: str, initial: str)
         current = _pane(pane)
         if current.get("terminal_id") != terminal or current.get("agent"):
             raise HelperError(f"{label} [{pane}] 的終端已變更或已有 agent")
-        code, output = messaging._herdr_run(*start, timeout=35.0)
-        reason = messaging._herdr_error(output) if code else ""
+        code, out, err = pane_driver.run(*start, timeout=35.0)
+        reason = pane_driver.error_text(err or out) if code else ""
 
     def check_hooks() -> None:
         if kind == "codex" and _HOOKS_REVIEW.search(_screen(pane)):
@@ -244,7 +240,7 @@ def _start_helper(pane: str, terminal: str, kind: str, label: str, initial: str)
         if current.get("agent_status") == "blocked":
             raise HelperError(f"{label} [{pane}] 停在確認畫面")
         if (
-            current.get("agent") == kind and current.get("agent_status") == "idle"
+            current.get("agent") == kind and current.get("agent_status") in pane_driver.STOPPED
             and pane_agents.input_empty(_screen(pane, ansi=True), kind)
         ):
             return True
@@ -256,8 +252,7 @@ def _start_helper(pane: str, terminal: str, kind: str, label: str, initial: str)
         raise HelperError(f"{label} [{pane}] 啟動未確認。{reason}")
     if fallback:
         _poll(ready, f"{label} [{pane}] 尚未出現空白的 agent 輸入框")
-        peer = messaging.Peer(kind, pane, label, "", "", "")
-        messaging.send_herdr(peer, initial, tag="", wait=0)
+        pane_driver.type_into_agent(pane, kind, "", initial)
     elif timed_out:
         current = _pane(pane)
         if (
@@ -294,7 +289,11 @@ def spawn(kind: str, *, name: str = "", cwd: Path | None = None,
         with exclusive_lock("agent-helpers-spawn.lock") as acquired:
             if not acquired:
                 raise HelperError("另一個 acg 正在建立幫手窗格，請稍後再試")
-            caller = _record(_result("pane", "current"), "pane")
+            # Codex 的工具在共用的背景程序裡跑,HERDR_PANE_ID 可能是別格:由 pane_driver 判斷
+            me = pane_driver.self_pane()
+            if not me:
+                raise HelperError("無法確認目前所在的 herdr 窗格")
+            caller = _pane(me)
             lead = _field(caller, "pane_id")
             tab = _field(caller, "tab_id")
             panes = _panes()
@@ -346,11 +345,11 @@ def spawn(kind: str, *, name: str = "", cwd: Path | None = None,
             label = _label(helper, kind, title)
             _result("pane", "rename", pane, label)
 
-        with exclusive_lock(_pane_lock(created)) as acquired:
-            if not acquired or _pane(pane).get("terminal_id") != terminal:
-                raise HelperError(f"{label} [{pane}] 的終端已變更或正在操作")
+        with pane_driver.pane_lock(pane):
+            if _pane(pane).get("terminal_id") != terminal:
+                raise HelperError(f"{label} [{pane}] 的終端已變更")
             if kind == "codex" and best and os.name != "nt":
-                _prepare_codex_shell(pane, best)
+                _prepare_codex_shell(pane, terminal, best)
             _start_helper(pane, terminal, kind, label, initial)
     except (Exception, KeyboardInterrupt) as exc:
         if created is not None:
@@ -367,16 +366,15 @@ def send(pane: str, text: str) -> str:
     current = _pane(pane)
     pane = _field(current, "pane_id")
     kind = current.get("agent")
-    if kind not in _TOOL_NAMES or current.get("agent_status") not in {"idle", "working"}:
+    if kind not in _TOOL_NAMES or current.get("agent_status") not in {"idle", "working", "done"}:
         raise HelperError(f"窗格 {pane} 沒有可收訊息的 agent")
-    peer = messaging.Peer(kind, pane, str(current.get("label") or ""), "", "", "")
-    with exclusive_lock(_pane_lock(current)) as acquired:
-        if not acquired:
-            raise HelperError(f"窗格 {pane} 正在由另一個 acg 操作")
+    shown = str(current.get("label") or pane)
+    with pane_driver.pane_lock(pane):
         if _pane(pane).get("terminal_id") != current.get("terminal_id"):
             raise HelperError(f"窗格 {pane} 的終端已更換")
         _, owner = _owner(current)
-        messaging.send_herdr(peer, text, tag="", wait=0)
+        # 給幫手的工作跟訊息一樣可以排進忙碌中的 agent;停在確認畫面或有草稿就拒絕
+        pane_driver.type_into_agent(pane, kind, "", text, allow_working=True)
         helper = owner.get("name")
         if isinstance(helper, str) and helper:
             label = _label(helper, kind, _task_title(text))
@@ -385,21 +383,15 @@ def send(pane: str, text: str) -> str:
                     raise HelperError(f"窗格 {pane} 的終端已更換")
                 _result("pane", "rename", pane, label)
             except HelperError as exc:
-                return f"已送給 {peer.label}，更新標籤失敗。{exc}"
+                return f"已送給 {shown}，更新標籤失敗。{exc}"
             return f"已送給 {label} [{pane}]"
-    return f"已送給 {peer.label}"
-
-
-def _pane_lock(pane: dict) -> str:
-    return f"agent-helper-{_state_path(_field(pane, 'pane_id')).stem}.lock"
+    return f"已送給 {shown}"
 
 
 def close(pane: str) -> str:
     current = _pane(pane)
     pane = _field(current, "pane_id")
-    with exclusive_lock(_pane_lock(current)) as acquired:
-        if not acquired:
-            raise HelperError(f"窗格 {pane} 正在由另一個 acg 操作")
+    with pane_driver.pane_lock(pane):
         key, owner = _owner(current)
         current = _pane(pane)
         if not owner or owner.get("terminal_id") != current.get("terminal_id"):
@@ -412,7 +404,7 @@ def close(pane: str) -> str:
             archived = "，無法驗證 Codex thread，略過封存"
             try:
                 pid = pane_agents.pane_pid(pane, pane_agents.CODEX)
-                if pid is not None and _foreground(pane, pid):
+                if pid is not None and pane_driver.foreground(pane, pid):
                     target = codex_archive.pane_rollout(pid, current.get("cwd"), _codex_session(current))
             except (HelperError, OSError, RuntimeError, ValueError):
                 pass
@@ -515,135 +507,89 @@ def _poll(check: Callable[[], _T | None], error: str) -> _T:
         time.sleep(_POLL_SECONDS)
 
 
-def _process_info(pane: str) -> dict:
-    result = _result("pane", "process-info", "--pane", pane)
-    return _record(result, "process_info")
-
-
-def _foreground(pane: str, pid: int) -> bool:
-    return any(
-        isinstance(entry, dict) and entry.get("pid") == pid
-        for entry in _process_info(pane).get("foreground_processes", [])
-    )
-
-
-def _status_session(peer: messaging.Peer, terminal: str) -> str:
-    pane = peer.id
-    pid = pane_agents.pane_pid(pane, pane_agents.CODEX)
-    if not pid or not _foreground(pane, pid):
-        raise HelperError(f"窗格 {pane} 的 Codex 已變更，無法讀取 /status")
-    messaging.send_herdr(peer, "/status", tag="", wait=0)
-
-    def status_screen() -> str | None:
-        screen = _screen(pane)
-        return screen if _STATUS_NAV in screen or pane_agents.parse_codex_status_session(screen) else None
-
-    def key(name: str) -> None:
-        if _pane(pane).get("terminal_id") != terminal or not _foreground(pane, pid):
-            raise HelperError(f"窗格 {pane} 的 Codex 已變更，無法操作 /status")
-        code, output = messaging._herdr_run("pane", "send-keys", pane, name)
-        if code:
-            raise HelperError(f"窗格 {pane} 的 /status 鍵操作失敗。{messaging._herdr_error(output)}")
-
-    screen = _poll(status_screen, f"窗格 {pane} 讀不到 Codex /status 畫面")
-    # Codex opens Overview. Session is reached through Configuration with two Right keys.
-    for _ in range(2):
-        if pane_agents.parse_codex_status_session(screen) or _STATUS_NAV not in screen:
-            break
-        key("Right")
-        time.sleep(_POLL_SECONDS)
-        screen = _screen(pane)
-    session = pane_agents.parse_codex_status_session(screen)
-    if _STATUS_NAV in screen:
-        key("Esc")
-    if not session:
-        raise HelperError(f"窗格 {pane} 的 /status 畫面沒有 session ID")
-    return session
-
-
 def _codex_session(pane: dict) -> str:
     session = pane_agents.herdr_session_id(pane).lower()
     return session if re.fullmatch(_UUID, session) else ""
 
 
-def _exit_sessions(screen: str) -> list[str]:
-    return [match.lower() for match in _EXIT_HINT.findall(screen)]
+def _reattach(pane: str, terminal: str, command: str, old_pid: int) -> str:
+    """After a failed switch, resume the confirmed thread under the old account if the pane is a bare shell."""
+    def back() -> bool | None:
+        try:
+            if pane_driver.agent(pane) is not None:
+                return False
+        except pane_driver.HerdrUnavailable:
+            return None
+        return True if pane_driver.shell_ready(pane, old_pid) else None
+
+    try:
+        bare = _poll(back, f"窗格 {pane} 沒有回到 shell")
+    except HelperError:
+        return f"窗格 {pane} 沒有確認回到 shell,沒有再打字;請手動確認"
+    if not bare:
+        return f"窗格 {pane} 裡還有 Codex(新帳號那個),沒有用原帳號再接一次"
+    try:
+        pane_driver.type_into_shell(pane, command, old_pid, terminal=terminal)
+    except HelperError as exc:
+        return f"用原帳號接回失敗:{exc};請手動執行 {command}"
+    settled, err = pane_driver.wait_settled(pane, pane_agents.CODEX, _STEP_SECONDS)
+    if settled is None:
+        return f"已用原帳號打了接回指令,但{err}"
+    return "已用原帳號接回原對話"
 
 
-def _switch(pane: str, terminal: str, old_pid: int, new: Path, sqlite_home: Path) -> str:
-    peer = messaging.Peer("codex", pane, "", "", "", "")
-    old = _pane(pane)
-    time.sleep(_POLL_SECONDS)
-    current = _pane(pane)
-    if (
-        any(row.get("terminal_id") != terminal for row in (old, current))
-        or any(row.get("agent") != "codex" or row.get("agent_status") not in {"idle", "done"}
-               for row in (old, current))
-        or _codex_session(old) != _codex_session(current)
-        or not _foreground(pane, old_pid)
-    ):
-        raise HelperError(f"窗格 {pane} 的 Codex 尚未閒置，或對話已變更")
+def _switch(
+    pane: str, terminal: str, old_pid: int, old: Path, new: Path, sqlite_home: Path,
+) -> str:
+    codex = pane_agents.CODEX
+    if _pane(pane).get("terminal_id") != terminal:
+        raise HelperError(f"窗格 {pane} 的終端已更換")
+    # 退出前用 /status 讀這一格自己的 thread:herdr 的值可能是別格的(共用背景程序)
+    session = pane_driver.codex_status_session(pane, old_pid)
+    original = codex.resume_command(session, home=str(old), sqlite_home=str(sqlite_home))
+    target = codex.resume_command(session, home=str(new), sqlite_home=str(sqlite_home))
+    _check_text(original)
+    _check_text(target)
+    printed = pane_driver.exit_agent(pane, codex, session, old_pid)
 
-    session = _codex_session(current)
-    previous_hints = _exit_sessions(_screen(pane, recent=True))
-    messaging._check_herdr_box(peer, {})
-    if not _foreground(pane, old_pid):
-        raise HelperError(f"窗格 {pane} 的 Codex 已變更")
-    messaging._type_herdr(peer, pane_agents.CODEX.exit_command, {})
-
-    def shell_ready() -> bool | None:
-        if _pane(pane).get("terminal_id") != terminal:
-            raise HelperError(f"窗格 {pane} 的終端已更換")
-        info = _process_info(pane)
-        shell = info.get("shell_pid")
-        if shell and shell == info.get("foreground_process_group_id") and not pid_alive(old_pid):
-            return True
-        return None
-
-    _poll(shell_ready, f"窗格 {pane} 尚未回到 shell，未接回對話")
-
-    def exit_session() -> str | None:
-        hints = _exit_sessions(_screen(pane, recent=True))
-        return hints[-1] if hints and hints != previous_hints else None
-
-    if session:
-        reported = exit_session()
-        if reported and reported != session:
-            raise HelperError(f"窗格 {pane} 退出的對話是 {reported}，herdr 先前顯示 {session}")
-    else:
-        session = _poll(exit_session, f"窗格 {pane} 已退出，找不到 Codex 印出的 resume ID")
-
-    command = pane_agents.CODEX.resume_command(session, home=str(new), sqlite_home=str(sqlite_home))
-    _check_text(command)
-    if not shell_ready():
-        raise HelperError(f"窗格 {pane} 已離開 shell，請手動接回 {session}")
-    messaging._type_herdr(peer, command, {})
+    # 從這裡開始舊的 Codex 已經離開:任何失敗都用確認過的 id 與原帳號接回,絕不留空 shell
+    if printed and printed != session:
+        back = codex.resume_command(printed, home=str(old), sqlite_home=str(sqlite_home))
+        note = _reattach(pane, terminal, back, old_pid)
+        raise HelperError(
+            f"窗格 {pane} 退出前 /status 是 {session},離開時 Codex 印出 {printed};沒有換帳號。{note}"
+        )
 
     quiet = 0
 
-    def resumed() -> str | None:
+    def resumed() -> int | None:
         nonlocal quiet
         row = _pane(pane)
         if row.get("terminal_id") != terminal:
             raise HelperError(f"窗格 {pane} 的終端已更換")
         if _HOOKS_REVIEW.search(_screen(pane)):
             raise HelperError(f"窗格 {pane} 停在 Hooks need review，請由使用者審查。")
-        pid = pane_agents.pane_pid(pane, pane_agents.CODEX)
+        pid = pane_agents.pane_pid(pane, codex)
         env = pane_agents.codex_env(pid)
         if not (
             pid and pid != old_pid and env.get("CODEX_HOME") == str(new)
-            and env.get("CODEX_SQLITE_HOME") == str(sqlite_home) and _foreground(pane, pid)
+            and env.get("CODEX_SQLITE_HOME") == str(sqlite_home)
+            and pane_driver.foreground(pane, pid)
         ):
             quiet = 0
             return None
-        quiet = quiet + 1 if row.get("agent") == "codex" and row.get("agent_status") == "idle" else 0
-        if quiet < pane_agents.QUIET_POLLS:
-            return None
-        return _codex_session(row)
+        stopped = row.get("agent") == "codex" and row.get("agent_status") in pane_driver.STOPPED
+        quiet = quiet + 1 if stopped else 0
+        return pid if quiet >= pane_agents.QUIET_POLLS else None
 
-    actual = _poll(resumed, f"窗格 {pane} 啟動未確認，預期接回 {session}") or _status_session(peer, terminal)
-    if actual != session:
-        raise HelperError(f"窗格 {pane} 接回 {actual}，預期是 {session}")
+    try:
+        pane_driver.type_into_shell(pane, target, old_pid, terminal=terminal)
+        new_pid = _poll(resumed, f"窗格 {pane} 的新帳號 Codex 沒有確認啟動")
+        actual = pane_driver.codex_status_session(pane, new_pid)
+        if actual != session:
+            raise HelperError(f"窗格 {pane} 接回 {actual}，預期是 {session}")
+    except HelperError as exc:
+        raise HelperError(f"{exc}。{_reattach(pane, terminal, original, old_pid)}") from exc
     return f"窗格 {pane} 已切換至 {new.name}，對話 ID 維持 {session}"
 
 
@@ -655,15 +601,14 @@ def switch_account(pane: str, *, home: str = "") -> str:
     current = _pane(pane)
     pane = _field(current, "pane_id")
     terminal = _field(current, "terminal_id")
-    with exclusive_lock(_pane_lock(current)) as acquired:
-        if not acquired:
-            raise HelperError(f"窗格 {pane} 正在由另一個 acg 操作")
+    with pane_driver.pane_lock(pane):
         pid = pane_agents.pane_pid(pane, pane_agents.CODEX)
+        if current.get("agent") != "codex" or pid is None:
+            raise HelperError(f"確認不了窗格 {pane} 的 Codex 行程(沒有 /proc 的系統不換帳號)")
         env = pane_agents.codex_env(pid)
-        if current.get("agent") != "codex" or pid is None or not env:
-            raise HelperError(f"無法確認窗格 {pane} 的 Codex 行程及帳號環境")
-        old = Path(env.get("CODEX_HOME", str(paths.CODEX_HOME)))
-        sqlite_home = Path(env.get("CODEX_SQLITE_HOME", str(old)))
+        # 沒設 CODEX_HOME 的 Codex 用預設目錄
+        old = Path(env.get("CODEX_HOME") or str(paths.CODEX_HOME))
+        sqlite_home = Path(env.get("CODEX_SQLITE_HOME") or str(old))
         if not old.is_absolute() or not sqlite_home.is_absolute():
             raise HelperError(f"窗格 {pane} 的 Codex 環境含相對路徑，無法確認帳號與資料庫")
         limits = _limits()
@@ -680,4 +625,4 @@ def switch_account(pane: str, *, home: str = "") -> str:
         new = _best_home(others, limits)
         if new is None:
             raise HelperError("keepalive 沒有記錄可用的其他 Codex 帳號額度")
-        return _switch(pane, terminal, pid, new, sqlite_home)
+        return _switch(pane, terminal, pid, old, new, sqlite_home)

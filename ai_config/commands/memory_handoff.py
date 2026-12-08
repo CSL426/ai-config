@@ -128,9 +128,11 @@ def _handoff_claim(target: str) -> int:
     pane = os.environ.get("HERDR_PANE_ID", "").strip()
     me = hand.session_id()
     if not me and pane and any(note.state != hand.DONE and note.author for note in candidates):
+        from .. import pane_agents
         from ..handoff_restart import _agent, _session
 
-        me = _session(_agent(pane), pane)
+        # Codex 只認 CODEX_THREAD_ID;herdr 給 Codex 的值可能是別格的對話
+        me = pane_agents.codex_env_session().lower() or _session(_agent(pane), pane)
 
     if hand.written_by_this_session(candidates, me):
         if pane:

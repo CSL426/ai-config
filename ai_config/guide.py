@@ -428,6 +428,19 @@ a SessionStart reminder, and never leaves a bare shell behind. If a target is
 the caller's own pane (`HERDR_PANE_ID`), it detaches into a background worker
 so exiting does not kill the running `acg` process.
 
+A Codex pane is identified by typing `/status` and reading its Session tab
+right before `/exit`, then comparing the id Codex prints on exit; herdr's
+session value for Codex can belong to another pane and is never used to
+pick what to resume. A retry types nothing into an agent that is blocked,
+busy or still starting, and an unanswered herdr query never counts as an
+exited agent. Each pane is held under one lock from the identity check to
+the verified resume, so `acg msg`, `agents send`, a handoff restart or an
+account switch for that pane is refused meanwhile. `--stale` starts a pane
+only while the rest of the run's time budget covers its worst case, so the
+nightly timeout never stops a restart between `/exit` and the resume.
+Without `/proc` (native Windows) panes are not restarted: the process, its
+account and its remote-control state cannot be confirmed.
+
 ## Keeping other git repositories in step
 
 `{entrypoint} repos add <path>` puts a git repository (a knowledge base, notes)
@@ -531,7 +544,9 @@ Antigravity's presence lock), checks the box again, then types `/acg:pickup`
 for Claude or a plain `acg memory handoff claim` instruction for Codex and
 Antigravity (thread name required for Codex and Antigravity). It refuses
 outside herdr, for unsupported agents, when Codex/Antigravity omits a thread
-name, and when no thread is waiting; when it cannot go on it types nothing
+name, when Codex's own thread id (`CODEX_THREAD_ID`) or its process (no
+`/proc`, native Windows) cannot be found, and when no thread is waiting; a Codex pane is confirmed with `/status` to still hold that
+thread before `/new`. When it cannot go on it types nothing
 more and leaves a line in acg's hook log. One restart runs per pane at a time,
 the thread is checked again right before clearing, and each command waits
 1.2 s before `Enter` after re-reading that the pane holds the expected
@@ -627,6 +642,8 @@ listens on a named pipe; listing and sending work the same way.
   with `herdr pane send-text`, waits 1.2 s, then sends Enter separately
   (`herdr pane send-keys Enter`). That is how Antigravity, Codex, and Claude
   sessions in herdr receive without `claude-msg` or `--remote`.
+  A pane that another acg is restarting, clearing after a handoff or
+  switching to another account is refused rather than typed into mid-way.
   An agent stopped at a question or approval screen is shown ○: answer it in
   herdr first. `--wait` waits for the turn to settle and reads the reply back
   from the pane, without the thinking and tool calls the agent showed before
@@ -702,8 +719,12 @@ requires the user's review.
 
 On a machine with two or more Codex accounts, `{entrypoint} agents
 switch-account <pane>` can resume an exhausted Codex conversation under
-an account with quota in the keepalive records. It waits for the old
-Codex to exit, preserves the SQLite home, and checks the resumed session ID.
+an account with quota in the keepalive records. It reads the thread with
+`/status` before `/exit`, compares the id Codex prints on exit, waits for the
+old Codex to exit, preserves the SQLite home, and checks the resumed session
+ID. If anything fails after the old Codex has exited and the pane is back at
+a bare shell, it resumes the same thread under the original account. Without
+`/proc` (native Windows) it refuses.
 
 ### Archiving disposable Codex threads
 

@@ -4,6 +4,7 @@ import subprocess
 from pathlib import Path
 from unittest.mock import Mock
 
+import pane_fake
 import pytest
 
 from ai_config import (
@@ -15,10 +16,10 @@ from ai_config import (
     messaging,
     nightly,
     pane_agents,
+    pane_driver,
     paths,
     shared_hooks,
 )
-from ai_config import handoff_restart as hr
 from ai_config.commands.agents import run_agents
 from ai_config.commands.autoupdate import run_autoupdate
 
@@ -27,23 +28,27 @@ from ai_config.commands.autoupdate import run_autoupdate
 def _fast_and_isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.setattr(agents_restart, "IDLE_CHECK_DELAY", 0.0)
-    monkeypatch.setattr(agents_restart, "POLL_SECONDS", 0.0)
-    monkeypatch.setattr(agents_restart.time, "sleep", lambda s: None)
-    monkeypatch.setattr(agents_restart, "_process_info", lambda pane: {})
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     monkeypatch.delenv("CODEX_SESSION_ID", raising=False)
-    monkeypatch.setattr(hr, "POLL_SECONDS", 0.0)
-    monkeypatch.setattr(hr, "STATUS_DELAY", 0.0)
-    monkeypatch.setattr(hr, "STATUS_KEY_DELAY", 0.0)
-    monkeypatch.setattr(hr.time, "sleep", lambda s: None)
     return tmp_path
+
+
+@pytest.fixture
+def listing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Listing tests answer herdr through messaging._herdr stubs."""
+    pane_fake.route_driver_through_messaging(monkeypatch)
+
+
+@pytest.fixture
+def fake(monkeypatch: pytest.MonkeyPatch) -> pane_fake.FakeHerdr:
+    return pane_fake.install(monkeypatch)
 
 
 # --- acg agents list ------------------------------------------------------
 
 
 def test_agents_list_prints_pane_labels_versions_and_staleness(
+    listing: None,
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     def fake_herdr(*args, timeout=10.0, machine=""):
@@ -124,223 +129,15 @@ def test_agents_help_and_dispatch(capsys: pytest.CaptureFixture[str]) -> None:
 # --- acg agents restart: Claude (+RC), Codex (env), agy -------------------
 
 
-def test_restart_claude_with_rc_preserves_session_and_bridge_and_banner(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    agent_states = iter([
-        {"agent": "claude", "agent_status": "idle", "agent_session": {"value": "cl-1"}},
-        {"agent": "claude", "agent_status": "idle", "agent_session": {"value": "cl-1"}},
-        {"agent": "claude", "agent_status": "working", "agent_session": {"value": "cl-1"}},
-        {},
-        {},
-        {"agent": "claude", "agent_status": "working", "agent_session": {"value": "cl-1"}},
-        {"agent": "claude", "agent_status": "idle", "agent_session": {"value": "cl-1"}},
-        {"agent": "claude", "agent_status": "idle", "agent_session": {"value": "cl-1"}},
-        {"agent": "claude", "agent_status": "idle", "agent_session": {"value": "cl-1"}},
-    ])
-    typed: list[str] = []
-    resumed = {"done": False}
-
-    monkeypatch.setattr(hr, "_agent", lambda pane: next(agent_states, {
-        "agent": "claude", "agent_status": "idle", "agent_session": {"value": "cl-1"},
-    }))
-    monkeypatch.setattr(pane_agents, "pane_pid", lambda pane, kind: 202 if resumed["done"] else 101)
-    monkeypatch.setattr(
-        pane_agents, "claude_session_record",
-        lambda pid: {"pid": pid, "sessionId": "cl-1", "bridgeSessionId": "bridge-xyz"},
-    )
-
-    def fake_type(pane: str, text: str) -> None:
-        typed.append(text)
-        if text.startswith("claude -r "):
-            resumed["done"] = True
-
-    monkeypatch.setattr(hr, "_type", fake_type)
-    monkeypatch.setattr(
-        messaging, "_herdr_text",
-        lambda *a: (
-            "─" * 20 + "\n❯\n" + "─" * 20 + "\nremote-control is active\n"
-            if resumed["done"]
-            else "─" * 20 + "\n❯\n" + "─" * 20 + "\n"
-        ),
-    )
-
-    outcome = agents_restart.restart_pane("w1:p1")
-    assert outcome.status == "restarted"
-    assert typed == ["/exit", "claude -r cl-1 --rc"]
-
-
-def test_restart_codex_preserves_codex_home_and_sqlite_home_via_status_probe(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    sid = "019a0000-0000-7000-8000-000000000099"
-    proj = tmp_path / "repo"
-    proj.mkdir()
-    codex_home = tmp_path / ".codex-work"
-    sqlite_home = tmp_path / ".codex"
-    sessions_dir = codex_home / "sessions" / "2026" / "12" / "08"
-    sessions_dir.mkdir(parents=True)
-    (sessions_dir / f"rollout-2026-12-08T17-00-00-{sid}.jsonl").write_text(
-        f'{{"type":"session_meta","payload":{{"id":"{sid}","cwd":"{proj.as_posix()}"}}}}\n',
-        encoding="utf-8",
-    )
-
-    pane_done = {"agent": "codex", "agent_status": "done", "cwd": str(proj)}
-    agent_states = iter([
-        # Background panes in herdr report agent_status="done" while still running at prompt.
-        pane_done,
-        pane_done,
-        # Still shutting down as "done" must NOT be mistaken for exited; wait until {}.
-        pane_done,
-        {},
-        {},
-        {"agent": "codex", "agent_status": "working", "cwd": str(proj)},
-        pane_done,
-        pane_done,
-        pane_done,
-    ])
-    typed: list[str] = []
-
-    monkeypatch.setattr(hr, "_agent", lambda pane: next(agent_states, pane_done))
-    monkeypatch.setattr(pane_agents, "pane_pid", lambda pane, kind: 404)
-    monkeypatch.setattr(
-        pane_agents, "codex_env",
-        lambda pid, **k: {
-            "CODEX_HOME": str(codex_home),
-            "CODEX_SQLITE_HOME": str(sqlite_home),
-        },
-    )
-    monkeypatch.setattr(hr, "_codex_status_session", lambda pane: sid)
-    monkeypatch.setattr(hr, "_type", lambda pane, text: typed.append(text))
-    monkeypatch.setattr(
-        messaging, "_herdr_text",
-        lambda *a: "› \x1b[2mAsk Codex to do anything\x1b[0m\n  gpt-5.4 · Context 95% left\n",
-    )
-
-    outcome = agents_restart.restart_pane("w1:p2")
-    assert outcome.status == "restarted"
-    assert typed == [
-        "/exit",
-        pane_agents.CODEX.resume_command(sid, home=str(codex_home), sqlite_home=str(sqlite_home)),
-    ]
-
-
-def test_wait_for_exit_waits_past_done_and_until_shell_is_foreground(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    agents = iter([
-        {"agent": "codex", "agent_status": "done"},
-        {},
-        {},
-    ])
-    infos = iter([
-        {
-            "shell_pid": 100,
-            "foreground_process_group_id": 404,
-            "foreground_processes": [{"pid": 404, "name": "codex"}],
-        },
-        {
-            "shell_pid": 100,
-            "foreground_process_group_id": 100,
-            "foreground_processes": [{"pid": 100, "name": "bash"}],
-        },
-    ])
-    monkeypatch.setattr(hr, "_agent", lambda pane: next(agents, {}))
-    monkeypatch.setattr(agents_restart, "_process_info", lambda pane: next(infos, {}))
-
-    assert agents_restart._wait_for_exit("w1:p2", old_pid=404, timeout=5.0) is True
-    assert next(infos, "exhausted") == "exhausted"
-
-
-def test_ensure_not_bare_shell_does_not_type_into_running_done_agent(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(hr, "_agent", lambda pane: {"agent": "codex", "agent_status": "done"})
-    monkeypatch.setattr(hr, "_type", lambda *a: pytest.fail("must not type into running agent"))
-    agents_restart._ensure_not_bare_shell("w1:p2", "command codex resume s1")
-
-
-def test_restart_skips_working_blocked_and_draft_panes(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(hr, "_type", lambda *a: pytest.fail("must not type into skipped pane"))
-
-    monkeypatch.setattr(hr, "_agent", lambda pane: {"agent": "claude", "agent_status": "working"})
-    out = agents_restart.restart_pane("w1:p1")
-    assert out.status == "skipped" and "working" in out.detail
-
-    monkeypatch.setattr(hr, "_agent", lambda pane: {"agent": "codex", "agent_status": "blocked"})
-    out = agents_restart.restart_pane("w1:p2")
-    assert out.status == "skipped" and "blocked" in out.detail
-
-    monkeypatch.setattr(hr, "_agent", lambda pane: {"agent": "agy", "agent_status": "idle"})
-    monkeypatch.setattr(
-        messaging, "_herdr_text",
-        lambda *a: "─" * 20 + "\n> half typed\n" + "─" * 20 + "\n",
-    )
-    out = agents_restart.restart_pane("w1:p9")
-    assert out.status == "skipped" and "草稿" in out.detail
-
-
-def test_restart_retries_once_and_never_leaves_bare_shell_on_double_failure(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
-) -> None:
-    typed: list[str] = []
-    notifications: list = []
-    logged: list = []
-
-    agent_states = iter([
-        {"agent": "agy", "agent_status": "idle"},
-        {"agent": "agy", "agent_status": "idle"},
-        {},
-        {},
-        {"agent": "agy", "agent_status": "idle"},
-        {"agent": "agy", "agent_status": "idle"},
-        {"agent": "agy", "agent_status": "idle"},
-        {},
-        {"agent": "agy", "agent_status": "idle"},
-        {"agent": "agy", "agent_status": "idle"},
-        {},
-    ])
-    session_returns = iter(["conv-old", "conv-wrong-1", "conv-wrong-2"])
-
-    monkeypatch.setattr(hr, "_agent", lambda pane: next(agent_states, {}))
-    monkeypatch.setattr(pane_agents, "pane_pid", lambda pane, kind: 600)
-    monkeypatch.setattr(pane_agents, "session_id", lambda agent, pid: next(session_returns, "conv-wrong"))
-    monkeypatch.setattr(
-        messaging, "_herdr_text",
-        lambda *a: "─" * 20 + "\n>\n" + "─" * 20 + "\n",
-    )
-    monkeypatch.setattr(hr, "_type", lambda pane, text: typed.append(text))
-    monkeypatch.setattr(shared_hooks, "_log", lambda name, msg: logged.append((name, msg)))
-    monkeypatch.setattr(hr, "_run", lambda *a: notifications.append(a) or (0, ""))
-
-    outcome = agents_restart.restart_pane("w1:p9")
-    assert outcome.status == "failed"
-    assert "session id 不符" in outcome.detail
-    assert typed.count("agy --conversation=conv-old") == 3
-    assert logged and logged[0][0] == "agents-restart"
-    assert any(call[:2] == ("notification", "show") for call in notifications)
-    assert "w1:p9" in agents_restart.failures()
-
-    memory_hooks._announce_failed_agent_restarts({"hook_event_name": "SessionStart"})
-    out = capsys.readouterr().out
-    assert "w1:p9" in out and "acg agents restart" in out
-
-    agents_restart.clear_failure("w1:p9")
-    assert agents_restart.failures() == {}
-
-
 def test_self_pane_is_scheduled_in_background_not_exited_in_foreground(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("HERDR_PANE_ID", "w1:p9")
-    monkeypatch.delenv("HERDR_SOCKET_PATH", raising=False)
+    monkeypatch.setenv("HERDR_SOCKET_PATH", "/x.sock")
     spawned: list = []
     other_restarted: list = []
 
-    monkeypatch.setattr(
-        agents_restart.subprocess, "Popen",
-        lambda cmd, **kwargs: spawned.append(cmd),
-    )
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kwargs: spawned.append(cmd))
 
     real_restart_pane = agents_restart.restart_pane
 
@@ -359,26 +156,6 @@ def test_self_pane_is_scheduled_in_background_not_exited_in_foreground(
         ("w1:p9", "scheduled"),
     ]
     assert spawned and spawned[0][-2:] == [agents_restart.COMMAND, "w1:p9"]
-
-
-def test_dry_run_never_types_exit_or_schedules_detach(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HERDR_PANE_ID", "w1:p9")
-    monkeypatch.setattr(hr, "_agent", lambda pane: {"agent": "agy", "agent_status": "idle"})
-    monkeypatch.setattr(pane_agents, "pane_pid", lambda pane, kind: 700)
-    monkeypatch.setattr(pane_agents, "session_id", lambda agent, pid: "conv-dry")
-    monkeypatch.setattr(messaging, "_herdr_text", lambda *a: "─" * 20 + "\n>\n" + "─" * 20 + "\n")
-    monkeypatch.setattr(hr, "_type", lambda *a: pytest.fail("dry-run must not type"))
-    monkeypatch.setattr(
-        agents_restart.subprocess, "Popen",
-        lambda *a, **k: pytest.fail("dry-run must not spawn"),
-    )
-
-    out = agents_restart.restart_pane("w1:p9", dry_run=True)
-    assert out.status == "dry_run"
-    assert "agy --conversation=conv-dry" in out.detail
-
-
-# --- autoupdate restart-sessions & nightly hook ---------------------------
 
 
 def test_autoupdate_restart_sessions_cli_and_nightly_integration(
@@ -422,44 +199,8 @@ def test_autoupdate_restart_sessions_cli_and_nightly_integration(
     assert order == ["update"]
 
 
-def test_restart_succeeds_on_retry_and_clears_previous_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    agents_restart.record_failure("w1:p9", "agy", "previous failure")
-    typed: list[str] = []
-    agent_states = iter([
-        # Pre-check idle x2
-        {"agent": "agy", "agent_status": "idle"},
-        {"agent": "agy", "agent_status": "idle"},
-        # Exit -> gone
-        {},
-        # Attempt 1: gone -> idle x2 -> session mismatch!
-        {},
-        {"agent": "agy", "agent_status": "idle"},
-        {"agent": "agy", "agent_status": "idle"},
-        # Attempt 2: existing agent exits -> gone -> idle x2 -> session matches -> settled idle!
-        {"agent": "agy", "agent_status": "idle"},
-        {},
-        {"agent": "agy", "agent_status": "idle"},
-        {"agent": "agy", "agent_status": "idle"},
-        {"agent": "agy", "agent_status": "idle"},
-    ])
-    sessions = iter(["conv-keep", "conv-wrong", "conv-keep"])
-
-    monkeypatch.setattr(hr, "_agent", lambda pane: next(agent_states, {"agent": "agy", "agent_status": "idle"}))
-    monkeypatch.setattr(pane_agents, "pane_pid", lambda pane, kind: 700)
-    monkeypatch.setattr(pane_agents, "session_id", lambda agent, pid: next(sessions, "conv-keep"))
-    monkeypatch.setattr(messaging, "_herdr_text", lambda *a: "─" * 20 + "\n>\n" + "─" * 20 + "\n")
-    monkeypatch.setattr(hr, "_type", lambda pane, text: typed.append(text))
-
-    outcome = agents_restart.restart_pane("w1:p9")
-    assert outcome.status == "restarted"
-    assert typed == ["/exit", "agy --conversation=conv-keep", "/exit", "agy --conversation=conv-keep"]
-    assert "w1:p9" not in agents_restart.failures()
-
-
 def test_run_detached_restarts_self_pane_and_frees_lock(
-    monkeypatch: pytest.MonkeyPatch,
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ran: list[tuple[str, bool, bool]] = []
 
@@ -467,9 +208,8 @@ def test_run_detached_restarts_self_pane_and_frees_lock(
         ran.append((pane, wait_for_idle, allow_self))
         return agents_restart.RestartOutcome(pane, "claude", "restarted", "ok")
 
-    lock = agents_restart._lock_path("w1:p9")
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    lock.touch()
+    pane_driver.claim_schedule("w1:p9")
+    lock = pane_driver._schedule_path("w1:p9")
     monkeypatch.setattr(agents_restart, "restart_pane", fake_restart)
 
     assert agents_restart.run_detached(["w1:p9"]) == 0
@@ -500,37 +240,12 @@ def test_cli_restart_stale_targets_only_stale_panes(
     assert "將重開" in capsys.readouterr().out
 
 
-def test_restart_restores_herdr_agent_name_after_exit(monkeypatch: pytest.MonkeyPatch) -> None:
-    before = {
-        "agent": "claude",
-        "name": "model-eval-benchmark-1",
-        "agent_status": "idle",
-        "agent_session": {"value": "cl-9"},
-    }
-    after = {"agent": "claude", "agent_status": "idle", "agent_session": {"value": "cl-9"}}
-    agent_states = iter([before, before, {}, {}, after, after, after, after])
-    renames: list[tuple] = []
-    monkeypatch.setattr(hr, "_agent", lambda pane: next(agent_states, after))
-    monkeypatch.setattr(pane_agents, "pane_pid", lambda pane, kind: 303)
-    monkeypatch.setattr(pane_agents, "claude_session_record", lambda pid: {"pid": pid, "sessionId": "cl-9"})
-    monkeypatch.setattr(hr, "_type", lambda pane, text: None)
-    monkeypatch.setattr(messaging, "_herdr_text", lambda *a: "─" * 20 + "\n❯\n" + "─" * 20 + "\n")
-    monkeypatch.setattr(
-        messaging, "_herdr",
-        lambda *args, **kw: renames.append(args) or {"result": {"ok": True}},
-    )
-
-    outcome = agents_restart.restart_pane("w1:p4")
-    assert outcome.status == "restarted"
-    assert renames == [("agent", "rename", "w1:p4", "model-eval-benchmark-1")]
-
-
 @pytest.mark.parametrize("bad_name", ["", "UpperCase", "-flag", "1starts-digit", "has space", "a" * 33])
 def test_restore_agent_name_ignores_invalid_herdr_names(
     monkeypatch: pytest.MonkeyPatch, bad_name: str,
 ) -> None:
     assert agents_restart._valid_agent_name({"name": bad_name}) == ""
-    monkeypatch.setattr(messaging, "_herdr", lambda *a, **k: pytest.fail("must not rename invalid name"))
+    monkeypatch.setattr(pane_driver, "run", lambda *a, **k: pytest.fail("must not rename invalid name"))
     agents_restart._restore_agent_name("w1:p4", bad_name)
 
 
@@ -548,6 +263,7 @@ def test_current_self_pane_uses_codex_resolver_when_codex_thread_env_set(
 
 
 def test_agents_list_verifies_codex_rollout_cwd_and_marks_mismatch_as_question_mark(
+    listing: None,
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     sid_ok = "019a0000-0000-7000-8000-000000000101"
@@ -555,8 +271,10 @@ def test_agents_list_verifies_codex_rollout_cwd_and_marks_mismatch_as_question_m
     sid_missing = "019a0000-0000-7000-8000-000000000103"
     proj_a = tmp_path / "proj-a"
     proj_b = tmp_path / "proj-b"
+    proj_c = tmp_path / "proj-c"
     proj_a.mkdir()
     proj_b.mkdir()
+    proj_c.mkdir()
     codex_home = tmp_path / ".codex"
     sess_dir = codex_home / "sessions" / "2026" / "12" / "08"
     sess_dir.mkdir(parents=True)
@@ -575,15 +293,15 @@ def test_agents_list_verifies_codex_rollout_cwd_and_marks_mismatch_as_question_m
                 },
                 {
                     "pane_id": "w4:p4", "agent": "codex", "agent_status": "idle",
-                    "cwd": str(proj_a), "agent_session": {"value": sid_bad},
+                    "cwd": str(proj_c), "agent_session": {"value": sid_bad},
                 },
                 {
                     "pane_id": "w4:p5", "agent": "codex", "agent_status": "idle",
-                    "cwd": str(proj_a), "agent_session": {"value": sid_missing},
+                    "cwd": str(proj_c), "agent_session": {"value": sid_missing},
                 },
                 {
                     "pane_id": "w4:p6", "agent": "codex", "agent_status": "idle",
-                    "cwd": str(proj_a),
+                    "cwd": str(proj_c),
                 },
             ]}}
         if args[:2] == ("pane", "list"):
@@ -591,7 +309,7 @@ def test_agents_list_verifies_codex_rollout_cwd_and_marks_mismatch_as_question_m
         return None
 
     monkeypatch.setattr(messaging, "_herdr", fake_herdr)
-    monkeypatch.setattr(hr, "_type", lambda *a: pytest.fail("agents list must never type"))
+    monkeypatch.setattr(messaging, "_herdr_run", lambda *a, **k: pytest.fail("agents list must never type"))
     monkeypatch.setattr(pane_agents, "pane_pid", lambda pane, kind: 500)
     monkeypatch.setattr(pane_agents, "codex_env", lambda pid, **k: {"CODEX_HOME": str(codex_home)})
     monkeypatch.setattr(pane_agents, "running_version", lambda kind, pid: "0.174.0")
@@ -613,60 +331,194 @@ def test_agents_list_verifies_codex_rollout_cwd_and_marks_mismatch_as_question_m
     assert sid_bad not in out
     assert sid_missing not in out
 
-
-def test_restart_codex_falls_back_to_status_on_contaminated_herdr_session_and_refuses_double_mismatch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+def test_agents_list_shows_question_mark_when_two_codex_panes_share_a_directory(
+    listing: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sid_wrong = "019a0000-0000-7000-8000-000000000201"
-    sid_real = "019a0000-0000-7000-8000-000000000202"
-    proj_here = tmp_path / "open-project"
-    proj_other = tmp_path / "other-project"
-    proj_here.mkdir()
-    proj_other.mkdir()
+    # 同目錄兩格 Codex:rollout cwd 驗證分不出 herdr 的值屬於哪一格(t2)
+    sid = "019a0000-0000-7000-8000-000000000111"
+    proj = tmp_path / "proj"
+    proj.mkdir()
     codex_home = tmp_path / ".codex"
     sess_dir = codex_home / "sessions" / "2026" / "12" / "08"
     sess_dir.mkdir(parents=True)
-    (sess_dir / f"rollout-2026-12-08T17-00-00-{sid_wrong}.jsonl").write_text(
-        f'{{"type":"session_meta","payload":{{"id":"{sid_wrong}","cwd":"{proj_other.as_posix()}"}}}}\n',
+    (sess_dir / f"rollout-2026-12-08T17-00-00-{sid}.jsonl").write_text(
+        f'{{"type":"session_meta","payload":{{"id":"{sid}","cwd":"{proj.as_posix()}"}}}}\n',
         encoding="utf-8",
     )
-    (sess_dir / f"rollout-2026-12-08T17-00-00-{sid_real}.jsonl").write_text(
-        f'{{"type":"session_meta","payload":{{"id":"{sid_real}","cwd":"{proj_here.as_posix()}"}}}}\n',
-        encoding="utf-8",
-    )
-
-    contaminated = {
-        "agent": "codex", "agent_status": "idle", "cwd": str(proj_here),
-        "agent_session": {"value": sid_wrong},
-    }
-    monkeypatch.setattr(pane_agents, "pane_pid", lambda pane, kind: 501)
-    monkeypatch.setattr(pane_agents, "codex_env", lambda pid, **k: {"CODEX_HOME": str(codex_home)})
+    agents = [
+        {"pane_id": p, "agent": "codex", "agent_status": "idle", "cwd": str(proj),
+         "agent_session": {"value": sid}}
+        for p in ("w1:pA", "w1:pB")
+    ]
     monkeypatch.setattr(
-        messaging, "_herdr_text",
-        lambda *a: "› \x1b[2mAsk Codex to do anything\x1b[0m\n  gpt-5.4 · Context 95% left\n",
+        messaging, "_herdr",
+        lambda *a, **k: {"result": {"agents": agents}} if a[:2] == ("agent", "list")
+        else {"result": {"panes": []}},
     )
+    monkeypatch.setattr(pane_agents, "pane_pid", lambda pane, kind: 500)
+    monkeypatch.setattr(pane_agents, "codex_env", lambda pid, **k: {"CODEX_HOME": str(codex_home)})
+    for name, value in (("running_version", ""), ("installed_version", ""), ("running_exe", ""),
+                        ("installed_exe", "")):
+        monkeypatch.setattr(pane_agents, name, lambda *a, _v=value, **k: _v)
 
-    # 1. Dry-run flags mismatch and does NOT preview contaminated UUID.
-    monkeypatch.setattr(hr, "_agent", lambda pane: contaminated)
+    items = agents_restart.list_pane_agents()
+    assert items is not None
+    assert [i.session_id for i in items] == ["?", "?"]
+
+
+# --- restart flows against a fake herdr -----------------------------------
+
+
+def _resumes(fake: pane_fake.FakeHerdr, pane: str) -> list[str]:
+    return [
+        line for line in fake.typed_lines(pane)
+        if line.startswith(("claude ", "agy ")) or "codex resume" in line
+    ]
+
+
+def test_restart_claude_with_rc_keeps_session_and_bridge(fake: pane_fake.FakeHerdr) -> None:
+    fake.add("w1:p1", kind="claude", real="cl-1", session="cl-1", bridge="bridge-xyz")
+
+    outcome = agents_restart.restart_pane("w1:p1")
+
+    assert outcome.status == "restarted", outcome.detail
+    assert fake.typed_lines("w1:p1") == ["/exit", "claude -r cl-1 --rc"]
+
+
+def test_restart_codex_reads_status_and_keeps_codex_home_and_sqlite_home(
+    fake: pane_fake.FakeHerdr, tmp_path: Path,
+) -> None:
+    sid = "019a0000-0000-7000-8000-000000000099"
+    env = {"CODEX_HOME": str(tmp_path / ".codex-work"), "CODEX_SQLITE_HOME": str(tmp_path / ".codex")}
+    pane = fake.add("w1:p2", kind="codex", status="done", real=sid, env=dict(env))
+
+    outcome = agents_restart.restart_pane("w1:p2")
+
+    assert outcome.status == "restarted", outcome.detail
+    resume = pane_agents.CODEX.resume_command(
+        sid, home=env["CODEX_HOME"], sqlite_home=env["CODEX_SQLITE_HOME"],
+    )
+    # 退出前用 /status 確認身分,接回後再用 /status 驗證
+    assert fake.typed_lines("w1:p2") == ["/status", "/exit", resume, "/status"]
+    assert pane.env == env
+
+
+def test_restart_codex_resumes_the_real_thread_when_herdr_names_another(
+    fake: pane_fake.FakeHerdr, tmp_path: Path,
+) -> None:
+    sid_wrong = "019a0000-0000-7000-8000-000000000201"
+    sid_real = "019a0000-0000-7000-8000-000000000202"
+    home = str(tmp_path / ".codex")
+    fake.add("w4:p4", kind="codex", real=sid_real, session=sid_wrong, env={"CODEX_HOME": home})
+
     dry = agents_restart.restart_pane("w4:p4", dry_run=True)
-    assert dry.status == "dry_run" and "不符" in dry.detail and f"resume {sid_wrong}" not in dry.detail
+    assert dry.status == "dry_run" and sid_wrong not in dry.detail
+    assert fake.typed == []
 
-    # 2. Real restart falls back to /status, verifies rollout cwd matches, and resumes real UUID.
-    states = iter([contaminated, contaminated, {}, {}, contaminated, contaminated, contaminated])
-    typed: list[str] = []
-    monkeypatch.setattr(hr, "_agent", lambda pane: next(states, contaminated))
-    monkeypatch.setattr(hr, "_codex_status_session", lambda pane: sid_real)
-    monkeypatch.setattr(hr, "_type", lambda pane, text: typed.append(text))
+    outcome = agents_restart.restart_pane("w4:p4")
+    assert outcome.status == "restarted" and sid_real in outcome.detail
+    assert _resumes(fake, "w4:p4") == [pane_agents.CODEX.resume_command(sid_real, home=home)]
 
-    ok_out = agents_restart.restart_pane("w4:p4")
-    assert ok_out.status == "restarted" and sid_real in ok_out.detail
-    assert typed == ["/exit", pane_agents.CODEX.resume_command(sid_real, home=str(codex_home))]
 
-    # 3. If /status also points to a rollout with mismatched cwd, refuse without typing /exit.
-    monkeypatch.setattr(hr, "_agent", lambda pane: contaminated)
-    monkeypatch.setattr(hr, "_codex_status_session", lambda pane: sid_wrong)
-    monkeypatch.setattr(hr, "_type", lambda *a: pytest.fail("must refuse before typing /exit"))
+def test_restart_skips_working_blocked_and_draft_panes(fake: pane_fake.FakeHerdr) -> None:
+    fake.add("w1:p1", kind="claude", status="working", real="s1", session="s1")
+    fake.add("w1:p2", kind="codex", status="blocked", real="s2")
+    fake.add("w1:p9", kind="agy", real="s9", draft="half typed")
 
-    bad_out = agents_restart.restart_pane("w4:p4")
-    assert bad_out.status == "skipped"
-    assert "不符" in bad_out.detail and "拒絕重開" in bad_out.detail
+    assert "working" in agents_restart.restart_pane("w1:p1").detail
+    assert "blocked" in agents_restart.restart_pane("w1:p2").detail
+    out = agents_restart.restart_pane("w1:p9")
+    assert out.status == "skipped" and "草稿" in out.detail
+    assert fake.submitted == []
+
+
+def test_restart_retries_once_and_never_leaves_a_bare_shell(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    logged: list = []
+    monkeypatch.setattr(shared_hooks, "_log", lambda name, msg: logged.append((name, msg)))
+    pane = fake.add("w1:p9", kind="agy", real="conv-old")
+
+    def submit(target: pane_fake.Pane, line: str) -> bool:
+        if line.startswith("agy --conversation="):
+            pane_fake.default_submit(fake, target, line)
+            target.real = "conv-wrong"   # 接回的是別段對話
+            return True
+        return False
+
+    fake.on_submit = submit
+    outcome = agents_restart.restart_pane("w1:p9")
+
+    assert outcome.status == "failed" and "session id 不符" in outcome.detail
+    assert _resumes(fake, "w1:p9") == ["agy --conversation=conv-old"] * 2
+    assert pane.kind == "agy"
+    assert logged and logged[0][0] == "agents-restart"
+    assert any(argv[1:3] == ["notification", "show"] for argv in fake.argv)
+    assert "w1:p9" in agents_restart.failures()
+
+    memory_hooks._announce_failed_agent_restarts({"hook_event_name": "SessionStart"})
+    out = capsys.readouterr().out
+    assert "w1:p9" in out and "acg agents restart" in out
+
+    agents_restart.clear_failure("w1:p9")
+    assert agents_restart.failures() == {}
+
+
+def test_restart_succeeds_on_retry_and_clears_previous_failure(fake: pane_fake.FakeHerdr) -> None:
+    agents_restart.record_failure("w1:p9", "agy", "previous failure")
+    fake.add("w1:p9", kind="agy", real="conv-keep")
+    attempts = {"n": 0}
+
+    def submit(target: pane_fake.Pane, line: str) -> bool:
+        if line.startswith("agy --conversation="):
+            attempts["n"] += 1
+            pane_fake.default_submit(fake, target, line)
+            if attempts["n"] == 1:
+                target.real = "conv-wrong"
+            return True
+        return False
+
+    fake.on_submit = submit
+    outcome = agents_restart.restart_pane("w1:p9")
+
+    assert outcome.status == "restarted", outcome.detail
+    assert fake.typed_lines("w1:p9") == [
+        "/exit", "agy --conversation=conv-keep", "/exit", "agy --conversation=conv-keep",
+    ]
+    assert "w1:p9" not in agents_restart.failures()
+
+
+def test_ensure_not_bare_shell_does_not_type_into_a_running_agent(fake: pane_fake.FakeHerdr) -> None:
+    fake.add("w1:p2", kind="codex", status="done", real="s1")
+    agents_restart._ensure_not_bare_shell("w1:p2", "command codex resume s1", 99)
+    assert fake.typed == []
+
+
+def test_dry_run_never_types_exit_or_schedules_detach(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:p9")
+    fake.add("w1:p9", kind="agy", real="conv-dry")
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("dry-run must not spawn"))
+
+    out = agents_restart.restart_pane("w1:p9", dry_run=True)
+    assert out.status == "dry_run"
+    assert "agy --conversation=conv-dry" in out.detail
+    assert fake.typed == []
+
+
+def test_restart_restores_herdr_agent_name_after_exit(fake: pane_fake.FakeHerdr) -> None:
+    pane = fake.add("w1:p4", kind="claude", real="cl-9", session="cl-9", name="model-eval-benchmark-1")
+
+    def submit(target: pane_fake.Pane, line: str) -> bool:
+        if line == "/exit":
+            pane_fake.default_submit(fake, target, line)
+            target.name = ""   # herdr 在 agent 離開時清掉名字
+            return True
+        return False
+
+    fake.on_submit = submit
+    outcome = agents_restart.restart_pane("w1:p4")
+
+    assert outcome.status == "restarted", outcome.detail
+    assert pane.name == "model-eval-benchmark-1"

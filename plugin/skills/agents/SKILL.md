@@ -35,6 +35,11 @@ acg agents restart <窗格>
 - 原地送 `/exit` 等 shell 回到提示，再用各家的 resume 指令在同一窗格接回原本的對話（Claude 若原本有 `bridgeSessionId` 會加 `--rc`；Codex 會保留原行程的 `CODEX_HOME` 與 `CODEX_SQLITE_HOME` 並以 `command codex` 繞過 shell 函式；Antigravity 用 `agy --conversation=<id>`）。
 - 重開後驗證 session id 相同（Claude 有 `--rc` 時同時驗證 `bridgeSessionId` 與畫面上的 `remote-control is active`）且回到 `idle`；失敗自動重試一次，再失敗會寫進 hook log、送 herdr 通知並記下 SessionStart 提醒，且若窗格變成空 shell 會再打一次 resume，絕不留空 shell。
 - 如果目標包含目前正在跑這則指令的窗格（`HERDR_PANE_ID`），會改排到背景程序等這一輪結束後再重開，避免 `/exit` 把進行中的 `acg` 殺掉。
+- Codex 窗格在 `/exit` 前先打 `/status` 讀出這一格自己的 thread，離開時再比對 Codex 印出的 id；herdr 給 Codex 的 session 值可能是別格的，不拿來決定接回哪一段。
+- 重試前若窗格裡的 agent 停在確認畫面、正在忙或還在啟動，就不再打字；herdr 沒回應不算 agent 已離開。
+- 從確認身分到接回驗證都握著這一格的鎖，這段期間對同一格的 `acg msg`、`agents send`、交接清空、換帳號都會被拒絕。
+- 每晚的 `--stale` 只在剩下的時間夠一格最壞情況時才開始重開下一格，不會在 `/exit` 與接回之間被砍掉。
+- 沒有 `/proc` 的系統（原生 Windows）不重開：確認不了行程、帳號與遠端控制。
 - 若要在每晚自動更新後自動重開舊版窗格，使用者可開啟 `acg autoupdate restart-sessions enable`（預設關閉）。
 
 ## 招小弟
@@ -48,7 +53,7 @@ acg agents restart <窗格>
 4. 幫手完成後用 `acg msg send <老大窗格> "<結果、驗證與未確認事項>"` 回報。老大讀 diff、重跑驗證、確認發現後才收下結果。
 5. 用 `acg agents close <幫手窗格>` 關閉這個流程建立的窗格。可從 rollout 驗證的 Codex thread 會在窗格關閉後封存。移除 worktree 用 `acg agents remove-worktree <worktree>`，它會先確認沒有 herdr 窗格停在裡面；不要直接 `git worktree remove`。
 
-Codex 顯示額度用完且本機有另一個帳號時，用 `acg agents switch-account <窗格>`。它依 keepalive 的用量紀錄選帳號，等舊的 Codex 離開，在同一窗格接回原 thread，再確認 ID。
+Codex 顯示額度用完且本機有另一個帳號時，用 `acg agents switch-account <窗格>`。它依 keepalive 的用量紀錄選帳號，`/exit` 前先用 `/status` 確認 thread，等舊的 Codex 離開並比對它印出的 id，在同一窗格接回原 thread，再確認 ID。舊的 Codex 離開後任何一步失敗、窗格又回到空 shell 時，會用原帳號把同一段對話接回。沒有 `/proc` 的系統不換帳號。
 
 ## 封存拋棄式 Codex 對話
 

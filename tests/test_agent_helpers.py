@@ -3,6 +3,7 @@ import re
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+import pane_fake
 import pytest
 
 from ai_config import agent_helpers as helpers
@@ -61,6 +62,7 @@ def herdr(monkeypatch, tmp_path):
             child["agent"] = args[4]
         return tuple(startup)
 
+    pane_fake.route_driver_through_messaging(monkeypatch)
     monkeypatch.setenv("HERDR_PANE_ID", LEAD)
     monkeypatch.setenv("HERDR_SOCKET_PATH", str(tmp_path / "herdr.sock"))
     monkeypatch.setattr(helpers, "state_dir", lambda: tmp_path / "state")
@@ -146,7 +148,7 @@ def test_spawn_tries_plain_prompt_after_encoding_refusal(herdr, monkeypatch, fai
 
     monkeypatch.setattr(messaging, "_herdr_run", command)
     if fail_enter:
-        with pytest.raises(messaging.MessagingError, match="Enter failed"):
+        with pytest.raises(helpers.HelperError, match="Enter failed"):
             helpers.spawn("agy", prompt=prompt)
         assert HELPER not in herdr.rows
         assert not helpers._state_path(HELPER).exists()
@@ -233,7 +235,9 @@ def test_close_archives_verified_codex_only_after_pane_closes(herdr, tmp_path, m
         calls.append((rollout, overrides))
 
     monkeypatch.setattr(helpers.pane_agents, "pane_pid", lambda *_: 81)
-    monkeypatch.setattr(helpers, "_foreground", lambda pane_id, pid: (pane_id, pid) == (HELPER, 81))
+    monkeypatch.setattr(
+        helpers.pane_driver, "foreground", lambda pane_id, pid: (pane_id, pid) == (HELPER, 81),
+    )
     monkeypatch.setattr(helpers.codex_archive, "pane_rollout", find)
     monkeypatch.setattr(helpers.codex_archive, "in_use", lambda _: running_elsewhere)
     monkeypatch.setattr(helpers.codex_archive, "archive", archive)
@@ -248,7 +252,7 @@ def test_send_uses_messaging_draft_guard_and_preserves_helper_name(herdr, monkey
     helpers.spawn("codex", prompt="first")
     monkeypatch.setattr(messaging.time, "sleep", lambda _: None)
     herdr.screens[HELPER] = "› draft"
-    with pytest.raises(messaging.MessagingError, match="草稿"):
+    with pytest.raises(helpers.HelperError, match="草稿"):
         helpers.send(HELPER, "next")
     assert not any(call[:2] == ("pane", "send-text") for call in herdr.calls)
     herdr.screens[HELPER] = "› "
@@ -273,68 +277,43 @@ def quota(five_hour, weekly):
     }
 
 
-@pytest.mark.parametrize("old_id", [SESSION, ""])
+@pytest.mark.parametrize("hint", [SESSION, "", "019bb8db-4d20-78ec-b186-898035edd700"])
 @pytest.mark.parametrize("same_session", [True, False])
-def test_switch_exits_before_resuming_and_checks_id(
-    herdr, monkeypatch, tmp_path, old_id, same_session,
-):
+def test_switch_exits_before_resuming_and_checks_id(monkeypatch, tmp_path, hint, same_session):
+    from ai_config import autoupdate
+
+    monkeypatch.setattr(autoupdate, "state_dir", lambda: tmp_path / "state")
+    fake = pane_fake.install(monkeypatch)
+    monkeypatch.setattr(helpers, "pid_alive", fake.alive)
     old, new, third = (tmp_path / name for name in (".codex-old", ".codex-new", ".codex-third"))
     sqlite_home = tmp_path / "thread store"
-    live = 7
-    herdr.rows[HELPER] = {**pane(HELPER, kind="codex"), "agent_session": old_id}
-    herdr.screens[HELPER] = "› "
-    monkeypatch.setattr(helpers.time, "sleep", lambda _: None)
     monkeypatch.setattr(helpers.keepalive_runner, "codex_homes", lambda: [old, new, third])
     monkeypatch.setattr(helpers, "_limits", lambda: {
         old.name: quota(100, 30), new.name: quota(10, 7), third.name: quota(2, 80),
     })
-    monkeypatch.setattr(helpers.pane_agents, "pane_pid", lambda *_: live)
-    monkeypatch.setattr(helpers.pane_agents, "codex_env", lambda pid: ({
-        "CODEX_HOME": str(old if pid == 7 else new), "CODEX_SQLITE_HOME": str(sqlite_home),
-    } if pid else {}))
-    monkeypatch.setattr(helpers, "pid_alive", lambda pid: pid == live)
-    monkeypatch.setattr(helpers, "_process_info", lambda _: {
-        "shell_pid": 1, "foreground_process_group_id": live or 1, "foreground_processes": [{"pid": live}],
-    })
-    typed = []
-    keys = []
-    sid = SESSION if same_session else "019bb8db-4d20-78ec-b186-898035edd754"
+    # herdr 的值(對、空、別格的)都不影響:身分只看 /status 與退出時印出的 id
+    pane = fake.add(
+        HELPER, kind="codex", real=SESSION, session=hint,
+        env={"CODEX_HOME": str(old), "CODEX_SQLITE_HOME": str(sqlite_home)},
+    )
+    target = helpers.pane_agents.CODEX.resume_command(SESSION, home=str(new), sqlite_home=str(sqlite_home))
 
-    def type_in_pane(peer, text, remote):
-        nonlocal live
-        assert peer.id == HELPER
-        typed.append(text)
-        if text == "/exit":
-            assert live == 7
-            live = 0
-            herdr.screens[HELPER] = f"To continue this session, run codex resume {SESSION}"
-        elif "command codex resume" in text:
-            assert not live
-            assert text == helpers.pane_agents.CODEX.resume_command(
-                SESSION, home=str(new), sqlite_home=str(sqlite_home),
-            )
-            live = 8
-            herdr.rows[HELPER]["agent_session"] = ""
-            herdr.screens[HELPER] = "› "
-        elif text == "/status":
-            herdr.screens[HELPER] = "Overview\n←/→ tabs"
+    def submit(row, line):
+        if line == target and not same_session:
+            pane_fake.default_submit(fake, row, line)
+            row.real = "019bb8db-4d20-78ec-b186-898035edd754"   # 接回後 /status 顯示別段
+            return True
+        return False
 
-    def send_key(*args, **kwargs):
-        assert args[:3] == ("pane", "send-keys", HELPER)
-        keys.append(args[-1])
-        if keys == ["Right", "Right"]:
-            herdr.screens[HELPER] = f"Session: {sid}\n←/→ tabs"
-        return 0, ""
-
-    monkeypatch.setattr(messaging, "_type_herdr", type_in_pane)
-    monkeypatch.setattr(messaging, "_herdr_run", send_key)
+    fake.on_submit = submit
     with contextlib.nullcontext() if same_session else pytest.raises(helpers.HelperError, match="預期是"):
         result = helpers.switch_account(HELPER)
         assert SESSION in result
-    assert typed == ["/exit", helpers.pane_agents.CODEX.resume_command(
-        SESSION, home=str(new), sqlite_home=str(sqlite_home),
-    ), "/status"]
-    assert keys == ["Right", "Right", "Esc"]
+    assert fake.typed_lines(HELPER) == ["/status", "/exit", target, "/status"]
+    assert [key for _p, key in fake.keys if key != "Enter"] == ["Right", "Right", "Esc"] * 2
+    # 新帳號的 Codex 還在窗格裡(只是對話不對):不再用原帳號接一次,窗格也沒有變成空 shell
+    assert pane.kind == "codex"
+    assert pane.env["CODEX_HOME"] == str(new)
 
 
 def test_switch_requires_confirmed_available_alternate(herdr, monkeypatch, tmp_path):
