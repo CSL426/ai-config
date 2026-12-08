@@ -140,7 +140,7 @@ one session's memory. Mechanics go into acg, judgment into a skill.
 - Never remove a worktree that a helper pane is still sitting in: a Codex
   whose cwd was deleted failed its hooks and could not resume until moved.
   Removing a worktree goes through acg, which checks herdr panes' `cwd`.
-- Every helper pane gets a readable label with `herdr pane rename <pane> "小弟 <tool> <task>"` (labels accept Chinese and spaces; agent names do not). The lead's own pane is labelled "老大 <topic>"; a helper is promoted to 老大 only when it becomes important or long-lived. The label is updated whenever the helper gets a new task, and reports to the user name helpers by label, not by pane id.
+- Every helper pane gets a readable label with `herdr pane rename <pane> "<name>（<tool> <task>）"`, the name drawn at random from the data repository's `claude/helper-names.txt` among names no pane uses (generic fallback names when the file is missing) (labels accept Chinese and spaces; agent names do not). The lead's own pane is labelled "老大 <topic>"; a helper is promoted to 老大 only when it becomes important or long-lived. The label is updated whenever the helper gets a new task, and reports to the user name helpers by label, not by pane id.
 - `acg agents send <pane> <text>` — the typing rule (text, 1.2 s, Enter;
   refuse when the box holds a draft), for agents that are not acg msg peers.
 - `acg agents close <pane>` — only panes acg spawned (keep a record under
