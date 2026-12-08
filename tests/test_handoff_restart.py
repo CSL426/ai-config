@@ -254,3 +254,27 @@ def test_a_pane_that_started_working_again_gets_nothing_typed(monkeypatch: pytes
     monkeypatch.setattr(hr, "_agent", lambda pane: _agent("working"))
     with pytest.raises(hr.RestartError, match="又開始跑"):
         hr._still("w1:p1", "s1")
+
+
+def test_a_failed_detached_restart_is_logged_and_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ai_config import shared_hooks
+
+    def boom(pane, session, thread):
+        raise hr.RestartError("輸入框有字")
+
+    logged: list = []
+    shown: list = []
+    monkeypatch.setattr(hr, "restart", boom)
+    monkeypatch.setattr(shared_hooks, "_log", lambda name, message: logged.append((name, message)))
+    monkeypatch.setattr(hr, "_run", lambda *a: shown.append(a) or (0, ""))
+    assert hr.run_detached(["w1:p1", "s1", ""]) == 1
+    assert logged == [(hr.COMMAND, "輸入框有字")]
+    assert shown == [("notification", "show", "acg", "--body", "輸入框有字")]
+
+
+def test_a_missing_herdr_does_not_break_the_failure_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ai_config import shared_hooks
+
+    monkeypatch.setattr(shared_hooks, "_log", lambda name, message: None)
+    monkeypatch.setattr(hr, "_run", lambda *a: (1, "herdr not found"))
+    hr.report_failure(hr.COMMAND, "x")

@@ -202,6 +202,16 @@ def _run(*args: str) -> "tuple[int, str]":
     return done.returncode, (done.stdout + done.stderr).strip()
 
 
+def report_failure(command: str, message: str, notify: bool = True) -> None:
+    """Where a detached half ends up unheard: the hook log, and herdr's notification when it can."""
+    from .shared_hooks import _log
+
+    _log(command, message)
+    if notify:
+        # 通知只是多一個管道:舊版 herdr 沒有這個子指令、或根本沒裝,都不能讓收尾出錯
+        _run("notification", "show", "acg", "--body", message)
+
+
 def _type(pane: str, text: str) -> None:
     def sent(*args: str) -> None:
         code, output = _run(*args)
@@ -262,12 +272,10 @@ def run_detached(args: list[str]) -> int:
     """The detached half: wait for the turn to end, then clear and pick up."""
     if len(args) != 3 or not args[0] or not args[1]:
         return 1
-    from .shared_hooks import _log
-
     try:
         restart(*args)
     except RestartError as exc:
-        _log(COMMAND, str(exc))
+        report_failure(COMMAND, str(exc))
         return 1
     finally:
         _lock_path(args[0]).unlink(missing_ok=True)
