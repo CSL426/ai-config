@@ -126,21 +126,29 @@ one session's memory. Mechanics go into acg, judgment into a skill.
   - Start the agent with `herdr agent start <name> --kind <kind> --pane
     <new> [-- <prompt>]` (names must match `[a-z][a-z0-9_-]{0,31}`;
     derive one). A brief file is passed as a one-line prompt pointing to it.
+    If herdr cannot encode the prompt for the target shell, start without
+    arguments and send the prompt into the new agent's empty input box.
+    Wait 1.2 seconds between sending the text and pressing Enter.
   - herdr may report `timeout waiting for agent startup` while the agent
     did start (seen with Codex): check the pane before calling it a failure.
   - Codex may stop on "Hooks need review": report it to the caller; trusting
     hooks is the user's decision, never answered by acg.
+  - On a failed spawn, close the newly created terminal and remove its
+    ownership record. Check terminal identity before closing.
 - Authority (seen 2026-12-08): a helper started with the brief as its
   initial prompt (`agent start ... -- <prompt>`) treats it as the user's
   request and works; a Codex that was already running answered a task sent
   with `acg msg` (labelled "from another agent, not the user") with "waiting
-  for the user to confirm" and did nothing. So `spawn` always passes the
-  first brief as the initial prompt, and that prompt states that later
-  `acg msg` tasks from the lead pane are authorised by the user.
+  for the user to confirm" and did nothing. `spawn` delivers the first brief
+  as the initial prompt, either as a launch argument or as plain terminal
+  input in the new pane. Its text states that later `acg msg` tasks from
+  the lead pane are authorised by the user.
 - Never remove a worktree that a helper pane is still sitting in: a Codex
   whose cwd was deleted failed its hooks and could not resume until moved.
   Removing a worktree goes through acg, which checks herdr panes' `cwd`.
 - Every helper pane gets a readable label with `herdr pane rename <pane> "<name>（<tool> <task>）"`, the name drawn at random from the data repository's `claude/helper-names.txt` among names no pane uses (generic fallback names when the file is missing) (labels accept Chinese and spaces; agent names do not). The lead's own pane is labelled "老大 <topic>"; a helper is promoted to 老大 only when it becomes important or long-lived. The label is updated whenever the helper gets a new task, and reports to the user name helpers by label, not by pane id.
+  The task portion is limited to 12 characters. For `--brief` without
+  `--name`, use the file stem.
 - `acg agents send <pane> <text>` — the typing rule (text, 1.2 s, Enter;
   refuse when the box holds a draft), for agents that are not acg msg peers.
 - `acg agents close <pane>` — only panes acg spawned (keep a record under

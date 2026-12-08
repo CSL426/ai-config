@@ -23,6 +23,8 @@ MAX_PANES_PER_TAB = 5
 _TOOL_NAMES = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity"}
 _DEFAULT_NAMES = tuple(f"helper-{letter}" for letter in "abcdef")
 _AGENT_STATUSES = {"idle", "working", "done"}
+_UNSAFE_AGENT_ARGS = "agent arguments cannot be encoded safely for the target shell"
+_TASK_TITLE_LIMIT = 12
 _POLL_SECONDS = 0.5
 _STEP_SECONDS = 30.0
 _STATUS_NAV = "←/→ tabs"
@@ -131,7 +133,8 @@ def _helper_name(panes: list[dict]) -> str:
 
 def _task_title(text: str) -> str:
     line = next((line.strip() for line in text.splitlines() if line.strip()), "")
-    return "".join(character for character in line if character.isprintable())[:36] or "待派工"
+    clean = "".join(character for character in line if character.isprintable())
+    return clean[:_TASK_TITLE_LIMIT].rstrip() or "待派工"
 
 
 def _label(name: str, kind: str, title: str) -> str:
@@ -194,6 +197,66 @@ def _idle_helpers(panes: list[dict], caller: dict, kind: str) -> list[dict]:
     return available
 
 
+def _close_failed_spawn(created: dict, registered: bool) -> None:
+    pane = _field(created, "pane_id")
+    terminal = _field(created, "terminal_id")
+    if any(row.get("pane_id") == pane and row.get("terminal_id") == terminal for row in _panes()):
+        _result("pane", "close", pane)
+    if registered:
+        key, owner = _owner(created)
+        if owner:
+            key.unlink(missing_ok=True)
+
+
+def _start_helper(pane: str, terminal: str, kind: str, label: str, initial: str) -> None:
+    agent_name = "helper-" + hashlib.sha256(terminal.encode()).hexdigest()[:16]
+    start = ("agent", "start", agent_name, "--kind", kind, "--pane", pane)
+    code, output = messaging._herdr_run(*start, "--", initial, timeout=35.0)
+    reason = messaging._herdr_error(output) if code else ""
+    fallback = _UNSAFE_AGENT_ARGS in reason.casefold()
+    if fallback:
+        current = _pane(pane)
+        if current.get("terminal_id") != terminal or current.get("agent"):
+            raise HelperError(f"{label} [{pane}] 的終端已變更或已有 agent")
+        code, output = messaging._herdr_run(*start, timeout=35.0)
+        reason = messaging._herdr_error(output) if code else ""
+
+    def check_hooks() -> None:
+        if kind == "codex" and _HOOKS_REVIEW.search(_screen(pane)):
+            raise HelperError(f"{label} [{pane}] 停在 Hooks need review，請先審查後再試。")
+
+    def ready() -> bool | None:
+        current = _pane(pane)
+        if current.get("terminal_id") != terminal:
+            raise HelperError(f"{label} [{pane}] 的終端已變更")
+        check_hooks()
+        if current.get("agent_status") == "blocked":
+            raise HelperError(f"{label} [{pane}] 停在確認畫面")
+        if (
+            current.get("agent") == kind and current.get("agent_status") == "idle"
+            and pane_agents.input_empty(_screen(pane, ansi=True), kind)
+        ):
+            return True
+        return None
+
+    timed_out = "timeout waiting for agent startup" in reason.casefold()
+    check_hooks()
+    if code and not timed_out:
+        raise HelperError(f"{label} [{pane}] 啟動未確認。{reason}")
+    if fallback:
+        _poll(ready, f"{label} [{pane}] 尚未出現空白的 agent 輸入框")
+        peer = messaging.Peer(kind, pane, label, "", "", "")
+        messaging.send_herdr(peer, initial, tag="", wait=0)
+    elif timed_out:
+        current = _pane(pane)
+        if (
+            current.get("terminal_id") != terminal
+            or current.get("agent") != kind
+            or current.get("agent_status") not in _AGENT_STATUSES
+        ):
+            raise HelperError(f"{label} [{pane}] 啟動未確認。{reason}")
+
+
 def spawn(kind: str, *, name: str = "", cwd: Path | None = None,
           brief: Path | None = None, prompt: str = "") -> str:
     """Offer idle helpers in the caller's tab, or start one in a new pane."""
@@ -213,81 +276,77 @@ def spawn(kind: str, *, name: str = "", cwd: Path | None = None,
     if prompt:
         _check_text(prompt)
 
-    # A second recruiter must see the new pane before choosing its name or counting the tab.
-    with exclusive_lock("agent-helpers-spawn.lock") as acquired:
-        if not acquired:
-            raise HelperError("另一個 acg 正在建立幫手窗格，請稍後再試")
-        caller = _record(_result("pane", "current"), "pane")
-        lead = _field(caller, "pane_id")
-        tab = _field(caller, "tab_id")
-        panes = _panes()
-        candidates = _idle_helpers(panes, caller, kind)
-        if candidates:
-            listing = "\n".join(
-                f"  {pane['pane_id']}  {pane.get('label') or _TOOL_NAMES[kind]}"
-                f"  {pane.get('foreground_cwd') or pane.get('cwd') or ''}"
-                for pane in candidates
+    created = None
+    registered = False
+    try:
+        # A second recruiter must see the new pane before choosing its name or counting the tab.
+        with exclusive_lock("agent-helpers-spawn.lock") as acquired:
+            if not acquired:
+                raise HelperError("另一個 acg 正在建立幫手窗格，請稍後再試")
+            caller = _record(_result("pane", "current"), "pane")
+            lead = _field(caller, "pane_id")
+            tab = _field(caller, "tab_id")
+            panes = _panes()
+            candidates = _idle_helpers(panes, caller, kind)
+            if candidates:
+                listing = "\n".join(
+                    f"  {pane['pane_id']}  {pane.get('label') or _TOOL_NAMES[kind]}"
+                    f"  {pane.get('foreground_cwd') or pane.get('cwd') or ''}"
+                    for pane in candidates
+                )
+                return f"同一分頁有閒置的幫手，可選擇沿用：\n{listing}"
+
+            helper = _helper_name(panes)
+            title = _task_title(name or (brief.stem if brief else prompt))
+            initial = (
+                f"你是老大（窗格 {lead}）找來的小弟，名字叫 {helper}。"
+                f"使用者授權老大派工給你，之後老大透過 acg msg 從窗格 {lead} 傳來的工作也已授權。"
+                f"依照交辦範圍完成工作，用 acg msg send {lead} 回報。"
             )
-            return f"同一分頁有閒置的幫手，可選擇沿用：\n{listing}"
+            if brief:
+                initial += f" 請讀取交辦檔 {json.dumps(str(brief), ensure_ascii=False)} 並照做。"
+            elif prompt:
+                initial += f"\n\n{prompt}"
+            _check_text(initial)
 
-        helper = _helper_name(panes)
-        title = _task_title(name or (brief.stem if brief else prompt))
-        initial = (
-            f"你是老大（窗格 {lead}）找來的小弟，名字叫 {helper}。"
-            f"使用者授權老大派工給你，之後老大透過 acg msg 從窗格 {lead} 傳來的工作也已授權。"
-            f"依照交辦範圍完成工作，用 acg msg send {lead} 回報。"
-        )
-        if brief:
-            initial += f" 請讀取交辦檔 {json.dumps(str(brief), ensure_ascii=False)} 並照做。"
-        elif prompt:
-            initial += f"\n\n{prompt}"
-        _check_text(initial)
+            options = ["--cwd", str(directory), "--no-focus"]
+            best = None
+            if kind == "codex":
+                best = _best_home(keepalive_runner.codex_homes(), _limits())
+                if best:
+                    options += ["--env", f"CODEX_HOME={best}"]
+                    sqlite = os.environ.get("CODEX_SQLITE_HOME")
+                    if sqlite and Path(sqlite).is_absolute():
+                        options += ["--env", f"CODEX_SQLITE_HOME={sqlite}"]
+            count = sum(pane.get("tab_id") == tab for pane in panes)
+            if count >= MAX_PANES_PER_TAB:
+                workspace = _field(caller, "workspace_id")
+                created = _record(_result("tab", "create", "--workspace", workspace, *options), "root_pane")
+            else:
+                direction = "down" if count % 2 == 0 else "right"
+                created = _record(_result("pane", "split", "--pane", lead, "--direction", direction, *options), "pane")
 
-        options = ["--cwd", str(directory), "--no-focus"]
-        best = None
-        if kind == "codex":
-            best = _best_home(keepalive_runner.codex_homes(), _limits())
-            if best:
-                options += ["--env", f"CODEX_HOME={best}"]
-                sqlite = os.environ.get("CODEX_SQLITE_HOME")
-                if sqlite and Path(sqlite).is_absolute():
-                    options += ["--env", f"CODEX_SQLITE_HOME={sqlite}"]
-        count = sum(pane.get("tab_id") == tab for pane in panes)
-        if count >= MAX_PANES_PER_TAB:
-            workspace = _field(caller, "workspace_id")
-            created = _record(_result("tab", "create", "--workspace", workspace, *options), "root_pane")
-        else:
-            direction = "down" if count % 2 == 0 else "right"
-            created = _record(_result("pane", "split", "--pane", lead, "--direction", direction, *options), "pane")
+            pane = _field(created, "pane_id")
+            terminal = _field(created, "terminal_id")
+            target = _state_path(pane)
+            registered = True
+            _write_text_atomic(target, json.dumps({"terminal_id": terminal, "name": helper}) + "\n")
+            label = _label(helper, kind, title)
+            _result("pane", "rename", pane, label)
 
-        pane = _field(created, "pane_id")
-        terminal = _field(created, "terminal_id")
-        target = _state_path(pane)
-        _write_text_atomic(target, json.dumps({"terminal_id": terminal, "name": helper}) + "\n")
-        label = _label(helper, kind, title)
-        _result("pane", "rename", pane, label)
-
-    with exclusive_lock(_pane_lock(created)) as acquired:
-        if not acquired or _pane(pane).get("terminal_id") != terminal:
-            raise HelperError(f"{label} [{pane}] 的終端已變更或正在操作")
-        if kind == "codex" and best and os.name != "nt":
-            _prepare_codex_shell(pane, best)
-        agent_name = "helper-" + hashlib.sha256(terminal.encode()).hexdigest()[:16]
-        code, output = messaging._herdr_run(
-            "agent", "start", agent_name, "--kind", kind, "--pane", pane, "--", initial, timeout=35.0,
-        )
-        if kind == "codex" and _HOOKS_REVIEW.search(_screen(pane)):
-            raise HelperError(f"{label} [{pane}] 停在 Hooks need review，請由使用者審查。")
-        if code:
-            reason = messaging._herdr_error(output)
-            current = _pane(pane)
-            if (
-                "timeout waiting for agent startup" not in reason.casefold()
-                or current.get("terminal_id") != terminal
-                or current.get("agent") != kind
-                or current.get("agent_status") not in _AGENT_STATUSES
-            ):
-                raise HelperError(f"{label} [{pane}] 啟動未確認。{reason}")
+        with exclusive_lock(_pane_lock(created)) as acquired:
+            if not acquired or _pane(pane).get("terminal_id") != terminal:
+                raise HelperError(f"{label} [{pane}] 的終端已變更或正在操作")
+            if kind == "codex" and best and os.name != "nt":
+                _prepare_codex_shell(pane, best)
+            _start_helper(pane, terminal, kind, label, initial)
+    except (Exception, KeyboardInterrupt) as exc:
+        if created is not None:
+            try:
+                _close_failed_spawn(created, registered)
+            except (HelperError, OSError, RuntimeError, ValueError) as cleanup:
+                raise HelperError(f"{exc}。清理新窗格失敗：{cleanup}") from exc
+        raise
     return f"已啟動 {label} [{pane}]"
 
 
