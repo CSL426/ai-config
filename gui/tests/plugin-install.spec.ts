@@ -9,6 +9,9 @@ test("設定裡有外掛安裝指令,可複製", async ({ page }) => {
   const box = page.locator("#plugin-install");
   await expect(box).toHaveValue(/claude plugin marketplace add CSL426\/ai-config/);
   await expect(box).toHaveValue(/claude plugin install acg@acg/);
+  await expect(box).toHaveValue(/codex plugin marketplace add CSL426\/ai-config/);
+  await expect(box).toHaveValue(/codex plugin add acg@acg/);
+  await expect(page.locator("#plugin-status")).toContainText(/Claude Code 1\.0\.0.*Codex 1\.0\.0.*Antigravity 1\.0\.0/);
 
   await page.locator("#plugin-copy").click();
   await expect(page.locator("#plugin-copy")).toHaveText(/已複製|請按複製快捷鍵/);
@@ -20,7 +23,7 @@ test("斜線指令都列在說明裡", async ({ page }) => {
   await expect(page.locator("#settings-account")).toHaveText("已授權");
 
   const hint = page.locator(".settings-group", { has: page.locator("#plugin-install") })
-    .locator(".package-hint");
+    .locator(".package-hint").last();
   for (const name of ["status", "sync", "save", "share", "memory", "keepalive", "msg", "handoff", "handoffs", "pickup"]) {
     await expect(hint).toContainText(`/acg:${name}`);
   }

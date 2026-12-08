@@ -268,6 +268,38 @@ githubCodeCopy.addEventListener("click", async () => {
   }, 2000);
 });
 
+const PLUGIN_LABELS: Record<"claude" | "codex" | "agy", string> = {
+  claude: "Claude Code",
+  codex: "Codex",
+  agy: "Antigravity",
+};
+
+function renderPluginStatus(
+  status: Record<"claude" | "codex" | "agy", { available: boolean; version: string | null; homes?: Record<string, string | null> }> | undefined,
+): void {
+  const el = document.querySelector<HTMLElement>("#plugin-status");
+  if (!el) return;
+  if (!status) { el.hidden = true; el.textContent = ""; return; }
+  const parts: string[] = [];
+  for (const key of ["claude", "codex", "agy"] as const) {
+    const item = status[key];
+    if (!item) continue;
+    const homes = item.homes ? Object.entries(item.homes) : [];
+    const anyInstalled = Boolean(item.version) || homes.some(([, ver]) => Boolean(ver));
+    if (!item.available && !anyInstalled) continue;
+    if (item.version) {
+      parts.push(`${PLUGIN_LABELS[key]} ${item.version}`);
+    } else if (homes.length > 1) {
+      const detail = homes.map(([name, ver]) => `${name} ${ver ?? "未安裝"}`).join("、");
+      parts.push(`${PLUGIN_LABELS[key]}（${detail}）`);
+    } else {
+      parts.push(`${PLUGIN_LABELS[key]} 未安裝`);
+    }
+  }
+  el.hidden = parts.length === 0;
+  el.textContent = parts.length ? `目前外掛版本：${parts.join(" · ")}` : "";
+}
+
 export async function loadSettings(): Promise<void> {
   const bridge = api();
   if (!bridge || state.settingsLoading) return;
@@ -296,6 +328,7 @@ export async function loadSettings(): Promise<void> {
     $("#settings-folder-open").dataset.url = info.gdrive_folder_url;
     $("#settings-remote").textContent = info.remote_url || "—";
     $("#settings-repo").textContent = info.repo;
+    renderPluginStatus(info.plugin_status);
     feedback(settingsFeedback, "");
     // 只有 git provider 才談得上 GitHub 推送權限
     if (info.provider === "gdrive") {

@@ -19,4 +19,4 @@ allowed-tools: Bash(acg memory handoff list), Bash(ai-config memory handoff list
 
 清單是空的就直接說這個專案沒有待接手的工作線,不要多加臆測。
 
-引數:`$ARGUMENTS`
+引數:`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

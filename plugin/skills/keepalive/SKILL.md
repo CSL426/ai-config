@@ -62,4 +62,4 @@ claude,不指定時間就用預設的四個。不要替使用者決定時間,那
 要先移除舊的。`--replace-ccs` 只有 Linux 清得掉(crontab);macOS 與 Windows 加了也不會裝,
 要先執行 `ccs remove` 再重跑。
 
-引數:`$ARGUMENTS`
+引數:`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

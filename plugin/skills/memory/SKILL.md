@@ -39,4 +39,4 @@ allowed-tools: Bash(acg memory status), Bash(ai-config memory status), Bash(acg 
 會問「Commit and push these changes? [y/N]」,agent 的 shell 沒有終端機可以回答,不加就只會
 印出取消。
 
-引數:`$ARGUMENTS`
+引數:`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

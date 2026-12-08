@@ -46,4 +46,4 @@ tool was applied」(只 apply 了另一個工具)都記在那裡,後者重新 ap
 `acg hooks unshare <名稱>` 把它放回 Claude Code 自己的 settings.json,再 `acg apply`
 從另外兩個工具移除。
 
-引數:`$ARGUMENTS`
+引數:`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

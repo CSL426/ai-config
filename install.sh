@@ -254,10 +254,10 @@ fi
 step "$binary_verb: $destination"
 install_acg_alias
 install_bash_completion
-# 讓 Claude Code 的 /acg 跟上這一版,更新時也修 hook 路徑。由剛裝好的新版
+# 讓各家工具(Claude Code、Codex、Antigravity)的 /acg plugin 跟上這一版,更新時也修 hook 路徑。由剛裝好的新版
 # 來做:發起更新的舊版行程可能已經被換掉,不能再在裡面 import
 if [[ -z "${AI_CONFIG_NO_PLUGIN:-}" ]]; then
-    "$destination" __claude-plugin || warn "Claude Code /acg was not updated; run: ai-config update"
+    "$destination" __claude-plugin || warn "acg plugin was not updated; run: ai-config update"
 fi
 if [[ "$operation" == "Update" ]]; then
     "$destination" __refresh-hooks || warn "Hook paths were not refreshed; run: ai-config apply"

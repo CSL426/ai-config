@@ -33,4 +33,4 @@ allowed-tools: Bash(acg repos list), Bash(ai-config repos list), Bash(acg repos 
 停下來的 repo 會在新 session 開頭提醒,直到 `acg repos sync <路徑>` 成功。使用者處理完
 要你重跑時才跑 `acg repos sync <路徑>`;不帶路徑會同步整份清單。
 
-引數:`$ARGUMENTS`
+引數:`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

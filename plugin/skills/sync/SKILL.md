@@ -25,4 +25,4 @@ allowed-tools: Bash(acg pull:*), Bash(ai-config pull:*)
 拉取後若只要檢查或套用 Herdr，用 `acg status --category herdr` 或
 `acg apply --category herdr`。全部範圍也包含已安裝的 Herdr。
 
-引數:`$ARGUMENTS`
+引數:`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）
