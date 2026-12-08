@@ -481,10 +481,26 @@ def run_update(requested_version: "str | None" = None) -> int:
 
 
 def _refresh_after_update() -> None:
-    """Repair hooks and the credential binding after a source or uv update."""
+    """Repair local hooks and advance an existing Remember snapshot."""
     from ..hooks import refresh_all
 
     refresh_all()
+    _refresh_remember()
+
+
+def _refresh_remember() -> None:
+    from ..remember_hosts import install_codex
+
+    try:
+        lines = install_codex(installed_only=True)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        log_warn(f"{REMEMBER_REFRESH_WARNING}:{exc}")
+        return
+    for line in lines:
+        (log_warn if "/hooks" in line else log_info)(line)
+
+
+REMEMBER_REFRESH_WARNING = "Codex 的 Remember 快照沒有更新"
 
 
 def _finish_in_installed_version() -> None:
@@ -589,6 +605,8 @@ def _run_update(requested_version: "str | None" = None) -> int:
             log_info(f"Current version: {current}; latest release: {latest}")
             if _is_up_to_date(current, latest):
                 log_success("ai-config is already up to date")
+                if getattr(sys, "frozen", False):
+                    _refresh_remember()
                 return 0
 
     if tag is not None and getattr(sys, "frozen", False):
@@ -607,6 +625,7 @@ def _run_update(requested_version: "str | None" = None) -> int:
                     _finish_in_installed_version()
                 else:
                     log_info(f"已經在 {wanted}")
+                    _refresh_remember()
                 return 0
 
     # 腳本跟執行檔要出自同一個 release

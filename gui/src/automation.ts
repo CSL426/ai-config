@@ -64,11 +64,11 @@ function rememberHostHint(host: RememberHost, state: RememberHostState | undefin
   if (state.detail) return state.detail;
   if (!state.installed) {
     return host === "codex"
-      ? "安裝 remember 到 Codex；裝完在 Codex 裡輸入 /hooks 看過一次就算信任。"
+      ? "從本機 marketplace 安裝 Remember 的 Git 快照。安裝後在 Codex 用 /hooks 審查。"
       : "把 remember 的 hook 合併進 Antigravity 的共用 hooks.json。";
   }
   if (host === "codex" && state.trusted === false) {
-    return `已安裝 ${state.version}，但 hook 還沒信任：在 Codex 輸入 /hooks 看過一次。`;
+    return `已安裝 ${state.version}。請在 Codex 用 /hooks 審查 Remember 的 hook。`;
   }
   return host === "codex"
     ? `已安裝 ${state.version}，Codex 的工作會進專案日誌。`
@@ -88,7 +88,7 @@ function renderSharedHooks(info: MemoryInfo): void {
   const list = $("#shared-hooks-list");
   list.replaceChildren();
   $("#shared-hooks-hint").textContent = hooks.length
-    ? "在 Claude Code 寫一次，apply 時也寫進 Codex 與 Antigravity。"
+    ? "apply 時會部署共用 hook，並把通過驗證的 Codex 共用 hook 記為已信任。"
     : "還沒有。在終端機執行 acg hooks share，把 Claude Code 的 hook 分享給另外兩個工具。";
   for (const hook of hooks) {
     const item = document.createElement("li");
@@ -99,7 +99,7 @@ function renderSharedHooks(info: MemoryInfo): void {
       `Antigravity ${hook.agy ? `不會收到（${hook.agy}）` : "✓"}`,
     ];
     if (hook.codex_untrusted.length) {
-      where.push(`Codex（${hook.codex_untrusted.join("、")}）還沒信任：在 Codex 輸入 /hooks`);
+      where.push(`請在 Codex（${hook.codex_untrusted.join("、")}）用 /hooks 審查`);
     }
     item.append(label, `：${hook.event}${hook.matcher ? ` [${hook.matcher}]` : ""}；${where.join("；")}`);
     list.append(item);

@@ -761,15 +761,17 @@ wrong and fails silently. There Codex's copy calls `acg __agy-hook --run
 <name> <digest>` instead of the command itself, and both adapters run the
 command in Git Bash (found next to `git`, never WSL's), so a leading `bash`
 is Git Bash too. The digest pins each entry to the snapshot it was applied
-with: a changed definition changes the command, so Codex asks for `/hooks`
-trust again, and an entry whose snapshot moved on (another tool applied
-alone) refuses to run until that tool is applied. A hook that fails, times
-out or is refused under an adapter is logged to
-`~/.local/state/acg/hook-errors.log`.
+with. A changed definition changes the command. An entry whose snapshot has
+changed because another tool was applied on its own refuses to run until
+its own tool is applied. A hook that fails, times out or is refused under
+an adapter is logged to `~/.local/state/acg/hook-errors.log`.
 
-Codex runs a new or changed hook only after it is reviewed in `/hooks`, in
-each Codex home; acg never writes that trust, and `hooks list` and the
-desktop app's automation page say which homes still need it.
+For each Codex home, acg verifies the source and definition of its projected
+shared hooks and uses the hash reported by Codex to record trust. This also
+covers verified Herdr integration hooks. If automatic trust is unavailable,
+review the affected hooks in Codex with `/hooks`. `hooks list` and the
+desktop app's automation page show which homes lack a shared hook's trust
+record. Other hooks follow Codex's normal review process.
 
 ### The journal on every host
 
@@ -777,9 +779,13 @@ The project journal only records what remember captures, and Claude Code
 was the only host it was installed on. `{entrypoint} memory status` reports
 Codex and Antigravity as well; a bare `{entrypoint} memory enable` offers to
 install the capture where it is missing, and `{entrypoint} memory enable
-codex|agy` / `disable codex|agy` change one host without asking. Codex
-reviews new hooks itself: after installing, open codex once and type
-/hooks; viewing remember's hooks there records the trust.
+codex|agy` / `disable codex|agy` change one host without asking. For Codex,
+acg installs Remember from a pinned Git commit through a local marketplace.
+The snapshot contains tracked files only and excludes `.git`. Repeating
+the installation with the same snapshot skips reinstalling it. acg's update
+flow refreshes already-enabled Remember installations. After the first
+install or a snapshot change, open Codex and review Remember's hooks once
+with `/hooks`.
 
 ### Remind before context compaction (Claude Code only)
 

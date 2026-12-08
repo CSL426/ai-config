@@ -170,9 +170,9 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
         return 0
     if cmd == "__refresh-hooks":
         # 隱藏命令:update 換完執行檔後,由新版來修 hook 與資料庫的綁定
-        from .hooks import refresh_all
+        from .commands.update import _refresh_after_update
 
-        refresh_all()
+        _refresh_after_update()
         _refresh_windows_schedules()
         return 0
     if cmd == "__nightly":

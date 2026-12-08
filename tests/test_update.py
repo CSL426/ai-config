@@ -25,11 +25,13 @@ _ORIGINAL: dict = {}
 @pytest.fixture(autouse=True)
 def _no_plugin_update(monkeypatch: pytest.MonkeyPatch) -> None:
     """These tests fake subprocess.run for the binary; the later steps have their own tests."""
+    from ai_config import remember_hosts
     from ai_config.commands import update
 
     _ORIGINAL.setdefault("refresh", update._refresh_after_update)
     monkeypatch.setattr(update, "_update_plugin", lambda: None)
     monkeypatch.setattr(update, "_refresh_after_update", lambda: None)
+    monkeypatch.setattr(remember_hosts, "install_codex", lambda **kwargs: [])
 
 
 def test_update_from_source_explains_and_fails(tmp_path: Path) -> None:
@@ -645,27 +647,35 @@ def test_a_frozen_update_leaves_the_last_steps_to_the_installer(
 
 
 def test_a_checkout_update_repairs_in_place(monkeypatch: pytest.MonkeyPatch) -> None:
-    from ai_config import hooks
+    from ai_config import hooks, remember_hosts
 
     seen = []
     monkeypatch.delattr(sys, "frozen", raising=False)
     monkeypatch.setattr(hooks, "refresh_all", lambda: seen.append(True))
+    monkeypatch.setattr(
+        remember_hosts, "install_codex", lambda *, installed_only: seen.append(installed_only) or [],
+    )
 
     _ORIGINAL["refresh"]()
 
-    assert seen == [True]
+    assert seen == [True, True]
 
 
 def test_the_hidden_refresh_command_runs_the_repair(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from ai_config import cli_dispatch, hooks
+    from ai_config import cli_dispatch, hooks, remember_hosts
+    from ai_config.commands import update
 
     seen = []
     monkeypatch.setattr(hooks, "refresh_all", lambda: seen.append(True))
+    monkeypatch.setattr(update, "_refresh_after_update", _ORIGINAL["refresh"])
+    monkeypatch.setattr(
+        remember_hosts, "install_codex", lambda *, installed_only: seen.append(installed_only) or [],
+    )
 
     assert cli_dispatch.main(["__refresh-hooks"], lambda: None) == 0
-    assert seen == [True]
+    assert seen == [True, True]
 
 
 def test_the_installer_comes_from_the_release_being_installed(monkeypatch) -> None:

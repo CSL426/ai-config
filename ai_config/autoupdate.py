@@ -135,6 +135,15 @@ def _update(name: str, argv: list, command: list, extra_env: "dict | None" = Non
     step.after = _version(argv)
     if code != 0:
         step.ok, step.note = False, _reason(code, output)
+    elif name == "acg":
+        from .commands.update import REMEMBER_REFRESH_WARNING
+        from .remember_hosts import CODEX_REVIEW_HINT
+
+        for line in output.splitlines():
+            notice = _ANSI.sub("", line).strip().removeprefix("⚠").strip()
+            if notice == CODEX_REVIEW_HINT or notice.startswith(REMEMBER_REFRESH_WARNING):
+                step.warn, step.note = True, notice
+                break
     return step
 
 

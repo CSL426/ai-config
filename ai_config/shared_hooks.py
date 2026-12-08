@@ -23,7 +23,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 
-from . import memory_paths
+from . import codex_hook_trust, memory_paths
 from .hooks import PREFIX, _strip
 
 MARKER = f"{PREFIX}共用 "
@@ -219,7 +219,7 @@ def codex_handler(hook: SharedHook) -> dict:
     the snapshot in Git Bash, the way Antigravity's adapter already does."""
     entry = handler(hook)
     if _windows():
-        # 指令帶著快照的 hash:定義一改,Codex 看到的指令跟著變,會要求重新信任
+        # 指令帶著快照的 hash:定義一改,Codex 的信任就指向新快照
         entry["command"] = _acg_command(
             _ADAPTER, "--run", hook.name, _digest(hook), windows=True,
         )
@@ -365,12 +365,66 @@ def _codex_plan(hooks: list[SharedHook], homes: list[Path]) -> list[tuple[Path, 
 
 def project_codex(homes: "list[Path] | None" = None) -> list[str]:
     hooks = load_all()
-    plan = _codex_plan(hooks, homes if homes is not None else codex_homes())
+    return _project_codex(hooks, homes if homes is not None else codex_homes())
+
+
+def _project_codex(hooks: list[SharedHook], homes: list[Path]) -> list[str]:
+    plan = _codex_plan(hooks, homes)
     if _windows():
         _write_snapshots(hooks)
     for path, data in plan:
         _write_json(path, data)
+    projected = _codex_handlers(hooks)
+    written = dict(plan)
+    for home in homes:
+        path = home / "hooks.json"
+        if path.is_file():
+            _approve_projection(path, written.get(path), projected, homes)
     return [str(path) for path, _ in plan]
+
+
+def _approve_projection(path: Path, written: dict | None, projected: dict,
+                        homes: list[Path]) -> None:
+    from .console import log_warn
+
+    try:
+        memory_paths.assert_plain_path(path, directory=False)
+        raw = path.read_bytes()
+        document = json.loads(raw)
+        if not isinstance(document, dict) or (written is not None and document != written):
+            raise ValueError("hooks.json 在套用後已變動")
+        selected = codex_hook_trust.candidates(path.parent.absolute(), document, projected)
+        codex_hook_trust.approve(path, raw, selected, homes)
+    except (OSError, RuntimeError, ValueError) as exc:
+        log_warn(f"Codex ({path.parent.name}) 無法驗證套用結果:{exc}")
+
+
+def _codex_handlers(hooks: list[SharedHook]) -> dict:
+    return {
+        (hook.event, f"{MARKER}{hook.name}"): (hook.matcher or None, codex_handler(hook))
+        for hook in hooks if not hook.unsupported("codex")
+    }
+
+
+def preview_codex() -> tuple[list[Path], list[Path]]:
+    """List projected files and hooks whose trust is checked on confirmation."""
+    homes = codex_homes()
+    hooks = load_all()
+    planned = dict(_codex_plan(hooks, homes))
+    projected = _codex_handlers(hooks)
+    changed = list(planned)
+    inputs = [definitions_dir()]
+    for home in homes:
+        path = home / "hooks.json"
+        config = home / "config.toml"
+        inputs.extend((path, config, home / "herdr-agent-state.sh", home / "herdr-agent-state.ps1"))
+        if path in planned or not path.is_file():
+            continue
+        # Existing trust can name a former declaration at the same key.
+        # Preview stays read-only; Codex verifies the hash on confirmation.
+        if codex_hook_trust.candidates(home.absolute(), _read_json(path), projected):
+            changed.append(path)
+    return changed, inputs
 
 
 def _snake(event: str) -> str:
@@ -515,14 +569,7 @@ def project_tools(tools: list[str]) -> list[str]:
     that cannot be read stops the projection instead of leaving it half done.
     """
     hooks = load_all()
-    codex_plan = _codex_plan(hooks, codex_homes()) if "codex" in tools else []
-    if "codex" in tools and _windows():
-        # Windows 的 Codex 透過轉接器跑這份快照;只 apply codex 也要寫
-        _write_snapshots(hooks)
-    changed = []
-    for path, data in codex_plan:
-        _write_json(path, data)
-        changed.append(str(path))
+    changed = _project_codex(hooks, codex_homes()) if "codex" in tools else []
     if "agy" in tools:
         changed += project_agy()
     return changed

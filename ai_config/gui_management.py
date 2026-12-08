@@ -676,19 +676,20 @@ class ManagementApi:
                     from .applyplan import execute
 
                     backup = execute(candidate)
+                    buffer = io.StringIO()
                     if candidate.category in ("all", "settings"):
                         # Codex 與 Antigravity 的 hooks.json 不在預覽的檔案清單裡,跟 CLI 的 apply 一樣另外投影
                         from . import shared_hooks
 
-                        shared_hooks.project_tools(candidate.tools)
+                        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+                            shared_hooks.project_tools(candidate.tools)
                     if candidate.category == "all":
                         # 跟 CLI 的 apply 一樣:記下這台現在對齊資料庫的哪個 commit
                         from . import applied_state
 
                         applied_state.record(candidate.tools)
                     if not candidate.herdr_change:
-                        return outcome(output="套用完成", backup=backup)
-                    buffer = io.StringIO()
+                        return outcome(output=buffer.getvalue() or "套用完成", backup=backup)
                     with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
                         try:
                             ok = herdr.finish(candidate.herdr_change)

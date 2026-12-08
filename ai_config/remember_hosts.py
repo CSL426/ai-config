@@ -6,30 +6,32 @@ read the same rule block and are told to read the same journal, but nothing
 ever installed the capture there, so their sessions never reached it: the
 project journal recorded one tool's work and called it the project's.
 
-remember ships the other two hosts itself. Codex takes it as a plugin from
-the author's marketplace; Antigravity has no per-plugin manifest, so its
-hooks are one entry in the shared ~/.gemini/config/hooks.json. acg writes
-and removes that entry on its own, so removal never depends on the plugin
-still being present. Codex additionally reviews new hooks before it runs
-them; that trust is Codex's own gate and is only detected here, never
-written.
+Codex installs a pinned Remember snapshot through a local marketplace and
+users approve its hooks in Codex. Antigravity has no per-plugin manifest, so
+acg manages one entry in its shared ~/.gemini/config/hooks.json.
 """
 
 import json
+import os
 import shlex
 import shutil
 import subprocess
+import tempfile
 import tomllib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import memory_journal, memory_paths
+from . import memory_journal, memory_paths, remember_snapshot
+from .locking import exclusive_lock
 from .paths import CODEX_HOME, HOME
 
-CODEX_MARKETPLACE_REPO = "Digital-Process-Tools/claude-remember"
-CODEX_MARKETPLACE = "remember-dev"
-CODEX_PLUGIN = "remember"
+CODEX_MARKETPLACE_REPO = remember_snapshot.REPOSITORY
+CODEX_MARKETPLACE = remember_snapshot.MARKETPLACE
+CODEX_PLUGIN = remember_snapshot.PLUGIN
 CODEX_PLUGIN_REF = f"{CODEX_PLUGIN}@{CODEX_MARKETPLACE}"
+CODEX_REVIEW_HINT = "請在各受影響的 Codex 設定目錄開啟 Codex，用 /hooks 檢查並核准 Remember 的 hooks。"
 AGY_HOOKS = HOME / ".gemini" / "config" / "hooks.json"
 AGY_KEY = "remember"
 # remember 的 Antigravity 轉接腳本;它自己的安裝器就是綁這三個事件
@@ -91,31 +93,54 @@ def codex_homes() -> list[Path]:
     return found or [CODEX_HOME]
 
 
+def _remember_homes() -> tuple[Path, list[Path]]:
+    explicit = os.environ.get("CODEX_HOME", "").strip()
+    if explicit:
+        chosen = Path(os.path.abspath(Path(explicit).expanduser()))
+        if chosen.parent != HOME or not (
+            chosen.name == ".codex" or chosen.name.startswith(".codex-")
+        ):
+            return chosen, [chosen]
+        homes = [chosen, *(home for home in codex_homes() if home != chosen)]
+        return CODEX_HOME, homes
+    return CODEX_HOME, codex_homes()
+
+
 def codex_config(home: "Path | None" = None) -> dict:
     path = (home or CODEX_HOME) / "config.toml"
     if not path.is_file():
         return {}
     try:
-        return tomllib.loads(path.read_text(encoding="utf-8"))
+        return tomllib.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
         raise RuntimeError(f"讀不了 Codex 設定 {path}:{exc}") from exc
 
 
+def _cache_root(plugins: Path) -> Path:
+    return plugins / "cache" / CODEX_MARKETPLACE / CODEX_PLUGIN
+
+
 def codex_plugin_dir(home: "Path | None" = None) -> "Path | None":
-    return _newest_version_dir(
-        (home or CODEX_HOME) / "plugins" / "cache" / CODEX_MARKETPLACE / CODEX_PLUGIN
-    )
+    return _newest_version_dir(_cache_root((home or CODEX_HOME) / "plugins"))
+
+
+def _plugin_enabled(config: dict) -> bool:
+    plugins = config.get("plugins", {})
+    entry = plugins.get(CODEX_PLUGIN_REF) if isinstance(plugins, dict) else None
+    return isinstance(entry, dict) and entry.get("enabled", True) is True
 
 
 def codex_trusted(config: dict) -> bool:
-    """Whether Codex has reviewed remember's hooks; the key names the manifest."""
-    state = config.get("hooks", {}).get("state", {})
+    """Whether a Remember approval is recorded. Codex validates its hash."""
+    hooks = config.get("hooks")
+    state = hooks.get("state", {}) if isinstance(hooks, dict) else {}
     if not isinstance(state, dict):
         return False
     # 實際的 key 長這樣:remember@remember-dev:hooks/hooks.codex.json:session_end:0:0
     return any(
         key.startswith(f"{CODEX_PLUGIN_REF}:") and "hooks.codex.json" in key
-        for key in state
+        and isinstance(record, dict) and bool(record.get("trusted_hash"))
+        for key, record in state.items()
     )
 
 
@@ -124,10 +149,8 @@ def codex_state(home: "Path | None" = None) -> HostState:
         config = codex_config(home)
     except RuntimeError as exc:
         return HostState(installed=False, detail=str(exc))
-    plugins = config.get("plugins", {})
-    installed = isinstance(plugins, dict) and CODEX_PLUGIN_REF in plugins
     plugin_dir = codex_plugin_dir(home)
-    if not installed:
+    if not _plugin_enabled(config):
         return HostState(installed=False)
     if plugin_dir is None:
         return HostState(installed=False, detail="設定裡有但快取不見了,重新安裝")
@@ -138,12 +161,14 @@ def codex_state(home: "Path | None" = None) -> HostState:
     )
 
 
-def _run_codex(*args: str) -> subprocess.CompletedProcess:
+def _run_codex(*args: str, home: "Path | None" = None) -> subprocess.CompletedProcess:
     binary = shutil.which("codex")
     if binary is None:
         raise RuntimeError("找不到 codex 指令,Codex 這邊先跳過")
+    env = {**os.environ, "CODEX_HOME": str(home)} if home is not None else None
     result = subprocess.run(
         [binary, "plugin", *args],
+        env=env, stdin=subprocess.DEVNULL,
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         check=False, timeout=300,
     )
@@ -213,30 +238,206 @@ def codex_version() -> str:
     return result.stdout.strip() or result.stderr.strip()
 
 
-def install_codex() -> list[str]:
-    """Add the author's marketplace once, then the plugin; both idempotent."""
+def _install_verb() -> str:
     commands = _codex_plugin_commands()
     # 0.125 的 plugin 只有 marketplace:先檢查,免得加了 marketplace 才發現裝不了
-    if not commands & {"add", "install"}:
+    if "marketplace" not in commands or not commands & {"add", "install"}:
         raise RuntimeError(
             f"這台的 Codex({codex_version() or '版本不明'})還不能安裝 plugin,"
             "要先升級 Codex 才裝得了 remember"
             + ("(這台是 npm 安裝的,建議改用官方獨立安裝版)" if _codex_from_npm() else "")
         )
-    lines = []
-    marketplaces = codex_config().get("marketplaces", {})
-    if not (isinstance(marketplaces, dict) and CODEX_MARKETPLACE in marketplaces):
-        _run_codex("marketplace", "add", CODEX_MARKETPLACE_REPO)
-        lines.append(f"Codex 加入 marketplace {CODEX_MARKETPLACE}")
-    if not codex_state().installed:
-        _run_codex("add" if "add" in commands else "install", CODEX_PLUGIN_REF)
-        lines.append(f"Codex 安裝 remember({CODEX_PLUGIN_REF})")
-    state = codex_state()
-    if state.installed and not state.trusted:
-        lines.append(
-            "Codex 會先審核新 hook 才執行:開一次 codex,輸入 /hooks 看過 remember 的 hook 就算信任"
-        )
-    return lines
+    return _verb(commands, "add", "install")
+
+
+def _marketplace(config: dict) -> dict | None:
+    markets = config.get("marketplaces", {})
+    market = markets.get(CODEX_MARKETPLACE) if isinstance(markets, dict) else None
+    if market is not None and not isinstance(market, dict):
+        raise RuntimeError(f"Codex 的 {CODEX_MARKETPLACE} marketplace 格式不符")
+    return market
+
+
+def _marketplace_args(market: dict | None, store: Path) -> list[str]:
+    if market is None:
+        return []
+    source = market.get("source")
+    source_type = market.get("source_type")
+    if isinstance(source, str):
+        if source_type == "local" and remember_snapshot.managed_source(store, Path(source)):
+            return [source]
+        if source_type == "git" and source in {
+            CODEX_MARKETPLACE_REPO,
+            f"https://github.com/{CODEX_MARKETPLACE_REPO}",
+            f"https://github.com/{CODEX_MARKETPLACE_REPO}.git",
+        }:
+            args = [source]
+            if ref := market.get("ref"):
+                args.extend(["--ref", ref])
+            for path in market.get("sparse_paths", []):
+                args.extend(["--sparse", path])
+            return args
+    raise RuntimeError(f"Codex 的 {CODEX_MARKETPLACE} marketplace 使用其他來源，請先確認該設定")
+
+
+def _codex_cache_groups(
+    homes: list[Path], configs: dict[Path, dict],
+) -> dict[Path, list[Path]]:
+    allowed_plugins = {home / "plugins" for home in homes}
+    groups: dict[Path, list[Path]] = {}
+    for home in configs:
+        plugins = home / "plugins"
+        resolved = plugins.resolve()
+        if resolved not in allowed_plugins:
+            raise RuntimeError(f"Codex 的 plugins 連結未指向已知設定目錄：{plugins}")
+        cache = _cache_root(resolved)
+        memory_paths.assert_plain_path(cache, directory=True)
+        groups.setdefault(cache, []).append(home)
+    return groups
+
+
+def _config_home(home: Path, known_homes: list[Path]) -> Path:
+    path = home / "config.toml"
+    memory_paths.assert_plain_path(home, directory=True)
+    if path.is_symlink():
+        target = Path(os.path.abspath(home / path.readlink()))
+        if target.name != path.name or target.parent not in known_homes or not target.is_file():
+            raise RuntimeError(f"Codex 的設定連結未指向已知設定檔：{path}")
+        path = target
+    memory_paths.assert_plain_path(path, directory=False)
+    return path.parent
+
+
+@contextmanager
+def _preserve_cache(cache: Path) -> Iterator[None]:
+    # Codex replaces the version directory even when the manifest's version is
+    # unchanged, and discards other versions. Keep the previous cache for rollback.
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    backup = Path(tempfile.mkdtemp(prefix=".remember-rollback-", dir=cache.parent))
+    previous = backup / "previous"
+    try:
+        if cache.exists():
+            cache.rename(previous)
+    except OSError:
+        backup.rmdir()
+        raise
+    try:
+        yield
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        try:
+            if os.path.lexists(cache):
+                cache.rename(backup / "failed")
+            if previous.exists():
+                previous.rename(cache)
+        except OSError as rollback:
+            raise RuntimeError(f"{exc}；快取還原失敗，原始快取保留在 {backup}：{rollback}") from exc
+        shutil.rmtree(backup)
+        raise
+    else:
+        shutil.rmtree(backup)
+
+
+def _restore_marketplaces(
+    changed: list[Path], known: dict[Path, list[str]], snapshot: Path,
+) -> list[str]:
+    errors = []
+    for home in reversed(changed):
+        try:
+            current = _marketplace(codex_config(home))
+            if current is not None:
+                if current.get("source_type") != "local" or current.get("source") != str(snapshot):
+                    continue
+                _run_codex("marketplace", "remove", CODEX_MARKETPLACE, home=home)
+            if known[home]:
+                _run_codex("marketplace", "add", *known[home], home=home)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            errors.append(f"{home.name}: {exc}")
+    return errors
+
+
+def _install_group(
+    cache: Path, homes: list[Path], config_homes: dict[Path, Path],
+    known: dict[Path, list[str]], snapshot: remember_snapshot.Snapshot, verb: str,
+) -> list[Path]:
+    missing = next((home for home in homes if not _plugin_enabled(codex_config(home))), None)
+    installed = cache / snapshot.version
+    # Codex can load a newer cached version even if the marketplace has an older pin.
+    clean = remember_snapshot.installed_matches(installed, snapshot) and [
+        path for path in cache.iterdir() if path.is_dir()
+    ] == [installed]
+    changed = []
+    try:
+        for home in homes:
+            owner = config_homes[home]
+            market = _marketplace(codex_config(owner))
+            if market and market.get("source_type") == "local" and market.get("source") == str(snapshot.path):
+                continue
+            changed.append(owner)
+            if market:
+                _run_codex("marketplace", "remove", CODEX_MARKETPLACE, home=owner)
+            _run_codex("marketplace", "add", str(snapshot.path), home=owner)
+        if not clean or missing is not None:
+            selected = missing or next((home for home in homes if config_homes[home] == home), homes[0])
+            with _preserve_cache(cache):
+                _run_codex(verb, CODEX_PLUGIN_REF, home=selected)
+                if (
+                    not remember_snapshot.installed_matches(installed, snapshot)
+                    or not _plugin_enabled(codex_config(selected))
+                ):
+                    raise RuntimeError(f"Codex ({selected.name}) 未完成 Remember 快照安裝")
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        errors = _restore_marketplaces(changed, known, snapshot.path)
+        if errors:
+            raise RuntimeError(f"{exc}；marketplace 還原失敗：{' / '.join(errors)}") from exc
+        raise
+    return homes if not clean or missing is not None else [home for home in homes if config_homes[home] in changed]
+
+
+def install_codex(*, installed_only: bool = False) -> list[str]:
+    """Install a clean snapshot, or refresh already-enabled profiles only."""
+    try:
+        return _install_codex(installed_only=installed_only)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"Codex Remember 安裝失敗：{exc}") from exc
+
+
+def _install_codex(*, installed_only: bool) -> list[str]:
+    primary, homes = _remember_homes()
+    if not installed_only:
+        verb = _install_verb()
+    with exclusive_lock(".ai-config-remember-codex.lock") as acquired:
+        if not acquired:
+            raise RuntimeError("另一個 acg 正在更新 Codex Remember")
+        configs = {}
+        config_homes = {}
+        known_homes = list(dict.fromkeys([primary, *homes]))
+        for home in homes:
+            config = codex_config(home)
+            if _plugin_enabled(config) or (not installed_only and home == homes[0]):
+                owner = _config_home(home, known_homes)
+                memory_paths.assert_plain_path(owner / ".tmp" / "marketplaces" / CODEX_MARKETPLACE, directory=True)
+                config_homes[home] = owner
+                configs[home] = config
+        if not configs:
+            return []
+        if installed_only:
+            verb = _install_verb()
+        store = primary / ".acg" / "remember"
+        known = {
+            config_homes[home]: _marketplace_args(_marketplace(config), store)
+            for home, config in configs.items()
+        }
+        groups = _codex_cache_groups(known_homes, configs)
+        snapshot = remember_snapshot.prepare(store)
+        changed = []
+        for cache, members in groups.items():
+            changed.extend(_install_group(cache, members, config_homes, known, snapshot, verb))
+        if changed:
+            labels = ", ".join(home.name for home in changed)
+            return [f"Codex Remember 已安裝 {snapshot.version} 快照（{labels}）", CODEX_REVIEW_HINT]
+        if not installed_only and any(not codex_trusted(config) for config in configs.values()):
+            return [CODEX_REVIEW_HINT]
+        return []
 
 
 def remove_codex() -> list[str]:
@@ -356,7 +557,7 @@ def state(host: str) -> HostState:
     """One line per host; for Codex that means every home this machine has."""
     if host != "codex":
         return agy_state()
-    homes = codex_homes()
+    _, homes = _remember_homes()
     if len(homes) == 1:
         return codex_state(homes[0])
     states = [(home, codex_state(home)) for home in homes]
