@@ -58,6 +58,6 @@ acg agents tidy --dry-run
 acg agents tidy --yes
 ```
 
-前兩個指令只預覽。加 `--yes` 才會跨本機 Codex home 封存從暫存目錄或已移除的 `.worktree/<名稱>` 啟動的對話。正在使用的 thread 會略過，每個 ID 最多封存一次。需要 Codex 0.174 以上，可用原封存帳號的 `codex unarchive <id>` 還原。
+前兩個指令只預覽。若只想處理最近 N 小時沒有寫入的對話，加 `--older-than-hours N`。加 `--yes` 才會跨本機 Codex home 封存從暫存目錄或已移除的 `.worktree/<名稱>` 啟動的對話。正在使用的 thread 會略過，每個 ID 最多封存一次。需要 Codex 0.174 以上，可用原封存帳號的 `codex unarchive <id>` 還原。
 
 引數：`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

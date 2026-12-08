@@ -6,7 +6,7 @@ from ..paths import ENTRYPOINT
 
 USAGE = (
     "Usage: {entry} autoupdate "
-    "[status|enable [時]|disable|run|restart-sessions [status|enable|disable]]"
+    "[status|enable [時]|disable|run|restart-sessions [status|enable|disable]|tidy [status|enable|disable]]"
 )
 _RESTART_SESSIONS_USAGE = (
     "Usage: {entry} autoupdate restart-sessions [status|enable|disable]"
@@ -43,6 +43,7 @@ def _status() -> int:
             f"更新後自動重開舊版 agent 窗格：未啟用"
             f"（開啟：{ENTRYPOINT} autoupdate restart-sessions enable）"
         )
+    log_info(_tidy_status(state["tidy"]))
     last = autoupdate.last_run()
     if last is None:
         log_info("還沒有執行紀錄")
@@ -51,7 +52,7 @@ def _status() -> int:
     for step in last["steps"]:
         print(f"    {step.line()}")
     if any(not step.ok for step in last["steps"]):
-        log_warn(f"有工具沒更新成功;處理後可用 {ENTRYPOINT} autoupdate run 立即重跑")
+        log_warn(f"上次有步驟失敗。工具更新可用 {ENTRYPOINT} autoupdate run 重跑")
     elif any(step.warn for step in last["steps"]):
         log_warn(f"有工具需要處理(⚠ 那行);處理後可用 {ENTRYPOINT} autoupdate run 確認")
     return 0
@@ -85,6 +86,26 @@ def _run_restart_sessions(args: list) -> int:
     return 0
 
 
+def _tidy_status(enabled: bool) -> str:
+    if enabled:
+        return f"夜間 Codex 封存已啟用（關閉：{ENTRYPOINT} autoupdate tidy disable）"
+    return f"夜間 Codex 封存已關閉（開啟：{ENTRYPOINT} autoupdate tidy enable）"
+
+
+def _run_tidy(args: list) -> int:
+    usage = f"Usage: {ENTRYPOINT} autoupdate tidy [status|enable|disable]"
+    if args in (["--help"], ["-h"]):
+        log_info(usage)
+        return 0
+    if args in (["enable"], ["disable"]):
+        autoupdate.set_tidy(args[0] == "enable")
+    elif args not in ([], ["status"]):
+        log_error(usage)
+        return 1
+    log_info(_tidy_status(autoupdate.tidy_enabled()))
+    return 0
+
+
 def run_autoupdate(args: list) -> int:
     action = args[0] if args else "status"
     if action in {"--help", "-h"}:
@@ -104,6 +125,8 @@ def run_autoupdate(args: list) -> int:
             return 0
         if action == "run" and len(args) == 1:
             return autoupdate.run()
+        if action == "tidy":
+            return _run_tidy(args[1:])
         if action == "restart-sessions":
             return _run_restart_sessions(args[1:])
     except (OSError, RuntimeError, ValueError) as exc:

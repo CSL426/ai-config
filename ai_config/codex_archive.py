@@ -6,7 +6,9 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
+import time
 from collections import defaultdict
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -283,15 +285,27 @@ def _with_ancestors(threads: set[str], parents: Mapping[str, set[str]]) -> set[s
     return protected
 
 
+def _recent(path: Path, cutoff: int) -> bool:
+    try:
+        return path.lstat().st_mtime_ns >= cutoff
+    except FileNotFoundError:
+        # A previous archive in this batch may have moved a spawned descendant.
+        return False
+    except OSError:
+        return True
+
+
 def protected_threads(
     indexed: Mapping[str, list[Rollout]], parents: Mapping[str, set[str]],
-    *, disposable_only: bool = False,
+    *, disposable_only: bool = False, cutoff: int | None = None,
 ) -> set[str]:
     ids, directories = active()
     blocked = set(ids)
     for thread, rows in indexed.items():
         if any(
-            _canonical(row.cwd) in directories or (disposable_only and not _disposable(row.cwd))
+            _canonical(row.cwd) in directories
+            or (disposable_only and not _disposable(row.cwd))
+            or (cutoff is not None and _recent(row.path, cutoff))
             for row in rows
         ):
             blocked.add(thread)
@@ -304,7 +318,7 @@ def in_use(rollout: Rollout) -> bool:
     return rollout.thread in protected_threads(indexed, parents)
 
 
-def archive(rollout: Rollout, env_overrides: Mapping[str, str]) -> None:
+def archive(rollout: Rollout, env_overrides: Mapping[str, str], *, cutoff: int | None = None) -> None:
     if _read_rollout(rollout.home, rollout.path) != rollout:
         raise RuntimeError("rollout 已經移動或變更")
     destination = rollout.home / "archived_sessions"
@@ -321,6 +335,8 @@ def archive(rollout: Rollout, env_overrides: Mapping[str, str]) -> None:
     env.pop("CODEX_EXEC_SERVER_URL", None)
     env.update(env_overrides)
     env["CODEX_HOME"] = str(rollout.home)
+    if cutoff is not None and _recent(rollout.path, cutoff):
+        raise RuntimeError("rollout 剛有活動，略過封存")
     result = subprocess.run(
         # An existing daemon may have been started with a different SQLite home.
         ["codex", "--no-daemon", "archive", rollout.thread], cwd=rollout.home, env=env,
@@ -334,12 +350,13 @@ def archive(rollout: Rollout, env_overrides: Mapping[str, str]) -> None:
         raise RuntimeError("Codex 回報成功，但無法驗證 rollout 已封存")
 
 
-def tidy(*, dry_run: bool) -> int:
+def tidy(*, dry_run: bool, older_than_hours: int | None = None, json_output: bool = False) -> int:
+    log = sys.stderr if json_output else sys.stdout
+    cutoff = None if older_than_hours is None else time.time_ns() - older_than_hours * 3600 * 10**9
     homes = _homes()
     indexed, parents = _rollouts(set(homes))
-    protected = protected_threads(indexed, parents, disposable_only=True)
-    count = 0
-    failed = False
+    protected = protected_threads(indexed, parents, disposable_only=True, cutoff=cutoff)
+    count = archived = failed = 0
     for thread, rows in indexed.items():
         if thread in protected:
             continue
@@ -347,27 +364,30 @@ def tidy(*, dry_run: bool) -> int:
         row = rows[0]
         count += 1
         if dry_run:
-            print(f"預計封存 {thread}  {str(row.cwd)!r}  [{row.home.name}]")
+            print(f"預計封存 {thread}  {str(row.cwd)!r}  [{row.home.name}]", file=log)
             continue
         try:
             sqlite = homes[row.home] - {""}
             if len(sqlite) > 1:
                 raise RuntimeError("無法判定這個 Codex home 使用的 SQLite 目錄")
             overrides = {"CODEX_SQLITE_HOME": sqlite.pop()} if sqlite else {}
-            if thread in protected_threads(indexed, parents, disposable_only=True):
-                print(f"略過 {thread}，Codex thread 正在使用或工作目錄已變更")
+            if thread in protected_threads(indexed, parents, disposable_only=True, cutoff=cutoff):
+                print(f"略過 {thread}，Codex thread 正在使用、近期有活動或工作目錄已變更", file=log)
                 continue
             if row.path.exists() or _read_rollout(
                 row.home, row.home / "archived_sessions" / row.path.name, archived=True,
             ) is None:
-                archive(row, overrides)
+                archive(row, overrides, cutoff=cutoff)
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-            print(f"封存失敗 {thread}：{exc}")
-            failed = True
+            print(f"封存失敗 {thread}：{exc}", file=log)
+            failed += 1
             continue
-        print(f"已封存 {thread}  {str(row.cwd)!r}  [{row.home.name}]")
-    if count == 0:
-        print("沒有符合條件的 Codex thread")
-    elif dry_run:
+        archived += 1
+        print(f"已封存 {thread}  {str(row.cwd)!r}  [{row.home.name}]", file=log)
+    if json_output:
+        print(json.dumps({"archived": archived, "failed": failed}))
+    elif dry_run and count:
         print(f"共 {count} 個 Codex thread，加 --yes 才會封存")
-    return int(failed)
+    elif not count:
+        print("沒有符合條件的 Codex thread")
+    return int(failed > 0)

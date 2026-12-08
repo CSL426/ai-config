@@ -53,7 +53,11 @@ def test_bash_completion_commands(executable: str) -> None:
 
 def test_bash_agents_tidy_completion() -> None:
     assert _bash_candidates(["acg", "agents", "ti"]) == ["tidy"]
-    assert _bash_candidates(["acg", "agents", "tidy", "--"]) == ["--dry-run", "--yes"]
+    assert _bash_candidates(["acg", "agents", "tidy", "--"]) == [
+        "--dry-run", "--yes", "--older-than-hours", "--json",
+    ]
+    assert _bash_candidates(["acg", "autoupdate", "ti"]) == ["tidy"]
+    assert _bash_candidates(["acg", "autoupdate", "tidy", "d"]) == ["disable"]
 
 
 def test_bash_handoff_reminder_completion() -> None:

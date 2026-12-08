@@ -125,3 +125,19 @@ test("沒失敗但沒辦法自動更新的工具也要提醒", async ({ page }) 
   await expect(banner).toContainText("codex npm 全域安裝");
   await expect(page.locator("#autoupdate-steps")).toContainText("codex ⚠：npm 全域安裝");
 });
+
+
+test("顯示夜間封存筆數與開關狀態", async ({ page }) => {
+  await boot(page);
+  await openAutomation(page, {
+    ...base,
+    autoupdate: {
+      ...ran,
+      tidy: false,
+      steps: [{ name: "Codex 封存", before: "", after: "", ok: true, note: "已封存 2 個 Codex thread" }],
+    },
+  });
+
+  await expect(page.locator("#autoupdate-hint")).toContainText("夜間 Codex 封存已關閉");
+  await expect(page.locator("#autoupdate-steps")).toContainText("已封存 2 個 Codex thread");
+});

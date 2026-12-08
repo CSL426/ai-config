@@ -201,3 +201,47 @@ def test_home_discovery_only_uses_processes_for_the_current_login(fake_codex, mo
     monkeypatch.setattr(archive.pane_agents, "process_environ", environments.__getitem__)
 
     assert archive._homes() == {user / ".codex": {""}, custom: {str(user / "db")}}
+
+
+def test_tidy_age_uses_latest_rollout_write_and_strict_boundary(fake_codex, monkeypatch, capsys):
+    user, temporary, calls = fake_codex
+    home = user / ".codex"
+    other = user / ".codex-other"
+    now = 1_800_000_000 * 10**9
+    cutoff = now - 24 * 3600 * 10**9
+    monkeypatch.setattr(archive.time, "time_ns", lambda: now)
+    monkeypatch.setattr(console, "_FORCE", False)
+    for number, stamp in [(1, cutoff - 10**9), (2, cutoff), (3, now), (4, cutoff - 10**9), (5, now),
+                          (6, cutoff - 10**9)]:
+        path = write_rollout(home, thread(number), temporary, parent=thread(4) if number == 5 else None)
+        os.utime(path, ns=(stamp, stamp))
+    copy = write_rollout(other, thread(6), temporary)
+    os.utime(copy, ns=(now, now))
+
+    assert main(["agents", "tidy", "--yes", "--older-than-hours", "0"]) == 1
+    assert not calls
+    assert main(["agents", "tidy", "--yes", "--older-than-hours", "24", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"archived": 1, "failed": 0}
+    assert calls == [(home, thread(1), None)]
+
+
+def test_tidy_rechecks_age_after_inventory(fake_codex, monkeypatch):
+    user, temporary, calls = fake_codex
+    now = 1_800_000_000 * 10**9
+    old = now - 25 * 3600 * 10**9
+    path = write_rollout(user / ".codex", ORIGINAL, temporary)
+    os.utime(path, ns=(old, old))
+    monkeypatch.setattr(archive.time, "time_ns", lambda: now)
+    checks = 0
+
+    def active():
+        nonlocal checks
+        checks += 1
+        if checks == 2:
+            os.utime(path, ns=(now, now))
+        return set(), set()
+
+    monkeypatch.setattr(archive, "active", active)
+    assert archive.tidy(dry_run=False, older_than_hours=24) == 0
+    assert checks == 2
+    assert calls == []
