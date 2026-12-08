@@ -110,6 +110,8 @@ def usage() -> None:
     print("                  type into a helper's empty box; close only panes acg spawned;")
     print("                  archive a closed helper's verified Codex thread, or")
     print("                  move a Codex out of quota to another account, same session")
+    print("  agents remove-worktree <worktree> [--force]")
+    print("                  remove a git worktree only when no herdr pane sits in it")
     print("  agents tidy [--dry-run | --yes]")
     print("                  preview unused Codex threads from temp dirs or missing worktrees")
     print("                  across local Codex homes; --yes archives them (Codex 0.174+)")

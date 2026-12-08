@@ -46,7 +46,7 @@ acg agents restart <窗格>
    任務標籤最多 12 字。省略 `--name` 時，`--brief` 取交辦檔檔名。啟動失敗會關閉剛建立的窗格。
 3. 沿用的幫手若已獲使用者授權接收老大派工，用 `acg msg send <幫手窗格> "<任務>"`。需要直接在空白輸入框送出文字時用 `acg agents send <幫手窗格> "<文字>"`，它會連同任務更新 acg 建立的窗格標籤。遇到 Codex 的 Hooks need review，請使用者審查。
 4. 幫手完成後用 `acg msg send <老大窗格> "<結果、驗證與未確認事項>"` 回報。老大讀 diff、重跑驗證、確認發現後才收下結果。
-5. 用 `acg agents close <幫手窗格>` 關閉這個流程建立的窗格。可從 rollout 驗證的 Codex thread 會在窗格關閉後封存。移除 worktree 前，確認所有 herdr 窗格的工作目錄都已離開它。
+5. 用 `acg agents close <幫手窗格>` 關閉這個流程建立的窗格。可從 rollout 驗證的 Codex thread 會在窗格關閉後封存。移除 worktree 用 `acg agents remove-worktree <worktree>`，它會先確認沒有 herdr 窗格停在裡面；不要直接 `git worktree remove`。
 
 Codex 顯示額度用完且本機有另一個帳號時，用 `acg agents switch-account <窗格>`。它依 keepalive 的用量紀錄選帳號，等舊的 Codex 離開，在同一窗格接回原 thread，再確認 ID。
 

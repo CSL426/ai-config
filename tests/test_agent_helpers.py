@@ -353,3 +353,20 @@ def test_switch_requires_confirmed_available_alternate(herdr, monkeypatch, tmp_p
 def test_cli_rejects_mixed_brief_and_prompt():
     assert run_agents_helper(["spawn", "codex", "--brief", "task.md", "--prompt", "task"]) == 1
     assert run_agents_helper(["switch-account", "--help"]) == 0
+
+
+def test_remove_worktree_refuses_while_a_pane_sits_in_it(monkeypatch, tmp_path):
+    """A pane left in a deleted worktree breaks its hooks and cannot be restored."""
+    import pytest
+
+    from ai_config import agent_helpers
+
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    monkeypatch.setattr(agent_helpers.shutil, "which", lambda name: "/bin/herdr")
+    monkeypatch.setattr(agent_helpers, "worktree_panes", lambda root: ["w1:p9"])
+    ran = []
+    monkeypatch.setattr(agent_helpers.subprocess, "run", lambda *a, **k: ran.append(a))
+    with pytest.raises(agent_helpers.HelperError, match="w1:p9"):
+        agent_helpers.remove_worktree(worktree)
+    assert not ran

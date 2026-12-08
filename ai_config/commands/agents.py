@@ -11,7 +11,8 @@ USAGE = (
     "       {entry} agents spawn <claude|codex|agy> [--name <任務>] [--cwd <目錄>]"
     " [--brief <檔> | --prompt <文字>]\n"
     "       {entry} agents send <窗格> <文字> | close <窗格> | switch-account <窗格>\n"
-    "       {entry} agents tidy [--dry-run | --yes]"
+    "       {entry} agents tidy [--dry-run | --yes]\n"
+    "       {entry} agents remove-worktree <worktree> [--force]"
 )
 
 

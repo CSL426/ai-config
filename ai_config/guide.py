@@ -678,6 +678,11 @@ before integrating the result.
 
 `{entrypoint} agents send <pane> <text>` types into an empty agent input
 box and updates the task label for helpers created by acg.
+`{entrypoint} agents remove-worktree <worktree> [--force]` removes a git worktree
+only when no herdr pane's cwd is inside it; remove helper worktrees this way,
+not with a bare `git worktree remove` (a pane left in a deleted directory
+breaks its hooks and cannot be restored after a reboot).
+
 `{entrypoint} agents close <pane>` closes an acg-created helper pane. It uses
 the rollout header and pane working directory to verify the Codex thread
 before archiving with the helper's Codex home and SQLite settings.

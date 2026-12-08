@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import time
 from collections.abc import Callable
@@ -433,6 +434,26 @@ def close(pane: str) -> str:
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
                 archived = f"，Codex thread 封存失敗：{exc}"
     return f"已關閉 {pane}{archived}"
+
+
+def remove_worktree(worktree: Path, force: bool = False) -> str:
+    """Remove a git worktree unless a herdr pane still sits in it.
+
+    A pane whose cwd is deleted keeps running until something touches the
+    disk: its hooks fail, and after a reboot herdr restores it unusable.
+    """
+    root = worktree.expanduser().resolve(strict=True)
+    if shutil.which("herdr"):
+        busy = worktree_panes(root)
+        if busy:
+            raise HelperError(f"還有窗格在 {root} 裡:{'、'.join(busy)};先讓它們切到別的目錄或關掉")
+    args = ["git", "-C", str(root), "worktree", "remove", str(root)]
+    if force:
+        args.insert(-1, "--force")
+    done = subprocess.run(args, capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
+    if done.returncode != 0:
+        raise HelperError((done.stderr or done.stdout).strip() or "git worktree remove 失敗")
+    return f"已移除 worktree {root}"
 
 
 def worktree_panes(worktree: Path) -> list[str]:

@@ -7,7 +7,7 @@ from .. import agent_helpers, messaging
 from ..console import log_error
 from ..paths import ENTRYPOINT
 
-HELPER_ACTIONS = frozenset({"spawn", "send", "close", "switch-account"})
+HELPER_ACTIONS = frozenset({"spawn", "send", "close", "switch-account", "remove-worktree"})
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -24,6 +24,9 @@ def _parser() -> argparse.ArgumentParser:
     send.add_argument("pane", metavar="窗格")
     send.add_argument("text", metavar="文字")
     sub.add_parser("close", help="關閉 acg 建立的幫手窗格").add_argument("pane", metavar="窗格")
+    remove = sub.add_parser("remove-worktree", help="確認沒有 herdr 窗格停在裡面才移除 worktree")
+    remove.add_argument("worktree", type=Path, metavar="worktree")
+    remove.add_argument("--force", action="store_true", help="照 git worktree remove --force")
     sub.add_parser("switch-account", help="把額度用完的 Codex 對話接回到另一個帳號").add_argument(
         "pane", metavar="窗格",
     )
@@ -41,6 +44,7 @@ def run_agents_helper(args: list[str]) -> int:
         "spawn": agent_helpers.spawn,
         "send": agent_helpers.send,
         "close": agent_helpers.close,
+        "remove-worktree": agent_helpers.remove_worktree,
         "switch-account": agent_helpers.switch_account,
     }[action]
     try:
