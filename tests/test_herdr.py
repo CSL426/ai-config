@@ -39,7 +39,8 @@ elif args[:1] == ["plugin"]:
             source["requested_ref"] = args[args.index("--ref") + 1]
         installed.append({"plugin_id": repo, "enabled": True, "source": source})
     elif args[1] in ("enable", "disable"):
-        next(row for row in installed if row["plugin_id"] == args[2])["enabled"] = (
+        plugin_id = args[3] if len(args) > 3 and args[2] == "--" else args[2]
+        next(row for row in installed if row["plugin_id"] == plugin_id)["enabled"] = (
             args[1] == "enable"
         )
     else:
@@ -154,9 +155,9 @@ def test_cli_apply_all_backs_up_and_retries_only_pending_plugin_changes(setup, m
     assert "foreign: skipped on this platform" in result.stdout
     assert _commands(root) == [
         ["status", "server", "--json"], ["server", "reload-config"],
-        ["plugin", "enable", "existing"],
+        ["plugin", "enable", "--", "existing"],
         ["plugin", "install", "example/new", "--yes", "--ref", "v1"],
-        ["plugin", "disable", "new"],
+        ["plugin", "disable", "--", "new"],
     ]
     assert (root / "config.toml").read_bytes() == _MARKER
     assert runtime.read_bytes() == b"local state"
@@ -219,7 +220,7 @@ def test_herdr_keeps_existing_ref_and_aligns_enabled(setup):
     result = cli("apply", "--category", "herdr")
     assert result.returncode == 0, result.stderr
     assert "retaining existing installation with a different ref" in result.stdout
-    assert _commands(root) == [["plugin", "enable", "existing"]]
+    assert _commands(root) == [["plugin", "enable", "--", "existing"]]
 
 
 def test_herdr_missing_is_silent_and_skips_files(setup, monkeypatch):
@@ -269,6 +270,49 @@ def test_help_discovers_platform_path_and_config_override(tmp_path, monkeypatch)
     found = herdr.discover()
     assert found is not None and found.config == override
     assert found.registry == default.with_name("plugins.json")
+    for blank in ("", "   ", "\t\n"):
+        monkeypatch.setenv("HERDR_CONFIG_PATH", blank)
+        found = herdr.discover()
+        assert found is not None and found.config == default
+
+
+def test_herdr_rejects_option_like_plugin_ids() -> None:
+    for bad in ("-x", "--help", "--version", ".", "..", ""):
+        with pytest.raises(ValueError, match="Invalid Herdr plugin ID"):
+            herdr._id(bad)
+    assert herdr._id("my-plugin_1.0:a") == "my-plugin_1.0:a"
+
+
+def test_herdr_plain_file_allows_symlinked_config_home_but_rejects_herdr_links(
+    tmp_path: Path,
+) -> None:
+    real_config = tmp_path / "dotfiles-config"
+    (real_config / "herdr").mkdir(parents=True)
+    cfg = real_config / "herdr" / "config.toml"
+    cfg.write_bytes(b'theme = "dark"\n')
+
+    linked_config = tmp_path / "dot-config"
+    try:
+        linked_config.symlink_to(real_config, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable on this platform")
+
+    # Symlinked ~/.config ancestor is allowed; herdr's own dir and file are real.
+    via_link = linked_config / "herdr" / "config.toml"
+    assert herdr.read_config(via_link) == b'theme = "dark"\n'
+
+    # Symlinked herdr/ directory itself must still be rejected.
+    parent_link = tmp_path / "other" / "herdr"
+    parent_link.parent.mkdir()
+    parent_link.symlink_to(real_config / "herdr", target_is_directory=True)
+    with pytest.raises(RuntimeError, match="reparse point"):
+        herdr.read_config(parent_link / "config.toml")
+
+    # Symlinked file itself must still be rejected.
+    file_link = real_config / "herdr" / "link.toml"
+    file_link.symlink_to(cfg)
+    with pytest.raises(RuntimeError, match="reparse point"):
+        herdr.read_config(file_link)
 
 
 def test_push_scope_only_admits_the_two_herdr_files():

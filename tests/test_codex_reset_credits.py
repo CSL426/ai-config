@@ -178,3 +178,98 @@ def test_the_json_rpc_exchange_reads_the_result(tmp_path: Path, monkeypatch) -> 
     monkeypatch.setattr(keepalive_settings, "tool_binary", lambda *a, **k: str(script))
 
     assert REAL_READ(tmp_path, timeout=10) == {"rateLimitResetCredits": {"credits": []}}
+
+
+def test_read_result_enforces_overall_deadline_even_with_periodic_noise(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    import sys
+    import time
+
+    if os.name == "nt":
+        pytest.skip("uses POSIX executable script")
+    script = tmp_path / "noisy-codex"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import json, time\n"
+        "while True:\n"
+        "    print(json.dumps({'method': 'keepalive/ping'}), flush=True)\n"
+        "    time.sleep(0.05)\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    monkeypatch.setattr(keepalive_settings, "tool_binary", lambda *a, **k: str(script))
+
+    started = time.monotonic()
+    assert REAL_READ(tmp_path, timeout=0.3) is None
+    elapsed = time.monotonic() - started
+    assert elapsed < 1.5
+
+
+def test_read_result_kills_grandchild_process_tree_on_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    import sys
+    import time
+
+    if os.name == "nt":
+        pytest.skip("uses POSIX process group check")
+    pidfile = tmp_path / "grandchild.pid"
+    wrapper = tmp_path / "wrapper-codex"
+    wrapper.write_text(
+        f"#!{sys.executable}\n"
+        "import json, subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        f"gc = subprocess.Popen([{sys.executable!r}, '-c', 'import time; time.sleep(60)'])\n"
+        f"Path({str(pidfile)!r}).write_text(str(gc.pid), encoding='utf-8')\n"
+        "print(json.dumps({'id': 2, 'result': {'rateLimitResetCredits': {'credits': []}}}), flush=True)\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    monkeypatch.setattr(keepalive_settings, "tool_binary", lambda *a, **k: str(wrapper))
+
+    assert REAL_READ(tmp_path, timeout=5.0) == {"rateLimitResetCredits": {"credits": []}}
+    grandchild_pid = int(pidfile.read_text(encoding="utf-8"))
+    # Give kernel a brief moment to reap the killed process group member
+    dead = False
+    for _ in range(40):
+        try:
+            os.kill(grandchild_pid, 0)
+        except ProcessLookupError:
+            dead = True
+            break
+        time.sleep(0.05)
+    assert dead, f"grandchild pid {grandchild_pid} survived read_result cleanup"
+
+
+def test_terminate_tree_uses_taskkill_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[list[str]] = []
+
+    class FakeChild:
+        pid = 4242
+
+        def __init__(self) -> None:
+            self.killed = False
+            self.waited = False
+
+        def kill(self) -> None:
+            self.killed = True
+
+        def wait(self, timeout: float | None = None) -> int:
+            self.waited = True
+            return 0
+
+    child = FakeChild()
+    monkeypatch.setattr(keepalive_credits.os, "name", "nt")
+    monkeypatch.setattr(
+        keepalive_credits.subprocess, "run",
+        lambda argv, **kwargs: seen.append(list(argv)),
+    )
+
+    keepalive_credits._terminate_tree(child)  # type: ignore[arg-type]
+
+    assert seen == [["taskkill", "/T", "/F", "/PID", "4242"]]
+    assert child.killed and child.waited

@@ -13,12 +13,12 @@ from pathlib import Path
 
 from . import paths
 from .console import log_info, log_success, log_warn
-from .safety import SECRET_PATTERN, assert_root_not_reparse
+from .safety import SECRET_PATTERN, assert_safe_write_target
 from .subproc import UTF8
 
 CONFIG = "config.toml"
 MANIFEST = "plugins.json"
-_ID = re.compile(r"[A-Za-z0-9_.:-]+")
+_ID = re.compile(r"[A-Za-z0-9_.:][A-Za-z0-9_.:-]*")
 _GITHUB_SEGMENT = re.compile(r"[A-Za-z0-9_.-]+")
 _REF = re.compile(r"[^\x00-\x20\x7f~^:?*\[\\]+")
 _PLATFORMS = {"linux", "macos", "windows"}
@@ -90,7 +90,7 @@ def discover() -> Herdr | None:
     if not match or result.returncode:
         raise ValueError("Could not find the Herdr configuration path in herdr --help")
     default = Path(match[1].strip())
-    config = Path(override) if override else default
+    config = Path(override) if (override and override.strip()) else default
     if ".." in config.parts or ".." in default.parts:
         raise ValueError("Refusing a Herdr path containing '..'")
     config = config.absolute()
@@ -106,10 +106,9 @@ def repo_files() -> tuple[Path, Path]:
 
 
 def _plain_file(path: Path) -> None:
-    for ancestor in (path, *path.parents):
-        assert_root_not_reparse(ancestor, "Herdr path")
+    assert_safe_write_target(path)
     try:
-        mode = path.stat().st_mode
+        mode = path.lstat().st_mode
     except FileNotFoundError:
         return
     if not stat.S_ISREG(mode):
@@ -196,7 +195,7 @@ def _is_github_source(source: object) -> bool:
 
 
 def _id(value) -> str:
-    if not isinstance(value, str) or not _ID.fullmatch(value):
+    if not isinstance(value, str) or not _ID.fullmatch(value) or value in (".", ".."):
         raise ValueError("Invalid Herdr plugin ID")
     return value
 
@@ -365,7 +364,7 @@ def finish(change: Apply) -> bool:
             continue
         if local.enabled != plugin.enabled:
             verb = "enable" if plugin.enabled else "disable"
-            if _run_action(change.herdr, f"plugin {plugin.id} {verb}", "plugin", verb, plugin.id):
+            if _run_action(change.herdr, f"plugin {plugin.id} {verb}", "plugin", verb, "--", plugin.id):
                 log_success(f"Herdr plugin {plugin.id}: {verb}d")
             else:
                 log_info("Herdr plugin enable/disable requires a running Herdr server")

@@ -44,6 +44,11 @@ OPT_OUT = "AI_CONFIG_NO_PLUGIN"
 HOME = paths.HOME
 _SUBPROCESS_TIMEOUT = 180
 _DOWNLOAD_TIMEOUT = 60
+_MAX_TARBALL_BYTES = 50 * 1024 * 1024
+_MAX_EXTRACTED_BYTES = 10 * 1024 * 1024
+_MAX_EXTRACTED_FILES = 500
+_MAX_ARCHIVE_MEMBERS = 10000
+_CHUNK_SIZE = 65536
 
 
 # --- Claude settings helpers ----------------------------------------------
@@ -298,12 +303,23 @@ def _is_home_codex_dir(path: Path) -> bool:
         return path.parent == HOME
 
 
+def _resolved_key(path: Path) -> str:
+    try:
+        resolved = str(path.resolve())
+    except OSError:
+        resolved = str(path)
+    return os.path.normcase(resolved)
+
+
 def codex_plugin_homes() -> list[Path]:
-    """Each real Codex home with its own distinct plugins directory.
+    """Each real Codex home with its own distinct config.toml.
 
     Multi-account setups (~/.codex-work, ~/.codex-personal) often symlink
-    their plugins/ folder to ~/.codex/plugins. Install once per distinct
-    resolved plugins directory, preferring the home that owns the real dir.
+    their plugins/ folder to ~/.codex/plugins while keeping separate
+    config.toml files. Every home with its own config.toml stays included so
+    each account enables acg@acg; only aliases resolving to the exact same
+    config.toml are collapsed. Real plugins/ owners are ordered before
+    symlinked sharers so shared plugin files are updated once up front.
     An explicit CODEX_HOME outside ~/.codex* stays isolated to that directory.
     """
     env_home = os.environ.get("CODEX_HOME", "").strip()
@@ -322,25 +338,40 @@ def codex_plugin_homes() -> list[Path]:
     if not candidates:
         return [default]
 
-    seen: dict[str, Path] = {}
-    order: list[str] = []
+    seen_cfg: dict[str, Path] = {}
+    cfg_order: list[str] = []
     for home in candidates:
-        plugins_dir = home / "plugins"
-        try:
-            resolved = str(plugins_dir.resolve())
-        except OSError:
-            resolved = str(plugins_dir)
-        key = os.path.normcase(resolved)
-        home_is_link = _is_link(home) or _is_link(plugins_dir)
-        if key not in seen:
-            seen[key] = home
-            order.append(key)
+        cfg_path = home / "config.toml"
+        key = _resolved_key(cfg_path)
+        cfg_is_link = _is_link(home) or _is_link(cfg_path)
+        if key not in seen_cfg:
+            seen_cfg[key] = home
+            cfg_order.append(key)
         else:
-            kept = seen[key]
-            kept_is_link = _is_link(kept) or _is_link(kept / "plugins")
-            if kept_is_link and not home_is_link:
-                seen[key] = home
-    return [seen[key] for key in order]
+            kept = seen_cfg[key]
+            kept_is_link = _is_link(kept) or _is_link(kept / "config.toml")
+            if kept_is_link and not cfg_is_link:
+                seen_cfg[key] = home
+
+    unique_homes = [seen_cfg[key] for key in cfg_order]
+
+    groups: dict[str, list[Path]] = {}
+    group_order: list[str] = []
+    for home in unique_homes:
+        pkey = _resolved_key(home / "plugins")
+        if pkey not in groups:
+            groups[pkey] = []
+            group_order.append(pkey)
+        groups[pkey].append(home)
+
+    ordered: list[Path] = []
+    for pkey in group_order:
+        members = groups[pkey]
+        owners = [h for h in members if not (_is_link(h) or _is_link(h / "plugins"))]
+        sharers = [h for h in members if _is_link(h) or _is_link(h / "plugins")]
+        ordered.extend(owners)
+        ordered.extend(sharers)
+    return ordered
 
 
 def _codex_config(home: Path) -> "dict | None":
@@ -397,13 +428,15 @@ def _ensure_codex_home(
     install_verb: str,
     repository: str,
     ref: "str | None",
-) -> None:
+    *,
+    shared_plugins_synced: bool = False,
+) -> bool:
     label = home.name
     env = {**os.environ, "CODEX_HOME": str(home)}
     config = _codex_config(home)
     if config is None:
         log_warn(f"Codex ({label}) 設定檔無法讀取,略過 /acg")
-        return
+        return False
 
     marketplaces = config.get("marketplaces")
     market = marketplaces.get(MARKETPLACE) if isinstance(marketplaces, dict) else None
@@ -420,12 +453,16 @@ def _ensure_codex_home(
                 f"Codex ({label}) /acg 沒有改到 {ref}:"
                 f"{_error_summary(removed) or 'marketplace remove 失敗'}"
             )
-            return
+            return False
         market = None
 
     if isinstance(market, dict) and enabled and target_version and cached == target_version:
         log_info(f"Codex ({label}) plugin 已是最新 ({cached})")
-        return
+        return True
+
+    if isinstance(market, dict) and enabled and ref is None and shared_plugins_synced:
+        log_info(f"Codex ({label}) 共用 plugins 已同步")
+        return True
 
     if not isinstance(market, dict):
         add_args = (
@@ -441,8 +478,8 @@ def _ensure_codex_home(
                 f"Codex ({label}) 沒有裝上 /acg:"
                 f"{_error_summary(added) or 'marketplace add 失敗'}"
             )
-            return
-    elif ref is None and enabled:
+            return False
+    elif ref is None and enabled and not shared_plugins_synced:
         _run_codex(codex, env, "marketplace", "upgrade", MARKETPLACE)
 
     done = _run_codex(codex, env, install_verb, PLUGIN)
@@ -451,8 +488,9 @@ def _ensure_codex_home(
             f"Codex ({label}) 沒有裝上 /acg:"
             f"{_error_summary(done) or f'exit {done.returncode}'}"
         )
-        return
+        return False
     log_success(f"已在 Codex ({label}) 裝上 acg plugin")
+    return True
 
 
 def _ensure_codex(repository: str) -> None:
@@ -476,9 +514,16 @@ def _ensure_codex(repository: str) -> None:
         return
 
     ref = _release_ref()
+    synced_plugins: set[str] = set()
     for home in homes:
+        pkey = _resolved_key(home / "plugins")
         try:
-            _ensure_codex_home(codex, home, install_verb, repository, ref)
+            ok = _ensure_codex_home(
+                codex, home, install_verb, repository, ref,
+                shared_plugins_synced=(pkey in synced_plugins),
+            )
+            if ok:
+                synced_plugins.add(pkey)
         except (OSError, subprocess.SubprocessError) as exc:
             log_warn(f"Codex ({home.name}) /acg 沒有更新:{exc}")
 
@@ -536,10 +581,18 @@ def _local_plugin_source(expected_version: "str | None") -> "Path | None":
 
 def _extract_plugin_from_tarball(archive: Path, dest: Path) -> Path:
     """Safely extract only regular files under <top>/plugin/ into dest/plugin."""
+    if archive.stat().st_size > _MAX_TARBALL_BYTES:
+        raise ValueError(f"plugin archive exceeds {_MAX_TARBALL_BYTES} bytes")
     plugin_root = (dest / "plugin").resolve()
     plugin_root.mkdir(parents=True, exist_ok=True)
+    inspected = 0
+    extracted_files = 0
+    extracted_bytes = 0
     with tarfile.open(archive, "r:gz") as tar:
-        for member in tar.getmembers():
+        for member in tar:
+            inspected += 1
+            if inspected > _MAX_ARCHIVE_MEMBERS:
+                raise ValueError(f"plugin archive exceeds {_MAX_ARCHIVE_MEMBERS} entries")
             if not member.isfile():
                 continue
             parts = Path(member.name).parts
@@ -551,12 +604,24 @@ def _extract_plugin_from_tarball(archive: Path, dest: Path) -> Path:
             target = (plugin_root / rel).resolve()
             if plugin_root not in target.parents:
                 raise ValueError(f"archive member escapes destination: {member.name}")
+            extracted_files += 1
+            if extracted_files > _MAX_EXTRACTED_FILES:
+                raise ValueError(f"plugin archive exceeds {_MAX_EXTRACTED_FILES} files")
+            if member.size < 0 or extracted_bytes + member.size > _MAX_EXTRACTED_BYTES:
+                raise ValueError(f"extracted plugin exceeds {_MAX_EXTRACTED_BYTES} bytes")
             stream = tar.extractfile(member)
             if stream is None:
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
-            with stream:
-                target.write_bytes(stream.read())
+            with stream, target.open("wb") as out:
+                while True:
+                    chunk = stream.read(_CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    extracted_bytes += len(chunk)
+                    if extracted_bytes > _MAX_EXTRACTED_BYTES:
+                        raise ValueError(f"extracted plugin exceeds {_MAX_EXTRACTED_BYTES} bytes")
+                    out.write(chunk)
     if not (plugin_root / ".claude-plugin" / "plugin.json").is_file():
         raise RuntimeError("release archive does not contain plugin/.claude-plugin/plugin.json")
     return plugin_root
@@ -566,8 +631,29 @@ def _fetch_tarball(url: str, destination: Path) -> None:
     if not url.startswith("https://github.com/"):
         raise ValueError(f"unexpected plugin archive URL: {url}")
     request = Request(url, headers={"User-Agent": "ai-config-plugin-installer"})  # noqa: S310 上行已驗證 https://github.com/
-    with urlopen(request, timeout=_DOWNLOAD_TIMEOUT) as response:  # noqa: S310 固定的 https 端點
-        destination.write_bytes(response.read())
+    try:
+        total = 0
+        with urlopen(request, timeout=_DOWNLOAD_TIMEOUT) as response, destination.open("wb") as out:  # noqa: S310 固定的 https 端點
+            headers = getattr(response, "headers", None)
+            length_header = headers.get("Content-Length") if headers is not None else None
+            if length_header is not None:
+                try:
+                    declared = int(length_header)
+                except ValueError:
+                    declared = None
+                if declared is not None and declared > _MAX_TARBALL_BYTES:
+                    raise ValueError(f"plugin archive exceeds {_MAX_TARBALL_BYTES} bytes")
+            while True:
+                chunk = response.read(_CHUNK_SIZE)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > _MAX_TARBALL_BYTES:
+                    raise ValueError(f"plugin archive exceeds {_MAX_TARBALL_BYTES} bytes")
+                out.write(chunk)
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
 
 
 def _download_plugin_source(repository: str, ref: "str | None", dest: Path) -> Path:

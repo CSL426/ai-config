@@ -337,15 +337,17 @@ def test_codex_installs_with_pinned_ref_and_codex_home(
     ]
 
 
-def test_codex_deduplicates_symlinked_plugins_dirs_and_prefers_real_owner(
+def test_codex_enables_each_home_with_separate_config_and_deduplicates_shared_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """~/.codex-csl/plugins symlinked to ~/.codex/plugins installs only once,
-    and an independent ~/.codex-work gets its own install; empty dirs are ignored."""
+    """Homes sharing plugins/ via symlink but with separate config.toml files
+    must each enable acg@acg (real plugins/ owner first); aliases sharing the
+    same resolved config.toml are deduplicated, and empty dirs are ignored."""
     default = tmp_path / ".codex"
     (default / "plugins").mkdir(parents=True)
     (default / "config.toml").write_text("", encoding="utf-8")
 
+    # Separate config.toml + symlinked plugins/ -> MUST also get enabled.
     shared = tmp_path / ".codex-csl"
     shared.mkdir()
     (shared / "config.toml").write_text("", encoding="utf-8")
@@ -354,15 +356,18 @@ def test_codex_deduplicates_symlinked_plugins_dirs_and_prefers_real_owner(
     except OSError:
         pytest.skip("symlinks unavailable on this platform")
 
-    # Even when the symlinked home sorts alphabetically before the real owner,
-    # the real owner wins.
+    # Home symlink pointing to default (same resolved config.toml) -> deduplicated.
+    (tmp_path / ".codex-alias").symlink_to(default, target_is_directory=True)
+
+    # Even when the symlinked sharer sorts alphabetically before the real
+    # plugins/ owner, the real owner runs first, followed by the sharer.
     work_real = tmp_path / ".codex-work-real"
     (work_real / "plugins").mkdir(parents=True)
     (work_real / "config.toml").write_text("", encoding="utf-8")
-    work_alias = tmp_path / ".codex-work-alias"
-    work_alias.mkdir()
-    (work_alias / "config.toml").write_text("", encoding="utf-8")
-    (work_alias / "plugins").symlink_to(work_real / "plugins", target_is_directory=True)
+    work_sharer = tmp_path / ".codex-work-alias"
+    work_sharer.mkdir()
+    (work_sharer / "config.toml").write_text("", encoding="utf-8")
+    (work_sharer / "plugins").symlink_to(work_real / "plugins", target_is_directory=True)
 
     # Not a real Codex home (no config.toml / auth.json / plugins)
     (tmp_path / ".codex-empty").mkdir()
@@ -372,7 +377,61 @@ def test_codex_deduplicates_symlinked_plugins_dirs_and_prefers_real_owner(
     claude_plugin.ensure("CSL426/ai-config")
 
     homes_used = [ch for _, ch in _codex_mutations(calls)]
-    assert homes_used == [str(default), str(default), str(work_real), str(work_real)]
+    assert homes_used == [
+        str(default), str(default),
+        str(shared), str(shared),
+        str(work_real), str(work_real),
+        str(work_sharer), str(work_sharer),
+    ]
+
+
+def test_codex_shared_plugins_skips_redundant_upgrade_and_reports_per_home_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unpinned sync upgrades shared plugins/ once; per-home status checks each config.toml."""
+    default = tmp_path / ".codex"
+    (default / "plugins").mkdir(parents=True)
+    (default / "config.toml").write_text(
+        '[marketplaces.acg]\nsource = "CSL426/ai-config"\n\n[plugins."acg@acg"]\nenabled = true\n',
+        encoding="utf-8",
+    )
+    _write_plugin_dir(default / "plugins" / "cache" / "acg" / "acg" / "1.0.178", "1.0.178")
+
+    sharer_enabled = tmp_path / ".codex-b"
+    sharer_enabled.mkdir()
+    (sharer_enabled / "config.toml").write_text(
+        '[marketplaces.acg]\nsource = "CSL426/ai-config"\n\n[plugins."acg@acg"]\nenabled = true\n',
+        encoding="utf-8",
+    )
+    try:
+        (sharer_enabled / "plugins").symlink_to(default / "plugins", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable on this platform")
+
+    sharer_missing = tmp_path / ".codex-c"
+    sharer_missing.mkdir()
+    (sharer_missing / "config.toml").write_text(
+        '[marketplaces.acg]\nsource = "CSL426/ai-config"\n',
+        encoding="utf-8",
+    )
+    (sharer_missing / "plugins").symlink_to(default / "plugins", target_is_directory=True)
+
+    calls = _fake_codex(monkeypatch, tmp_path, ref=None)
+    status = claude_plugin.plugin_status()
+    assert status["codex"]["homes"] == {
+        ".codex": "1.0.178",
+        ".codex-b": "1.0.178",
+        ".codex-c": None,
+    }
+
+    claude_plugin.ensure("CSL426/ai-config")
+    # default upgrades shared plugins once; sharer_enabled skips redundant upgrade/add;
+    # sharer_missing already has [marketplaces.acg] so only runs `plugin add`.
+    assert _codex_mutations(calls) == [
+        (["plugin", "marketplace", "upgrade", "acg"], str(default)),
+        (["plugin", "add", "acg@acg"], str(default)),
+        (["plugin", "add", "acg@acg"], str(sharer_missing)),
+    ]
 
 
 def test_codex_external_env_stays_isolated(
@@ -769,3 +828,71 @@ def test_agy_tarball_extract_rejects_path_traversal(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="unsafe archive path"):
         claude_plugin._extract_plugin_from_tarball(archive, tmp_path / "out")
+
+
+def test_fetch_tarball_enforces_size_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(claude_plugin, "_MAX_TARBALL_BYTES", 64)
+    monkeypatch.setattr(claude_plugin, "_CHUNK_SIZE", 16)
+
+    class FakeResponse:
+        def __init__(self, body: bytes, headers: dict[str, str] | None = None) -> None:
+            self._buf = io.BytesIO(body)
+            self.headers = headers or {}
+
+        def read(self, n: int = -1) -> bytes:
+            return self._buf.read(n)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    dest = tmp_path / "out.tar.gz"
+    # Declared Content-Length over limit
+    monkeypatch.setattr(
+        claude_plugin, "urlopen",
+        lambda req, timeout=0: FakeResponse(b"small", {"Content-Length": "100"}),
+    )
+    with pytest.raises(ValueError, match="exceeds 64 bytes"):
+        claude_plugin._fetch_tarball("https://github.com/example/repo/archive/HEAD.tar.gz", dest)
+    assert not dest.exists()
+
+    # Streaming body over limit without Content-Length
+    monkeypatch.setattr(
+        claude_plugin, "urlopen",
+        lambda req, timeout=0: FakeResponse(b"x" * 100),
+    )
+    with pytest.raises(ValueError, match="exceeds 64 bytes"):
+        claude_plugin._fetch_tarball("https://github.com/example/repo/archive/HEAD.tar.gz", dest)
+    assert not dest.exists()
+
+
+def test_extract_plugin_from_tarball_enforces_size_and_file_limits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Extracted byte cap
+    big_archive = tmp_path / "big.tar.gz"
+    with tarfile.open(big_archive, "w:gz") as tar:
+        payload = b"a" * 200
+        info = tarfile.TarInfo("repo-1.0.0/plugin/data.txt")
+        info.size = len(payload)
+        tar.addfile(info, io.BytesIO(payload))
+    monkeypatch.setattr(claude_plugin, "_MAX_EXTRACTED_BYTES", 100)
+    with pytest.raises(ValueError, match="exceeds 100 bytes"):
+        claude_plugin._extract_plugin_from_tarball(big_archive, tmp_path / "out1")
+
+    # Extracted file count cap
+    monkeypatch.setattr(claude_plugin, "_MAX_EXTRACTED_BYTES", 10_000)
+    monkeypatch.setattr(claude_plugin, "_MAX_EXTRACTED_FILES", 2)
+    many_archive = tmp_path / "many.tar.gz"
+    with tarfile.open(many_archive, "w:gz") as tar:
+        for i in range(3):
+            payload = b"x"
+            info = tarfile.TarInfo(f"repo-1.0.0/plugin/f{i}.txt")
+            info.size = len(payload)
+            tar.addfile(info, io.BytesIO(payload))
+    with pytest.raises(ValueError, match="exceeds 2 files"):
+        claude_plugin._extract_plugin_from_tarball(many_archive, tmp_path / "out2")

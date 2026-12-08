@@ -941,42 +941,193 @@ _PROMPT_MARKERS: dict[str, tuple[str, ...]] = {
     "agy": (">",),
 }
 _ALL_MARKERS = ("❯", "›", ">")
-_DIM = re.compile(
-    r"\x1b\[(?:[0-9;]*;)?2(?:;[0-9;]*)?m.*?(?=\x1b\[(?:0|22|[0-9;]*;(?:0|22))?m|$)",
-    re.MULTILINE,
-)
-_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-_BOX_RULE = re.compile(r"^[─━═]{4,}")
-_CODEX_FOOTER = re.compile(r"(?:·.*\b\d+%\s*left\b|^\s*\?\s+for\s+shortcuts\b)", re.IGNORECASE)
+_OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_CSI = re.compile(r"\x1b\[([0-9:;<=>?]*)([ -/]*)([@-~])")
+_BOX_RULE = re.compile(r"^[─━═]{4,}(?:\s+.+\s+[─━═]+)?$")
+_CODEX_FOOTER = re.compile(r"(?:·.*\b\d+%\s*left\b|\?\s+for\s+shortcuts\b)", re.IGNORECASE)
+
+
+def _apply_sgr(params: str, dim: bool, muted: bool) -> "tuple[bool, bool]":
+    """Update (dim, muted) flags from one ANSI SGR parameter list.
+
+    Extended color sequences (38/48/58 followed by 2;r;g;b or 5;n, or colon
+    subparameters) are consumed whole so the `2` in TrueColor RGB is never
+    mistaken for SGR dim (2). Only standalone 2 enables dim; 0 and 22 clear it.
+    Bright-black / dark-gray foreground (90 or 38;5;8) marks muted placeholder
+    text (used by Antigravity CLI) without affecting TrueColor drafts.
+    """
+    tokens = params.split(";") if params else ["0"]
+    i = 0
+    while i < len(tokens):
+        raw = tokens[i]
+        if ":" in raw:
+            sub = raw.split(":")
+            if sub[0] == "38":
+                muted = len(sub) >= 3 and sub[1] == "5" and sub[2] == "8"
+            i += 1
+            continue
+        if raw == "":
+            code = 0
+        elif raw.isdigit():
+            code = int(raw)
+        else:
+            i += 1
+            continue
+
+        if code == 0:
+            dim = False
+            muted = False
+        elif code == 2:
+            dim = True
+        elif code == 22:
+            dim = False
+        elif code == 90:
+            muted = True
+        elif code == 39 or 30 <= code <= 37 or 91 <= code <= 97:
+            muted = False
+        elif code in (38, 48, 58):
+            mode = tokens[i + 1] if i + 1 < len(tokens) else ""
+            if mode == "5":
+                if code == 38:
+                    muted = (tokens[i + 2] if i + 2 < len(tokens) else "") == "8"
+                i += 3
+                continue
+            if mode == "2":
+                if code == 38:
+                    muted = False
+                i += 5
+                continue
+        i += 1
+    return dim, muted
+
+
+def _strip_ansi(screen: str, *, drop_dim: bool = False, drop_muted: bool = False) -> str:
+    """Strip ANSI escapes while preserving line breaks; optionally drop dim/muted text."""
+    text = _OSC.sub("", screen).replace("\r", "")
+    out: list[str] = []
+    dim = False
+    muted = False
+    pos = 0
+    for match in _CSI.finditer(text):
+        chunk = text[pos:match.start()]
+        if chunk:
+            if (drop_dim and dim) or (drop_muted and muted):
+                out.append("\n" * chunk.count("\n"))
+            else:
+                out.append(chunk)
+        params, inter, final = match.groups()
+        if final == "m" and not inter and not any(ch in "<=>?" for ch in params):
+            dim, muted = _apply_sgr(params, dim, muted)
+        pos = match.end()
+    tail = text[pos:]
+    if tail:
+        if (drop_dim and dim) or (drop_muted and muted):
+            out.append("\n" * tail.count("\n"))
+        else:
+            out.append(tail)
+    return "".join(out)
 
 
 def _plain_screen(screen: str) -> str:
     """The screen without dimmed text (placeholders/suggestions) and ANSI styling."""
-    return _ANSI.sub("", _DIM.sub("", screen)).replace("\r", "")
+    return _strip_ansi(screen, drop_dim=True)
+
+
+def _region_prompt_state(
+    lines: list[str], markers: "tuple[str, ...]", *, require_first: bool = True,
+) -> "str | None":
+    """Classify a prompt region as 'empty', 'draft', or None if no prompt starts it."""
+    if require_first:
+        first = next((i for i, line in enumerate(lines) if line.strip()), None)
+        if first is None:
+            return None
+        prompt_line = lines[first].strip()
+        marker = next((m for m in markers if prompt_line.startswith(m)), None)
+        if marker is None:
+            return None
+    else:
+        first = next(
+            (i for i, line in enumerate(lines) if line.strip().startswith(markers)),
+            None,
+        )
+        if first is None:
+            return None
+        prompt_line = lines[first].strip()
+        marker = next(m for m in markers if prompt_line.startswith(m))
+    box = [prompt_line[len(marker):], *lines[first + 1:]]
+    return "draft" if any(part.strip() for part in box) else "empty"
+
+
+def _codex_input_state(
+    raw_lines: list[str], clean_lines: list[str], markers: "tuple[str, ...]",
+) -> str:
+    """Locate Codex's unruled composer (last top-level `›` down to the status footer)."""
+    col0 = [i for i, line in enumerate(clean_lines) if line.startswith(markers)]
+    if col0:
+        start = col0[-1]
+        while start > 0 and clean_lines[start - 1].startswith(markers):
+            start -= 1
+    else:
+        starts = [i for i, line in enumerate(clean_lines) if line.strip().startswith(markers)]
+        if not starts:
+            return "no_prompt"
+        min_indent = min(len(clean_lines[i]) - len(clean_lines[i].lstrip()) for i in starts)
+        top = [i for i in starts if len(clean_lines[i]) - len(clean_lines[i].lstrip()) == min_indent]
+        start = top[-1]
+        while start > 0 and (start - 1) in top:
+            start -= 1
+    prompt_line = clean_lines[start].strip()
+    marker = next(m for m in markers if prompt_line.startswith(m))
+    box = [prompt_line[len(marker):]]
+    for i in range(start + 1, len(clean_lines)):
+        if _CODEX_FOOTER.search(raw_lines[i]):
+            break
+        box.append(clean_lines[i])
+    return "draft" if any(part.strip() for part in box) else "empty"
+
+
+def _ruled_input_state(
+    raw_lines: list[str], clean_lines: list[str], markers: "tuple[str, ...]",
+) -> str:
+    """Locate Claude/Antigravity's input box between its last two horizontal dividers."""
+    rules = [i for i, line in enumerate(raw_lines) if _BOX_RULE.match(line.strip())]
+    if len(rules) >= 2:
+        state = _region_prompt_state(clean_lines[rules[-2] + 1:rules[-1]], markers)
+        if state is not None:
+            return state
+        tail = _region_prompt_state(clean_lines[rules[-1] + 1:], markers)
+        return tail if tail is not None else "no_prompt"
+    if len(rules) == 1:
+        after = _region_prompt_state(clean_lines[rules[0] + 1:], markers)
+        if after is not None:
+            return after
+        above = clean_lines[:rules[0]]
+        end = len(above)
+        while end > 0 and not above[end - 1].strip():
+            end -= 1
+        start = end
+        while start > 0 and above[start - 1].strip():
+            start -= 1
+        state = _region_prompt_state(above[start:end], markers, require_first=False)
+        return state if state is not None else "no_prompt"
+    end = len(clean_lines)
+    while end > 0 and not clean_lines[end - 1].strip():
+        end -= 1
+    start = end
+    while start > 0 and clean_lines[start - 1].strip():
+        start -= 1
+    state = _region_prompt_state(clean_lines[start:end], markers, require_first=False)
+    return state if state is not None else "no_prompt"
 
 
 def _input_state(screen: str, tool: str = "claude") -> str:
     """Inspect the recipient's input box: 'empty', 'draft', or 'no_prompt'."""
     markers = _PROMPT_MARKERS.get(tool, _ALL_MARKERS)
-    lines = _plain_screen(screen).splitlines()
-    starts = [
-        index for index, line in enumerate(lines)
-        if line.strip().startswith(markers)
-    ]
-    if not starts:
-        return "no_prompt"
-    prompt_line = lines[starts[-1]].strip()
-    marker = next(m for m in markers if prompt_line.startswith(m))
-    box = [prompt_line[len(marker):]]
-    for line in lines[starts[-1] + 1:]:
-        stripped = line.strip()
-        if _BOX_RULE.match(stripped):
-            break
-        # Codex 沒有底線分隔,輸入框下直接接空行或狀態列
-        if tool == "codex" and (not stripped or _CODEX_FOOTER.search(line)):
-            break
-        box.append(line)
-    return "draft" if any(part.strip() for part in box) else "empty"
+    raw_lines = _strip_ansi(screen).splitlines()
+    clean_lines = _strip_ansi(screen, drop_dim=True, drop_muted=True).splitlines()
+    if tool == "codex":
+        return _codex_input_state(raw_lines, clean_lines, markers)
+    return _ruled_input_state(raw_lines, clean_lines, markers)
 
 
 def input_empty(screen: str, tool: str = "claude") -> bool:
@@ -1085,14 +1236,20 @@ def send_herdr(peer: Peer, body: str, tag: str, wait: float) -> str:
     remote = {"machine": peer.machine} if peer.machine else {}
     now = (_herdr("agent", "get", peer.id, timeout=10.0, **remote) or {}).get("result", {})
     agent = now.get("agent") if isinstance(now, dict) else None
-    status = str(agent.get("agent_status", "")) if isinstance(agent, dict) else ""
-    if wait > 0:
+    # 不管有沒有 --wait 都要確認窗格裡還是原本的 agent:agent 離開回到 shell 後,
+    # shell 的 ❯ / > 提示字元會長得像空輸入框,直接打字會把訊息當指令執行
+    if not isinstance(agent, dict):
+        raise MessagingError(f"讀不到 {peer.label} 現在的狀態(窗格可能已沒有 agent);沒有送出")
+    kind = str(agent.get("agent", ""))
+    if kind != peer.tool:
+        raise MessagingError(
+            f"{peer.label} 窗格現在不是 {peer.tool}(目前為 {kind or '未知'});沒有送出"
+        )
+    status = str(agent.get("agent_status", ""))
+    if wait > 0 and status == "working":
         # 列表的狀態可能已經舊了:送之前再問一次。打進忙碌中的終端機會排隊,
         # --wait 卻可能把正在跑的那一輪當成回覆
-        if not isinstance(agent, dict):
-            raise MessagingError(f"讀不到 {peer.label} 現在的狀態;沒有送出")
-        if status == "working":
-            raise MessagingError(f"{peer.label} 正在忙;等它停下再送,或不加 --wait")
+        raise MessagingError(f"{peer.label} 正在忙;等它停下再送,或不加 --wait")
     if status == "blocked":
         raise MessagingError(f"{peer.label} 停在確認或問題畫面,先在 herdr 裡處理")
     _check_herdr_box(peer, remote)
