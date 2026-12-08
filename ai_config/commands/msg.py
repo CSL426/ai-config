@@ -102,9 +102,9 @@ def _setup(print_only: bool = False) -> int:
         print(messaging.shell_block())
         return 1
     log_success(f"{'已寫入' if changed else '已經是最新的'} {rc} 裡的 acg msg 區塊;開新的終端機後生效")
-    log_info("平常照打 claude、codex。要讓 Codex 等其他 session 傳話給 Claude,就用 claude-msg 開;")
-    log_info("它每次啟動會問一次 development channel,按 Enter 即可(Claude Code 的規定,關不掉)")
-    log_info("Codex 與 Antigravity 要在 herdr 的窗格裡開才收得到;不在 herdr 裡的,用 -p/exec 另開一輪")
+    log_info("在 herdr 窗格裡的 Claude、Codex、Antigravity 都直接走 herdr 收得到;")
+    log_info("不在 herdr 裡的 Claude 才需要用 claude-msg 開(啟動時會問一次 development channel,按 Enter 即可)")
+    log_info("不在 herdr 裡的 Codex 與 Antigravity 改用 -p/exec 另開一輪")
     if os.name == "nt" and _profile_blocked():
         # Windows 用戶端預設執行原則是 Restricted,$PROFILE 根本不會載入
         log_info("PowerShell 目前不載入 $PROFILE;要讓函式生效,執行一次:")

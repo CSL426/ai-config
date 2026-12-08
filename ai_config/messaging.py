@@ -17,9 +17,10 @@ CPython on Windows has no AF_UNIX, so acg talks through
 socket. acg's own Claude channel listens on a named pipe instead.
 
 herdr: an agent started in a herdr pane, of any tool, is reached by
-herdr typing the message into its terminal (`herdr agent prompt`). That
-is how an Antigravity conversation receives at all, and a Codex there
-needs no `--remote`.
+herdr typing the message into its terminal (`pane send-text`, 1.2 s pause,
+`pane send-keys Enter`) after confirming the input box holds no draft.
+Claude sessions inside herdr prefer herdr over the Claude channel; the
+channel is used only outside herdr.
 """
 
 import base64
@@ -43,7 +44,7 @@ from typing import Self, cast
 
 from .paths import HOME
 from .processes import pid_alive
-from .subproc import NATIVE
+from .subproc import NATIVE, UTF8
 
 SOCKET = Path("app-server-control") / "app-server-control.sock"
 
@@ -641,8 +642,10 @@ def list_peers() -> list:
 
     An agent in a herdr pane also shows up through its own tool: Claude by
     its session record, Antigravity by its presence lock, Codex by the
-    daemon thread its client started. The entry that can receive stays;
-    when both can, the tool's own channel does.
+    daemon thread its client started. When the local tool entry cannot
+    receive, the herdr entry stays (inheriting the local session name if the
+    pane has none); when both can, the merged entry keeps `pane` so sending
+    prefers herdr whenever the pane matches that exact session.
     """
     local = [*claude_peers(), *codex_peers(), *agy_peers()]
     herdr = {peer.id: peer for peer in herdr_peers()}
@@ -658,6 +661,9 @@ def list_peers() -> list:
         if pane not in herdr:
             kept.append(peer)
         elif peer.unreachable:
+            # 沒開 claude-msg 但在 herdr 裡跑的 Claude 仍保留 /rename 取的名字
+            if peer.name and not herdr[pane].name:
+                herdr[pane].name = peer.name
             continue
         else:
             # 在 herdr 取的名字和窗格編號仍然要能用來送
@@ -753,7 +759,11 @@ def compose(text: str, sender: str, reply_as: str = "") -> "tuple[str, str]":
 def _can_receive(name: str) -> bool:
     """Whether a reply addressed to this sender would reach anyone."""
     try:
-        return any(not peer.unreachable for peer in list_peers() if name in (peer.name, peer.id))
+        return any(
+            not peer.unreachable
+            for peer in list_peers()
+            if name in {peer.name, peer.id, peer.pane, peer.pane_name} - {""}
+        )
     except OSError:
         return False
 
@@ -921,51 +931,190 @@ _RULE = re.compile(r"^(?:[─━═-]{10,}|[─━═]{10,} .+ [─━═]+)$")
 _TURN_DONE = re.compile(r"^(?:✻ \S+ for \d+[smh](?: \d+s)? · |Worked for \d+[smh](?: \d+s)? • \d)")
 
 
-def send_herdr(peer: Peer, body: str, tag: str, wait: float) -> str:
-    """Have herdr type the message into the agent's pane; with wait, read its reply."""
-    remote = {"machine": peer.machine} if peer.machine else {}
-    if wait > 0:
-        # 列表的狀態可能已經舊了:送之前再問一次。打進忙碌中的終端機會排隊,
-        # herdr 的 --wait 卻可能把正在跑的那一輪當成回覆
+ENTER_DELAY = 1.2
+WAIT_POLL = 1.0
+QUIET_POLLS = 2
+_STOPPED = {"idle", "done"}
+_PROMPT_MARKERS: dict[str, tuple[str, ...]] = {
+    "claude": ("❯",),
+    "codex": ("›",),
+    "agy": (">",),
+}
+_ALL_MARKERS = ("❯", "›", ">")
+_DIM = re.compile(
+    r"\x1b\[(?:[0-9;]*;)?2(?:;[0-9;]*)?m.*?(?=\x1b\[(?:0|22|[0-9;]*;(?:0|22))?m|$)",
+    re.MULTILINE,
+)
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_BOX_RULE = re.compile(r"^[─━═]{4,}")
+_CODEX_FOOTER = re.compile(r"(?:·.*\b\d+%\s*left\b|^\s*\?\s+for\s+shortcuts\b)", re.IGNORECASE)
+
+
+def _plain_screen(screen: str) -> str:
+    """The screen without dimmed text (placeholders/suggestions) and ANSI styling."""
+    return _ANSI.sub("", _DIM.sub("", screen)).replace("\r", "")
+
+
+def _input_state(screen: str, tool: str = "claude") -> str:
+    """Inspect the recipient's input box: 'empty', 'draft', or 'no_prompt'."""
+    markers = _PROMPT_MARKERS.get(tool, _ALL_MARKERS)
+    lines = _plain_screen(screen).splitlines()
+    starts = [
+        index for index, line in enumerate(lines)
+        if line.strip().startswith(markers)
+    ]
+    if not starts:
+        return "no_prompt"
+    prompt_line = lines[starts[-1]].strip()
+    marker = next(m for m in markers if prompt_line.startswith(m))
+    box = [prompt_line[len(marker):]]
+    for line in lines[starts[-1] + 1:]:
+        stripped = line.strip()
+        if _BOX_RULE.match(stripped):
+            break
+        # Codex 沒有底線分隔,輸入框下直接接空行或狀態列
+        if tool == "codex" and (not stripped or _CODEX_FOOTER.search(line)):
+            break
+        box.append(line)
+    return "draft" if any(part.strip() for part in box) else "empty"
+
+
+def input_empty(screen: str, tool: str = "claude") -> bool:
+    """Whether the pane's input box holds no user draft (dimmed placeholders ignored)."""
+    return _input_state(screen, tool) == "empty"
+
+
+def _herdr_run(*args: str, timeout: float = 30.0, machine: str = "") -> "tuple[int, str]":
+    """Run one herdr CLI command; returns (-1, reason) on missing binary/timeout."""
+    binary = shutil.which("herdr")
+    if binary is None:
+        return -1, "herdr not found"
+    target = ["--machine", machine] if machine else []
+    try:
+        done = subprocess.run(
+            [binary, *target, *args], capture_output=True, text=True, **UTF8,
+            stdin=subprocess.DEVNULL, timeout=timeout, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return -1, "timeout"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return -1, str(exc)
+    return done.returncode, (done.stdout + done.stderr).strip()
+
+
+def _herdr_error(output: str) -> str:
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return output[:200]
+    if isinstance(data, dict) and isinstance(data.get("error"), dict):
+        err = data["error"]
+        return str(err.get("message") or err.get("code") or output[:200])
+    return output[:200]
+
+
+def _check_herdr_box(peer: Peer, remote: dict) -> None:
+    screen = _herdr_text(
+        "pane", "read", "--source", "visible", "--format", "ansi", peer.id, **remote,
+    )
+    if not screen.strip():
+        raise MessagingError(f"讀不到 {peer.label} 的畫面,無法確認輸入框是否空白;沒有送出")
+    state = _input_state(screen, peer.tool)
+    if state == "draft":
+        raise MessagingError(f"{peer.label} 的輸入框裡有還沒送出的草稿;沒有送出,免得黏在草稿後面")
+    if state == "no_prompt":
+        raise MessagingError(f"在 {peer.label} 的畫面找不到輸入框(可能在選單或確認畫面);沒有送出")
+
+
+def _type_herdr(peer: Peer, body: str, remote: dict) -> None:
+    where = f"{peer.machine} 的 herdr(或連過去的 SSH)" if peer.machine else "herdr(herdr status)"
+    code, output = _herdr_run("pane", "send-text", peer.id, body, timeout=30.0, **remote)
+    if code < 0:
+        raise MessagingError(f"{where} 沒有回應;訊息可能已經送到,重送前先看對方畫面")
+    if code != 0:
+        raise MessagingError(f"herdr:{_herdr_error(output) or f'send-text exit {code}'}")
+    # agy 打字時會跳出斜線選單,太快按 Enter 會被吃掉(實測 0.5 秒不夠,要 1.2 秒)
+    time.sleep(ENTER_DELAY)
+    code, output = _herdr_run("pane", "send-keys", peer.id, "Enter", timeout=30.0, **remote)
+    if code < 0:
+        raise MessagingError(f"{where} 沒有回應;訊息可能已經送到,重送前先看對方畫面")
+    if code != 0:
+        raise MessagingError(f"herdr:{_herdr_error(output) or f'send-keys exit {code}'}")
+
+
+def _wait_herdr_reply(peer: Peer, body: str, tag: str, wait: float, remote: dict) -> str:
+    deadline = time.monotonic() + wait
+    saw_working = False
+    quiet = 0
+    while True:
         now = (_herdr("agent", "get", peer.id, timeout=10.0, **remote) or {}).get("result", {})
         agent = now.get("agent") if isinstance(now, dict) else None
-        if not isinstance(agent, dict):
-            raise MessagingError(f"讀不到 {peer.label} 現在的狀態;沒有送出")
-        status = agent.get("agent_status", "")
+        status = str(agent.get("agent_status", "")) if isinstance(agent, dict) else ""
         if status == "working":
-            raise MessagingError(f"{peer.label} 正在忙;等它停下再送,或不加 --wait")
-    args = ["agent", "prompt", peer.id, body]
-    if wait > 0:
-        args += ["--wait", "--timeout", str(int(wait * 1000))]
-    result = _herdr(*args, timeout=(wait + 30) if wait > 0 else 30, **remote)
-    if result is None:
-        where = f"{peer.machine} 的 herdr(或連過去的 SSH)" if peer.machine else "herdr(herdr status)"
-        # 逾時不代表沒送到:重送前先看對方畫面,免得同一件事做兩次
-        raise MessagingError(f"{where} 沒有回應;訊息可能已經送到,重送前先看對方畫面")
-    error = result.get("error")
-    if isinstance(error, dict):
-        raise MessagingError(f"herdr:{error.get('message') or error.get('code')}")
-    if wait <= 0:
-        return ""
+            saw_working = True
+            quiet = 0
+        elif status == "blocked":
+            raise MessagingError(f"{peer.label} 停在確認或問題畫面,先在 herdr 裡處理")
+        elif status in _STOPPED:
+            if saw_working:
+                quiet += 1
+                if quiet >= QUIET_POLLS:
+                    break
+            else:
+                read = _herdr_text(
+                    "agent", "read", peer.id, "--source", "recent-unwrapped",
+                    "--lines", "200", **remote,
+                )
+                reply = _after_tag(read, tag, body)
+                if reply:
+                    quiet += 1
+                    if quiet >= QUIET_POLLS:
+                        return reply
+        if time.monotonic() >= deadline:
+            where = f"{peer.machine} 的 herdr(或連過去的 SSH)" if peer.machine else "herdr(herdr status)"
+            raise MessagingError(f"{where} 等了 {int(wait)} 秒還沒回完;訊息可能已經送到,重送前先看對方畫面")
+        time.sleep(WAIT_POLL)
     read = _herdr_text(
         "agent", "read", peer.id, "--source", "recent-unwrapped", "--lines", "200", **remote,
     )
     return _after_tag(read, tag, body)
 
 
+def send_herdr(peer: Peer, body: str, tag: str, wait: float) -> str:
+    """Have herdr type the message into the agent's pane; with wait, read its reply."""
+    remote = {"machine": peer.machine} if peer.machine else {}
+    now = (_herdr("agent", "get", peer.id, timeout=10.0, **remote) or {}).get("result", {})
+    agent = now.get("agent") if isinstance(now, dict) else None
+    status = str(agent.get("agent_status", "")) if isinstance(agent, dict) else ""
+    if wait > 0:
+        # 列表的狀態可能已經舊了:送之前再問一次。打進忙碌中的終端機會排隊,
+        # --wait 卻可能把正在跑的那一輪當成回覆
+        if not isinstance(agent, dict):
+            raise MessagingError(f"讀不到 {peer.label} 現在的狀態;沒有送出")
+        if status == "working":
+            raise MessagingError(f"{peer.label} 正在忙;等它停下再送,或不加 --wait")
+    if status == "blocked":
+        raise MessagingError(f"{peer.label} 停在確認或問題畫面,先在 herdr 裡處理")
+    _check_herdr_box(peer, remote)
+    _type_herdr(peer, body, remote)
+    if wait <= 0:
+        return ""
+    return _wait_herdr_reply(peer, body, tag, wait, remote)
+
+
 def _through_pane(peer: Peer, target: str, wait: float) -> bool:
     """Whether a peer its own tool also reaches should get this message through its herdr pane.
 
-    Codex's own channel delivers but cannot read a reply back (list_turns is
-    not open yet), so a Codex addressed by its pane goes through the pane. Its
-    pane is matched only by start time, and a /new in that pane leaves the old
-    thread matched to it: addressed by thread, it keeps its own channel. A
-    Claude's pane is read from its environment; its channel never answers, so
-    --wait goes through the pane.
+    Claude sessions inside a herdr pane always prefer herdr (with or without
+    --wait), since most Claude sessions are not started with claude-msg; the
+    channel is used only outside herdr. Codex's pane is matched only by start
+    time (a /new leaves the old thread matched to it), so Codex addressed by
+    pane or pane name goes through herdr while addressed by thread keeps its
+    own daemon channel.
     """
     if peer.tool == "codex":
         return target in {peer.pane, peer.pane_name} - {""}
-    return peer.tool == "claude" and wait > 0
+    return True
 
 
 def _herdr_text(*args: str, machine: str = "") -> str:

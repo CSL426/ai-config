@@ -24,14 +24,6 @@ QUIET_POLLS = 2
 TURN_LIMIT = 1800.0
 STEP_LIMIT = 120.0
 _STOPPED = {"idle", "done"}
-_RULE = re.compile(r"^[─━═]{10,}")
-_DIM = re.compile(r"\x1b\[2m.*?(?=\x1b\[(?:0|22)?m|$)", re.MULTILINE)
-_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-
-
-def _plain(screen: str) -> str:
-    """The screen without dimmed text (suggestions) and without styling."""
-    return _ANSI.sub("", _DIM.sub("", screen)).replace("\r", "")
 
 
 class RestartError(Exception):
@@ -167,22 +159,15 @@ def _wait_stopped(pane: str, limit: float) -> dict:
     raise RestartError(f"窗格 {pane} 等了 {int(limit)} 秒還沒停下")
 
 
-def input_empty(screen: str) -> bool:
+def input_empty(screen: str, tool: str = "claude") -> bool:
     """Whether the input box (the last prompt line and what follows it up to its rule) holds no draft.
 
     The screen may carry ANSI styling: Claude Code shows a suggested next
     prompt dimmed in an empty box, and that is not a draft.
     """
-    lines = _plain(screen).splitlines()
-    starts = [index for index, line in enumerate(lines) if line.strip().startswith("❯")]
-    if not starts:
-        return False
-    box = [lines[starts[-1]].strip()[1:]]
-    for line in lines[starts[-1] + 1:]:
-        if _RULE.match(line.strip()):
-            break
-        box.append(line)
-    return not any(part.strip() for part in box)
+    from .messaging import input_empty as pane_input_empty
+
+    return pane_input_empty(screen, tool)
 
 
 def _run(*args: str) -> "tuple[int, str]":
