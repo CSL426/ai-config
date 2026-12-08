@@ -1,0 +1,302 @@
+"""Approve only local hooks that acg deployed or Herdr installed."""
+
+import json
+import os
+import queue
+import re
+import subprocess
+import tempfile
+import threading
+import time
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
+
+from .claude_plugin import codex_binary
+from .console import log_warn
+from .memory_paths import assert_plain_path
+from .review import strip_extended_prefix
+from .safety import is_reparse_point
+from .subproc import UTF8
+
+_TIMEOUT = 25
+_HASH = re.compile(r"sha256:[0-9a-f]{64}")
+_HERDR_ACTIONS = {
+    "SessionStart": {"session", "idle"},
+    "PermissionRequest": {"blocked"},
+    "PreToolUse": {"working"},
+    "UserPromptSubmit": {"working"},
+    "Stop": {"idle"},
+    "Interrupt": {"idle"},
+}
+
+
+class _AppServer:
+    """One bounded stdio connection, independent of the user's running daemon."""
+
+    def __init__(self, child: subprocess.Popen[str]) -> None:
+        self.child = child
+        self.pending: queue.Queue = queue.Queue()
+        self.ident = 0
+        self.deadline = time.monotonic() + _TIMEOUT
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        try:
+            assert self.child.stdout is not None
+            for line in self.child.stdout:
+                self.pending.put(line)
+        finally:
+            self.pending.put(None)
+
+    def send(self, message: dict) -> None:
+        assert self.child.stdin is not None
+        self.child.stdin.write(json.dumps(message) + "\n")
+        self.child.stdin.flush()
+
+    def call(self, method: str, params: dict) -> dict:
+        self.ident += 1
+        self.send({"id": self.ident, "method": method, "params": params})
+        while True:
+            try:
+                line = self.pending.get(timeout=max(0, self.deadline - time.monotonic()))
+            except queue.Empty:
+                raise TimeoutError(f"Codex {method} 沒有回應") from None
+            if line is None or time.monotonic() > self.deadline:
+                raise RuntimeError(f"Codex {method} 沒有完成")
+            message = json.loads(line)
+            if not isinstance(message, dict) or message.get("id") != self.ident:
+                continue
+            if "error" in message or not isinstance(message.get("result"), dict):
+                raise RuntimeError(f"Codex 不支援或拒絕 {method}")
+            return message["result"]
+
+    def close(self) -> None:
+        # Closing stdin lets npm's wrapper and its child exit on Windows too.
+        assert self.child.stdin is not None and self.child.stdout is not None
+        with suppress(OSError):
+            self.child.stdin.close()
+        try:
+            self.child.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            self.child.kill()
+            self.child.wait(timeout=2)
+        finally:
+            self.child.stdout.close()
+
+
+@dataclass(frozen=True)
+class Candidate:
+    event: str
+    group: int
+    index: int
+    matcher: str | None
+    entry: dict
+    script: Path | None = None
+    script_bytes: bytes | None = None
+
+    def key_tail(self) -> str:
+        event = re.sub(r"(?<!^)(?=[A-Z])", "_", self.event).lower()
+        return f":{event}:{self.group}:{self.index}"
+
+    def matches(self, row: dict, hooks_path: Path) -> bool:
+        source = row.get("sourcePath")
+        return (
+            isinstance(source, str) and _same_path(Path(source), hooks_path)
+            and row.get("key") == source + self.key_tail()
+            and row.get("source") == "user" and row.get("isManaged") is False
+            and row.get("handlerType") == "command" and row.get("enabled") is True
+            and row.get("eventName") == self.event[0].lower() + self.event[1:]
+            and row.get("matcher") == self.matcher
+            and row.get("command") == self.entry.get("command")
+            and row.get("timeoutSec") == self.entry.get("timeout")
+            and row.get("statusMessage") == self.entry.get("statusMessage")
+            and row.get("async") == self.entry.get("async", False)
+        )
+
+
+def _same_path(left: Path, right: Path) -> bool:
+    return os.path.normcase(os.path.abspath(strip_extended_prefix(str(left)))) == (
+        os.path.normcase(os.path.abspath(strip_extended_prefix(str(right))))
+    )
+
+
+def _herdr_script(home: Path, event: str, matcher: str | None, entry: dict) -> Path | None:
+    if matcher or set(entry) != {"type", "command", "timeout"} or entry["timeout"] != 10:
+        return None
+    bash = home / "herdr-agent-state.sh"
+    bash_literal = "'" + str(bash).replace("'", "'\"'\"'") + "'"
+    powershell = home / "herdr-agent-state.ps1"
+    for action in _HERDR_ACTIONS.get(event, ()):
+        if entry["command"] == f"bash {bash_literal} {action}":
+            return bash
+        if not any(char in str(powershell) for char in '%!"\r\n') and entry["command"] == (
+            f'powershell -NoProfile -ExecutionPolicy Bypass -File "{powershell}" {action}'
+        ):
+            return powershell
+    return None
+
+
+def candidates(home: Path, document: dict, projected: dict) -> list[Candidate]:
+    """Match exact generated handlers, or the literal Herdr integration command and header."""
+    found = []
+    events = document.get("hooks")
+    if not isinstance(events, dict):
+        return found
+    for event, groups in events.items():
+        for group, row in enumerate(groups if isinstance(groups, list) else []):
+            entries = row.get("hooks") if isinstance(row, dict) else None
+            for index, entry in enumerate(entries if isinstance(entries, list) else []):
+                if not isinstance(entry, dict) or entry.get("type") != "command":
+                    continue
+                matcher = row.get("matcher") or None
+                label = entry.get("statusMessage")
+                expected = projected.get((event, label)) if isinstance(label, str) else None
+                if expected == (matcher, entry):
+                    found.append(Candidate(event, group, index, matcher, entry))
+                    continue
+                script = _herdr_script(home, event, matcher, entry)
+                if script is None:
+                    continue
+                try:
+                    assert_plain_path(script, directory=False)
+                    content = script.read_bytes()
+                except (OSError, RuntimeError):
+                    log_warn(f"Codex ({home.name}) 無法驗證 Herdr integration hook 的腳本")
+                    continue
+                header = content[:4096].splitlines()[:12]
+                if b"# installed by herdr" in header and b"# HERDR_INTEGRATION_ID=codex" in header:
+                    found.append(Candidate(event, group, index, matcher, entry, script, content))
+                else:
+                    log_warn(f"Codex ({home.name}) Herdr integration hook 的腳本檔頭不符")
+    return found
+
+
+def _config_target(home: Path, allowed_configs: list[Path]) -> Path:
+    config = home / "config.toml"
+    assert_plain_path(config.parent, directory=True)
+    if not is_reparse_point(config):
+        assert_plain_path(config, directory=False)
+        return config
+    # Multi-account installations can share the default config. Only allow a
+    # direct link to another known home's regular file.
+    if not config.is_symlink():
+        raise RuntimeError("Codex config.toml 不是一般檔案或已知帳號的連結")
+    link = Path(strip_extended_prefix(str(config.readlink())))
+    target = Path(os.path.abspath(config.parent / link))
+    if not any(_same_path(target, candidate) for candidate in allowed_configs):
+        raise RuntimeError("Codex config.toml 連結不在這批帳號內")
+    assert_plain_path(target, directory=False)
+    if not target.is_file():
+        raise RuntimeError("Codex config.toml 連結目標不存在")
+    return target
+
+
+def _version(rpc: _AppServer, cwd: Path, target: Path, config_path: Path) -> str | None:
+    result = rpc.call("config/read", {"cwd": str(cwd), "includeLayers": True})
+    layers = result.get("layers")
+    if not isinstance(layers, list):
+        raise TypeError("Codex 設定層清單格式不符")
+    for layer in layers:
+        if not isinstance(layer, dict):
+            continue
+        name = layer.get("name", {})
+        if not isinstance(name, dict) or name.get("type") != "user" or name.get("profile") is not None:
+            continue
+        file = name.get("file")
+        if isinstance(file, str) and any(
+            _same_path(Path(file), path) for path in (target, config_path)
+        ) and isinstance(layer.get("version"), str):
+            return layer["version"]
+    if target.exists():
+        raise RuntimeError("Codex 回報的設定檔路徑不符")
+    return None
+
+
+def _inventory(rpc: _AppServer, cwd: Path) -> list[dict]:
+    raw = rpc.call("hooks/list", {"cwds": [str(cwd)]}).get("data")
+    if (not isinstance(raw, list) or len(raw) != 1 or not isinstance(raw[0], dict)
+            or raw[0].get("errors")):
+        raise RuntimeError("Codex 無法列出 hook 清單")
+    rows = raw[0].get("hooks")
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise RuntimeError("Codex hook 清單格式不符")
+    return rows
+
+
+def _approve(rpc: _AppServer, cwd: Path, hooks_path: Path, hooks_bytes: bytes,
+             allowed_configs: list[Path], selected: list[Candidate]) -> None:
+    home = hooks_path.parent
+    target = _config_target(home, allowed_configs)
+    version = _version(rpc, cwd, target, home / "config.toml")
+    rows = _inventory(rpc, cwd)
+    updates = {}
+    for candidate in selected:
+        matches = [row for row in rows if candidate.matches(row, hooks_path)]
+        if len(matches) != 1:
+            log_warn(f"Codex ({home.name}) hook 來源或內容不符:{candidate.key_tail()}。可用 /hooks 檢查。")
+            continue
+        row = matches[0]
+        if row.get("trustStatus") == "trusted":
+            continue
+        current_hash = row.get("currentHash")
+        if (not isinstance(current_hash, str) or not _HASH.fullmatch(current_hash)
+                or row.get("trustStatus") not in ("untrusted", "modified")):
+            log_warn(f"Codex ({home.name}) hook 信任狀態或雜湊不符:{candidate.key_tail()}")
+            continue
+        updates[row["key"]] = {"trusted_hash": current_hash}
+
+    if not updates:
+        return
+    assert_plain_path(hooks_path, directory=False)
+    if hooks_path.read_bytes() != hooks_bytes or target != _config_target(home, allowed_configs):
+        raise RuntimeError("Codex hook 或設定檔路徑在檢查後已變動")
+    for candidate in selected:
+        if candidate.script is not None:
+            assert_plain_path(candidate.script, directory=False)
+            if candidate.script.read_bytes() != candidate.script_bytes:
+                raise RuntimeError("Herdr integration 腳本在檢查後已變動")
+
+    # Same field-scoped writer used by Codex's /hooks UI. Its expected version
+    # guards concurrent config edits and the upsert keeps unrelated state.
+    rpc.call("config/batchWrite", {
+        "edits": [{"keyPath": "hooks.state", "value": updates, "mergeStrategy": "upsert"}],
+        "filePath": str(target),
+        "expectedVersion": version,
+        "reloadUserConfig": True,
+    })
+    current = _inventory(rpc, cwd)
+    if any(not any(row.get("key") == key and row.get("trustStatus") == "trusted"
+                   and row.get("currentHash") == state["trusted_hash"] for row in current)
+           for key, state in updates.items()):
+        raise RuntimeError("Codex 未確認 hook 信任已生效")
+
+
+def approve(hooks_path: Path, hooks_bytes: bytes, selected: list[Candidate],
+            homes: list[Path]) -> None:
+    if not selected:
+        return
+    home = hooks_path.parent.absolute()
+    allowed_configs = [path.absolute() / "config.toml" for path in homes]
+    try:
+        binary = codex_binary()
+        if not binary:
+            raise RuntimeError("找不到 codex")
+        _config_target(home, allowed_configs)
+        with tempfile.TemporaryDirectory(prefix="acg-codex-hooks-") as directory:
+            cwd = Path(directory).resolve()
+            child = subprocess.Popen(
+                [binary, "app-server", "--stdio"], cwd=cwd,
+                env={**os.environ, "CODEX_HOME": str(home), "CODEX_SQLITE_HOME": str(cwd)},
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, **UTF8, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            rpc = _AppServer(child)
+            try:
+                rpc.call("initialize", {"clientInfo": {"name": "acg", "version": "1"}})
+                rpc.send({"method": "initialized"})
+                _approve(rpc, cwd, home / hooks_path.name, hooks_bytes, allowed_configs, selected)
+            finally:
+                rpc.close()
+    except (OSError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        log_warn(f"Codex ({home.name}) 無法自動信任 hook:{exc}。可用 /hooks 檢查。")

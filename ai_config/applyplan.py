@@ -162,6 +162,12 @@ def plan(tools: list[str], category: str, *, include_herdr: bool = False) -> App
     shadow.mkdir()
     try:
         sources = _sources(tools, category)
+        codex_hooks = []
+        if "codex" in tools and category in ("all", "settings"):
+            from .shared_hooks import preview_codex
+
+            codex_hooks, inputs = preview_codex()
+            sources.extend(inputs)
         herdr_change = herdr.plan() if include_herdr else None
         if herdr_change:
             sources.extend((herdr_change.repo_config, herdr_change.repo_manifest))
@@ -320,6 +326,15 @@ def plan(tools: list[str], category: str, *, include_herdr: bool = False) -> App
                 }
             )
         warnings = []
+        changes.extend(
+            {
+                "category": "settings", "tool": "codex",
+                "operation": "modify" if path.exists() else "create",
+                "source": None, "destination": str(path), "physical_target": str(path),
+                "shared": False, "reason": "套用共用 hook 並驗證 Codex 信任",
+            }
+            for path in codex_hooks
+        )
         if herdr_change:
             warnings = list(herdr_change.notes)
             _add_herdr_preview(herdr_change, temporary, before, after, files, changes)

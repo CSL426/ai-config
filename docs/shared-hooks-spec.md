@@ -18,7 +18,7 @@ projects to all three. A hook does not. One written in Claude Code's
 | shell tool | `Bash` | `Bash` | `run_command`, command in `toolCall.args.CommandLine` |
 | tool output in PostToolUse | `tool_response` | `tool_response` (one string) | none |
 | inject context | `hookSpecificOutput.additionalContext` | same | not from PostToolUse; `PreInvocation` returning `{"injectSteps":[{"ephemeralMessage": …}]}` (verified live) |
-| gate | `/hooks` or a new session loads it | each hook trusted in `/hooks`, again after any change | none for the user file |
+| gate | `/hooks` or a new session loads it | new or changed hooks require trust | none for the user file |
 
 ## Design
 
@@ -51,9 +51,12 @@ A shared hook is written once, in Claude Code's format, and acg projects it.
   the adapter runs the hook on `invocationNum` 0 and re-injects the same answer
   at later steps, keeping one memo per hook. The payload's `lastUserInput`
   arrives as `prompt`.
-- Codex trust is never written. `hooks list` shows whether each Codex home
-  has a trust record for the projected hook, and says to review it in
-  `/hooks`.
+- After projecting Codex hooks, acg records trust in each Codex home for
+  entries whose source and definition it verifies, using the current hash
+  reported by Codex's `hooks/list`. The same process covers verified Herdr
+  integration hooks. Other hooks follow Codex's normal review process. If
+  automatic trust fails, review the affected hooks in `/hooks`. `hooks list`
+  shows which homes lack trust records for shared hooks.
 - A hook's script cannot count on the tool's output: Antigravity sends
   none. It should fall back on `cwd`.
 

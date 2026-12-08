@@ -30,14 +30,14 @@ allowed-tools: Bash(acg hooks:*), Bash(ai-config hooks:*), Bash(acg apply:*), Ba
 PostToolUse、SessionStart、UserPromptSubmit。Antigravity 的 UserPromptSubmit 走 `PreInvocation`,
 一則訊息只跑一次,結果在每個模型步驟前注入。Codex 沒有 `Stop`。
 
-## Codex 要信任
+## Codex 的信任紀錄
 
-Codex 對新的或改過的 hook,要使用者在 Codex 裡打 `/hooks` 檢視並信任才會跑,每個
-CODEX_HOME(例如不同帳號)各一次。列表會指出哪個 home 還沒信任。**不要替使用者去改
-config.toml 的信任紀錄**,這是 Codex 的安全關卡,告訴使用者怎麼做就好。
+acg 部署後會逐一驗證各 CODEX_HOME 的共用 hook 與 Herdr 整合 hook，並用 Codex 回報的
+hash 記錄信任。自動信任無法完成時，請到對應的 Codex 輸入 `/hooks` 審查。`acg hooks list`
+會列出沒有共用 hook 信任紀錄的 home。其他 hook 由使用者在 Codex 審查。
 
 Windows 上 Codex 拿到的是 `acg __agy-hook --run <名稱> <hash>`,由 acg 用 Git Bash 跑。
-定義一改 hash 就變,一樣要重新 `/hooks` 信任。hook 沒反應時看
+定義變更時，acg 部署後會重新驗證並記錄信任。hook 沒反應時看
 `~/.local/state/acg/hook-errors.log`:失敗、逾時,或「snapshot changed since this
 tool was applied」(只 apply 了另一個工具)都記在那裡,後者重新 apply 那個工具就好。
 

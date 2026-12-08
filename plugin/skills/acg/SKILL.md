@@ -27,8 +27,8 @@ acg 是跨機器、跨工具的 AI 設定管理 CLI。私人資料庫是設定�
 | `save` | `../save/SKILL.md` | 收集這台的設定,審閱後提交並上傳 |
 | `share` | `../share/SKILL.md` | 把 Claude 技能分享給 Codex 與 Antigravity |
 | `skills` | `../skills/SKILL.md` | 專案自己的技能只寫一份,複製給 Claude |
-| `hooks` | `../hooks/SKILL.md` | 本機 hook,以及把 Claude Code 的 hook 分享給 Codex 與 Antigravity |
-| `memory` | `../memory/SKILL.md` | 看共用記憶的狀態 |
+| `hooks` | `../hooks/SKILL.md` | 管理本機與共用 hook，查看共用 hook 在 Codex 的信任狀態 |
+| `memory` | `../memory/SKILL.md` | 查看共用記憶與 Remember 的安裝狀態 |
 | `keepalive` | `../keepalive/SKILL.md` | 查用量視窗錨定設定 |
 | `autoupdate` | `../autoupdate/SKILL.md` | 查每晚排程:自動更新與記憶上傳的設定與昨晚結果 |
 | `repos` | `../repos/SKILL.md` | 這台每晚同步哪些 git repo(例如知識庫)、上次結果、加入或移除 |
