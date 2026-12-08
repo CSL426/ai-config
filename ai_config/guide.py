@@ -26,9 +26,9 @@ project, status, pull, push, and sync.
 
 | command | does |
 |---|---|
-| `status [tool]` | diff repo vs live config (read-only, safe anytime) |
-| `init [tool]` | gather live config from home dirs INTO the repo |
-| `apply [tool] [--category settings|skills|all]` | deploy selected config OUT to home dirs (auto-backs up first) |
+| `status [tool] [--category herdr]` | diff repo vs live config (read-only, safe anytime) |
+| `init [tool] [--category herdr]` | gather live config from home dirs INTO the repo |
+| `apply [tool] [--category settings|skills|herdr|all]` | deploy selected config OUT to home dirs (auto-backs up first) |
 | `project [tool]` | project live ~/.claude/ straight to Codex/agy |
 | `pull [tool]` | fast-forward the data repo, then show status |
 | `sync [tool]` | alias for pull |
@@ -229,10 +229,17 @@ later with `--profile <name>`, which skips both prompts. Profiles live in
 `apply --category settings` includes rules, commands, MCP, and tool-managed
 plugin settings. `apply --category skills` includes standalone skills and
 agent-to-skill projections; plugin-bundled skills follow plugin settings.
-The option may precede or follow the tool. Omission means `all`, which includes
-settings and skills, but never memory. Settings apply preserves the local acg
+The option may precede or follow the tool. Omission means `all`, which also
+includes Herdr settings in the all-tool scope. Settings apply preserves the local acg
 memory instruction block; use `memory enable` or `memory disable` to change it.
 Pull still downloads the entire repository, including shared memory.
+
+Use `init --category herdr`, `status --category herdr` or
+`apply --category herdr` for Herdr alone. acg saves the full `config.toml` and a
+portable GitHub plugin manifest. Apply installs missing plugins, aligns their
+enabled state, and reports plugins found only on this machine. Saved machines,
+sessions, logs, and plugin-owned settings stay local. Herdr is skipped when it
+is absent from PATH. `push all` publishes Herdr settings with the other scopes.
 
 ## Gotchas
 

@@ -332,6 +332,10 @@ A command that stops because it never got its confirmation exits non-zero.
 - `init [tool]` — Gather local configs into the data repository.
 - `apply [tool]` — Deploy configuration from the data repository.
 - `status [tool]` — Preview repository-to-live differences.
+- `init|status|apply --category herdr` — Gather, compare, or apply Herdr alone.
+  The default all-tool scope includes Herdr when installed. acg syncs
+  `config.toml` and a GitHub plugin manifest. Herdr runtime state and saved
+  machines stay local.
 - `pull [tool]` — Fetch and fast-forward a clean data repository, then show
   status without applying. Pull refuses dirty, detached, upstream-less, ahead,
   diverged, or in-progress Git states instead of entering conflict resolution.

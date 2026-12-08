@@ -112,7 +112,9 @@ export function updateStatus(result: RunResult, tool: string): void {
       states.set(current, "unavailable");
     }
   }
-  const expected = toolRows.filter(row => tool === "all" || row.dataset.toolRow === tool);
+  const herdrRow = toolRows.find(row => row.dataset.toolRow === "herdr");
+  if (herdrRow) herdrRow.hidden = tool !== "all" || !states.has("herdr");
+  const expected = toolRows.filter(row => !row.hidden && (tool === "all" || row.dataset.toolRow === tool));
   let pending = 0;
   let unknown = 0;
   for (const row of toolRows) {

@@ -22,4 +22,7 @@ allowed-tools: Bash(acg pull:*), Bash(ai-config pull:*)
 拉完之後它會顯示狀態。設定與技能還沒套用到各工具家目錄,要套用得另外執行
 `acg apply`,那會覆寫本機檔案,所以先問過使用者再做。共用記憶是例外,它拉下來就生效。
 
+拉取後若只要檢查或套用 Herdr，用 `acg status --category herdr` 或
+`acg apply --category herdr`。全部範圍也包含已安裝的 Herdr。
+
 引數:`$ARGUMENTS`

@@ -34,7 +34,7 @@ export interface RunResult {
 }
 
 export type ToolScope = "all" | "claude" | "codex" | "agy";
-export type ApplyCategory = "settings" | "skills" | "all";
+export type ApplyCategory = "settings" | "skills" | "herdr" | "all";
 export type MemoryAction = "enable" | "disable" | "adopt" | "release";
 export type PushScope = ToolScope | "memory";
 export type ErrorCode = "INVALID_ARGUMENT" | "NOT_CONFIGURED" | "BUSY"
@@ -248,7 +248,7 @@ interface AcgApi {
   open_memory_location(locationToken: string): Promise<OperationResult>;
   preview_memory(action: MemoryAction, projectToken?: string): Promise<ChangePreview>;
   confirm_memory(token: string): Promise<OperationResult>;
-  preview_apply(tool: ToolScope, category: ApplyCategory): Promise<ChangePreview>;
+  preview_apply(tool: ToolScope, category: ApplyCategory, includeHerdr?: boolean): Promise<ChangePreview>;
   confirm_apply(token: string): Promise<OperationResult>;
   cancel_preview(token: string): Promise<OperationResult>;
   deploy_info(projectToken?: string): Promise<DeployInfo>;

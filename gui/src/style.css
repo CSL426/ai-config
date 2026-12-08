@@ -400,6 +400,11 @@ body {
   padding: var(--space-sm) var(--space-md);
 }
 
+.tool-row[hidden],
+.category-options label[hidden] {
+  display: none;
+}
+
 .tool-dot {
   inline-size: 0.5rem;
   block-size: 0.5rem;

@@ -77,7 +77,10 @@ def _do_push(
     if tool != push_preflight.MEMORY_SCOPE:
         # 既有的未提交改動也要看:那可能是 pull 之前收集、比資料庫舊的版本
         try:
-            kept = applied_state.keep_newer_repo_files(_selected_tools(tool), overwrite_newer)
+            kept = applied_state.keep_newer_repo_files(
+                [scope for scope in selected if scope != push_preflight.MEMORY_SCOPE],
+                overwrite_newer,
+            )
         except applied_state.UnknownBase as exc:
             log_error(str(exc))
             log_info(

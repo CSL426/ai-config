@@ -1,7 +1,7 @@
 ---
 name: status
 description: 看這台機器的設定與資料庫差在哪(唯讀)
-argument-hint: '[claude|codex|agy|all]'
+argument-hint: '[claude|codex|agy|all|--category herdr]'
 disable-model-invocation: true
 allowed-tools: Bash(acg status:*), Bash(ai-config status:*)
 ---
@@ -9,6 +9,8 @@ allowed-tools: Bash(acg status:*), Bash(ai-config status:*)
 # status:看這台與資料庫差在哪(唯讀)
 
 執行 `acg status [claude|codex|agy|all]`,沒指定工具就不帶。
+只看 Herdr 時執行 `acg status --category herdr`。全部範圍也會檢查已安裝的 Herdr，
+其中只在本機的外掛會列出並保留。
 
 把差異整理給使用者看,分成三類:只在本機的、只在資料庫的、兩邊都有但內容不同的。
 

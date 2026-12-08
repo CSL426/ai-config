@@ -165,10 +165,12 @@ def create_backup(
     stages: Mapping[str, Path],
     *,
     category: str = "all",
+    extra_destinations: Iterable[tuple[str, str, Path]] = (),
 ) -> "Path | None":
     tools = list(tools)
     sources = _managed_sources(tools, stages, category=category)
     destinations = managed_destinations(tools, stages, category=category)
+    destinations.extend(extra_destinations)
     for tool, relative, source in destinations:
         if (
             source.exists() and not is_reparse_point(source)

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from ai_config.completion import COMMANDS, TOOL_COMMANDS, TOOLS, render_completion
+from ai_config.completion import CATEGORY_COMMANDS, COMMANDS, TOOL_COMMANDS, TOOLS, render_completion
 
 EXECUTABLES = ("ai-config", "acg")
 
@@ -75,7 +75,7 @@ def test_bash_completion_all_tool_commands(
     command: str,
 ) -> None:
     expected = list(TOOLS)
-    if command == "apply":
+    if command in CATEGORY_COMMANDS:
         expected.append("--category")
     assert _bash_candidates([executable, command, ""]) == expected
 
