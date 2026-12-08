@@ -38,6 +38,10 @@ Manifest format (sorted by id, no absolute paths, no build data):
   "ref": "v1.18.0", "enabled": true}]
 ```
 
+`ref` is null for an install using the repository's default branch. A plugin
+that declares supported platforms also carries a `platforms` list so other
+machines can skip it before installation.
+
 ## Behaviour
 
 - herdr is not an AI tool: do not add it to `paths.ALL_TOOLS` (that list
@@ -52,10 +56,12 @@ Manifest format (sorted by id, no absolute paths, no build data):
     `herdr server reload-config` when a server is running (ignore failure,
     report it).
   - plugins: for each manifest entry missing locally run
-    `herdr plugin install <source>@<ref>` (check the exact syntax in
-    `herdr plugin install --help`); align `enabled` with
+    `herdr plugin install <owner>/<repo>[/subdir] --ref <ref> --yes`
+    (omit `--ref` for the default branch); align `enabled` with
     `herdr plugin enable|disable`. Never uninstall a local plugin that the
     manifest lacks; list it as "only on this machine".
+    Herdr requires a running server for enable and disable. Existing installs
+    from the same source keep their ref and still get their enabled state aligned.
   - A plugin whose `platforms` excludes this OS is skipped with a note.
 - Credentials: `config.toml` may in future carry tokens; run it through the
   existing credential check like every gathered file.

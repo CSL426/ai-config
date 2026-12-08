@@ -16,6 +16,8 @@ from pathlib import Path
 from .console import log_info, log_warn
 from .paths import ALL_TOOLS, HOME, SCRIPT_DIR
 
+_CONFIG_SCOPES = (*ALL_TOOLS, "herdr")
+
 
 def state_path() -> Path:
     base = os.environ.get("XDG_STATE_HOME") or str(HOME / ".local" / "state")
@@ -50,7 +52,7 @@ def _repo_key() -> str:
 def record(tools: "list[str]") -> None:
     """Remember that these tools' live configuration matches HEAD now."""
     head = (_git("rev-parse", "HEAD") or "").strip()
-    tools = [tool for tool in tools if tool in ALL_TOOLS]
+    tools = [tool for tool in tools if tool in _CONFIG_SCOPES]
     if not head or not tools:
         return
     state = _load()
@@ -69,12 +71,12 @@ def record(tools: "list[str]") -> None:
 def has_record() -> bool:
     """Whether this machine ever applied or pushed this data repository."""
     entry = _load().get(_repo_key())
-    return isinstance(entry, dict) and any(entry.get(tool) for tool in ALL_TOOLS)
+    return isinstance(entry, dict) and any(entry.get(tool) for tool in _CONFIG_SCOPES)
 
 
 def repo_has_config(data_dir: Path) -> bool:
     """Whether any tool has saved configuration; an empty folder or .gitkeep is not."""
-    for tool in ALL_TOOLS:
+    for tool in _CONFIG_SCOPES:
         root = data_dir / tool
         if root.is_dir() and any(
             item.is_file() and item.name != ".gitkeep" for item in root.rglob("*")

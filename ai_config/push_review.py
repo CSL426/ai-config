@@ -159,7 +159,7 @@ def _push_subject(paths: list[str]) -> str:
 
     changed_tools = [
         tool
-        for tool in ALL_TOOLS
+        for tool in (*ALL_TOOLS, "herdr")
         if any(path.startswith(f"{tool}/") for path in normalized)
     ]
     if changed_tools:

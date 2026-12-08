@@ -25,6 +25,8 @@ export function setRequestPush(fn: () => Promise<void>): void { requestPush = fn
 
 import type { ApplyCategory, ChangePreview, MemoryAction, MemoryInfo } from "./bridge";
 
+const categoryIds = ["#category-settings", "#category-skills", "#category-herdr"];
+
 const infoRenderers: ((info: MemoryInfo) => void)[] = [];
 /** Render another page's part of memory_info whenever it is reloaded. */
 export function onMemoryInfo(render: (info: MemoryInfo) => void): void {
@@ -66,21 +68,36 @@ export const MEMORY_LABELS: Record<MemoryAction, string> = {
 onLeave("apply", () => resetCategories());
 
 export function resetCategories(): void {
-  $<HTMLInputElement>("#category-settings").checked = false;
-  $<HTMLInputElement>("#category-skills").checked = false;
+  for (const id of categoryIds) $<HTMLInputElement>(id).checked = false;
   syncControls();
 }
 
 export function applyCategory(): ApplyCategory | null {
   const settings = $<HTMLInputElement>("#category-settings").checked;
-  const chosenSkills = $<HTMLInputElement>("#category-skills").checked;
-  return settings && chosenSkills ? "all" : settings ? "settings" : chosenSkills ? "skills" : null;
+  const skills = $<HTMLInputElement>("#category-skills").checked;
+  return settings && skills ? "all" : settings ? "settings" : skills ? "skills"
+    : herdrSelected() ? "herdr" : null;
+}
+
+function herdrSelected(): boolean {
+  return state.selectedTool === "all" && $<HTMLInputElement>("#category-herdr").checked;
+}
+
+function previewApply(category: ApplyCategory) {
+  const bridge = api()!;
+  const tool = state.selectedTool;
+  const herdr = herdrSelected();
+  if (tool === "all" && herdr !== (category === "all" || category === "herdr")) {
+    return bridge.preview_apply(tool, category, herdr);
+  }
+  return bridge.preview_apply(tool, category);
 }
 
 export function openApply(): void {
   if (state.running || state.pendingPreview) return;
   resetCategories();
   $("#apply-scope").textContent = `套用目標：${toolLabel()}`;
+  $("#category-herdr-option").hidden = state.selectedTool !== "all";
   showView("apply");
 }
 
@@ -117,9 +134,12 @@ export async function previewChange(kind: "apply" | "memory", action?: MemoryAct
   if (kind === "apply" && !category) return;
   if (kind === "memory" && (!action || !state.memoryInfo?.actions[action].allowed)) return;
   state.previewOpener = document.activeElement as HTMLElement | null;
-  const label = kind === "apply" ? `套用 ${toolLabel()} · ${category === "all" ? "設定、獨立技能" : category === "settings" ? "設定" : "獨立技能"}` : MEMORY_LABELS[action!];
+  const labels = { all: "設定、獨立技能", settings: "設定", skills: "獨立技能", herdr: "Herdr" };
+  const categoryLabel = category ? labels[category] : "";
+  const extra = category !== "herdr" && herdrSelected() ? "、Herdr" : "";
+  const label = kind === "apply" ? `套用 ${toolLabel()} · ${categoryLabel}${extra}` : MEMORY_LABELS[action!];
   const result = await perform(`${label}前預覽`, () => kind === "apply"
-    ? bridge.preview_apply(state.selectedTool, category!)
+    ? previewApply(category!)
     : action === "adopt" || action === "release"
       ? bridge.preview_memory(action, state.projectToken!) : bridge.preview_memory(action!));
   if (!result || !("changes" in result)) return;
@@ -359,7 +379,7 @@ export async function refreshMemory(): Promise<void> {
 $("#apply-back").addEventListener("click", goBack);
 $("#pull-apply").addEventListener("click", openApply);
 $("#apply-preview").addEventListener("click", () => { void previewChange("apply"); });
-for (const id of ["#category-settings", "#category-skills"]) {
+for (const id of categoryIds) {
   $(id).addEventListener("change", syncControls);
 }
 $("#memory-open").addEventListener("click", () => { showView("memory"); void refreshMemory(); });

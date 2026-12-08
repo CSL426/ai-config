@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Protocol
 
-from .. import applied_state
+from .. import applied_state, herdr
 from ..backup import create_backup
 from ..categories import validate_category
 from ..console import log_error, log_success, log_warn
@@ -36,24 +36,40 @@ _TOOLS: dict[str, ToolModule] = {"claude": _claude, "codex": _codex, "agy": _agy
 _HEADERS = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity CLI"}
 
 
-def apply_tools(tools: list[str], *, category: str = "all") -> bool:
+def apply_tools(
+    tools: list[str], *, category: str = "all", include_herdr: bool = False,
+) -> bool:
     validate_category(category)
-    if not tools or any(tool not in ALL_TOOLS for tool in tools):
+    if (not tools and not include_herdr) or any(tool not in ALL_TOOLS for tool in tools):
         raise ValueError("Invalid apply tool scope")
     snapshot = None
+    herdr_change = None
+    herdr_ok = True
     try:
+        if not tools and herdr.plan() is None:
+            return True
         with staged_projections(tools, _TOOLS, _HEADERS, category=category) as stages:
             assert_tool_destinations_safe(tools, stages, category=category)
             prepare_instruction_blocks(stages, category=category)
             preflight_windows_links(tools, category=category)
             with apply_lock():
-                snapshot = create_backup(tools, stages, category=category)
+                herdr_change = herdr.plan() if include_herdr else None
+                extra = (
+                    [("herdr", herdr.CONFIG, herdr_change.herdr.config)]
+                    if herdr_change and herdr_change.writes_config else []
+                )
+                snapshot = create_backup(
+                    tools, stages, category=category, extra_destinations=extra,
+                )
                 for tool in tools:
                     home_dir = tool_home(tool)
                     home_dir.mkdir(parents=True, exist_ok=True)
                     _TOOLS[tool].apply_internal(stages[tool], home_dir, category=category)
                 if category in ("all", "settings"):
                     _project_shared_hooks(tools)
+                if herdr_change:
+                    herdr.write_config(herdr_change)
+                    herdr_ok = herdr.finish(herdr_change)
     except Exception as exc:  # noqa: BLE001 - top-level guard must not crash
         log_error(f"Failed to apply config: {exc}")
         if snapshot is not None:
@@ -65,7 +81,9 @@ def apply_tools(tools: list[str], *, category: str = "all") -> bool:
     if category == "all":
         # 只套一部分時,其餘部分可能還是舊的,不算跟資料庫一致
         applied_state.record(tools)
-    return True
+    if herdr_change and herdr_ok:
+        applied_state.record(["herdr"])
+    return herdr_ok
 
 
 def _project_shared_hooks(tools: list[str]) -> None:
@@ -83,8 +101,8 @@ def _selected_tools(tool: str) -> list[str]:
     return [name for name in ALL_TOOLS if tool == "all" or tool == name]
 
 
-def _init_tools(tool: str) -> bool:
-    selected = _selected_tools(tool)
+def _init_tools(tool: str, *, category: str = "all") -> bool:
+    selected = [] if category == "herdr" else _selected_tools(tool)
     try:
         if len(selected) > 1:
             for selected_tool in selected:
@@ -93,6 +111,8 @@ def _init_tools(tool: str) -> bool:
         ok = True
         for selected_tool in selected:
             ok = _TOOLS[selected_tool].init() and ok
+        if ok and tool == "all":
+            herdr.gather()
         return ok
     except Exception as exc:  # noqa: BLE001 - top-level guard must not crash
         log_error(str(exc))

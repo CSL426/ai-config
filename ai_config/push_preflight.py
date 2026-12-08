@@ -8,7 +8,7 @@ import os
 import subprocess
 from dataclasses import dataclass
 
-from . import push_review
+from . import herdr, push_review
 from .commands.apply import _selected_tools
 from .commands.sync import (
     _git_failure,
@@ -56,7 +56,7 @@ def _push_scopes(tool: str) -> list[str]:
         return [MEMORY_SCOPE]
     scopes = _selected_tools(tool)
     if tool == "all":
-        scopes.append(MEMORY_SCOPE)
+        scopes.extend(("herdr", MEMORY_SCOPE))
     return scopes
 
 
@@ -286,11 +286,13 @@ def _push_preflight(selected: list[str]) -> "_PushPreflight | None":
 
 
 def _paths_outside(paths: list[str], selected: list[str]) -> list[str]:
-    prefixes = tuple(f"{tool}/" for tool in selected)
+    prefixes = tuple(f"{tool}/" for tool in selected if tool != "herdr")
+    herdr_files = {f"herdr/{herdr.CONFIG}", f"herdr/{herdr.MANIFEST}"} if "herdr" in selected else set()
     return [
         path
         for path in paths
-        if not path.replace("\\", "/").startswith(prefixes)
+        if (relative := path.replace("\\", "/")) not in herdr_files
+        and not relative.startswith(prefixes)
     ]
 
 

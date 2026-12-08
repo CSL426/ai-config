@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import memory_index, memory_journal, memory_paths, paths, review
+from . import herdr, memory_index, memory_journal, memory_paths, paths, review
 from .applyplan import ApplyPlan, StalePreview
 from .locking import apply_lock
 
@@ -586,7 +586,8 @@ class ManagementApi:
         finally:
             self._lock.release()
 
-    def _preview(self, kind, tool: str = "", category: str = "", action: str = "", project_token=None):
+    def _preview(self, kind, tool: str = "", category: str = "", action: str = "",
+                 project_token=None, include_herdr: bool | None = None):
         empty = {"token": "", "needs_confirmation": False, "scope": {}, "changes": [], "warnings": []}
         if not self._lock.acquire(blocking=False):
             return {**empty, **outcome(1, "另一個動作正在執行", "BUSY")}
@@ -601,7 +602,16 @@ class ManagementApi:
 
                     if tool != "all" and tool not in paths.ALL_TOOLS:
                         raise ValueError("無效的工具")
-                    candidate = plan(list(paths.ALL_TOOLS) if tool == "all" else [tool], category)
+                    if include_herdr is None:
+                        include_herdr = tool == "all" and category in ("all", "herdr")
+                    if not isinstance(include_herdr, bool) or (
+                        tool != "all" and (include_herdr or category == "herdr")
+                    ) or (category == "herdr" and not include_herdr):
+                        raise ValueError("無效的 Herdr 套用範圍")
+                    tools = [] if category == "herdr" else (
+                        list(paths.ALL_TOOLS) if tool == "all" else [tool]
+                    )
+                    candidate = plan(tools, category, include_herdr=include_herdr)
                     scope = {"tool": tool, "category": category}
                     identity = candidate.identity
                 else:
@@ -623,7 +633,8 @@ class ManagementApi:
             if not candidate.changes:
                 if isinstance(candidate, ApplyPlan):
                     candidate.close()
-                return {**empty, **outcome(output="已一致"), "scope": scope}
+                return {**empty, **outcome(output="\n".join(candidate.warnings) or "已一致"),
+                        "scope": scope, "warnings": candidate.warnings}
             token = secrets.token_urlsafe(24)
             self._pending = {"kind": kind, "token": token, "plan": candidate,
                              "identity": identity, "project_token": project_token,
@@ -638,8 +649,8 @@ class ManagementApi:
         finally:
             self._lock.release()
 
-    def preview_apply(self, tool, category):
-        return self._preview("apply", tool=tool, category=category)
+    def preview_apply(self, tool, category, include_herdr=None):
+        return self._preview("apply", tool=tool, category=category, include_herdr=include_herdr)
 
     def preview_memory(self, action, project_token=None):
         return self._preview("memory", action=action, project_token=project_token)
@@ -675,7 +686,22 @@ class ManagementApi:
                         from . import applied_state
 
                         applied_state.record(candidate.tools)
-                    return outcome(output="套用完成", backup=backup)
+                    if not candidate.herdr_change:
+                        return outcome(output="套用完成", backup=backup)
+                    buffer = io.StringIO()
+                    with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+                        try:
+                            ok = herdr.finish(candidate.herdr_change)
+                        except (OSError, RuntimeError, ValueError) as exc:
+                            return outcome(1, str(exc), "IO_ERROR", backup=backup)
+                    if ok:
+                        from . import applied_state
+
+                        applied_state.record(["herdr"])
+                    return outcome(
+                        0 if ok else 1, buffer.getvalue() or "套用完成",
+                        None if ok else "IO_ERROR", backup=backup,
+                    )
                 from .commands.memory_lifecycle import execute
                 from .memory_plan import plan
 

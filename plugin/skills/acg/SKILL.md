@@ -10,6 +10,10 @@ allowed-tools: Read(~/.claude/plugins/cache/acg/**), Bash(acg skill sync:*), Bas
 acg 是跨機器、跨工具的 AI 設定管理 CLI。私人資料庫是設定的來源;`apply` 把它部署到
 各工具的家目錄,`push` 把本機的改動存回去。
 
+全部工具的範圍也包含已安裝的 Herdr。用 `acg status --category herdr`、
+`acg init --category herdr` 或 `acg apply --category herdr` 只處理 Herdr 的
+設定檔與 GitHub 外掛。
+
 使用者的引數:`$ARGUMENTS`
 
 第一個詞是子指令,其餘是它的引數。依子指令讀同一個 plugin 裡對應的做法檔,照著做。

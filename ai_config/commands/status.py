@@ -4,10 +4,12 @@ import difflib
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 from datetime import datetime
 from pathlib import Path
 
+from .. import herdr
 from ..console import (
     GREEN,
     NC,
@@ -603,10 +605,68 @@ def run_ignore_skills(tool: str) -> int:
     return 0
 
 
-def show_status(tool: str) -> None:
+def _status_herdr() -> bool:
+    try:
+        live = herdr.discover()
+        if live is None:
+            return True
+        repo_config, repo_manifest = herdr.repo_files()
+        saved_config = herdr.read_config(repo_config)
+        live_config = herdr.read_config(live.config)
+        saved = herdr.read_manifest(repo_manifest)
+        installed = herdr.read_registry(live.registry)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        log_error(f"Could not compare Herdr settings: {exc}")
+        return False
+
+    # The default installation may have neither config nor plugins yet.
+    if (
+        saved_config is None and live_config is None
+        and not (repo_manifest.is_file() or live.registry.is_file())
+    ):
+        return True
+    log_header("Status: herdr")
+    if saved_config != live_config:
+        if saved_config is None:
+            log_info("config.toml: only on this machine")
+        elif live_config is None:
+            log_info("config.toml: only in ai-config")
+        else:
+            print(f"  {YELLOW}~ config.toml{NC}")
+            _print_text_diff(
+                saved_config.decode("utf-8", errors="replace"),
+                live_config.decode("utf-8", errors="replace"),
+                "ai-config/herdr/config.toml", "live/herdr/config.toml",
+            )
+            _print_mtime_hint(repo_config, live.config)
+
+    unsupported = {name for name, plugin in saved.items() if not plugin.supports_current_os()}
+    for name in sorted(unsupported):
+        log_info(f"Herdr plugin {name}: skipped on this platform")
+    applicable = {name: plugin for name, plugin in saved.items() if name not in unsupported}
+    manifest = {name: plugin for name, plugin in installed.items()
+                if plugin is not None and name not in unsupported}
+    if applicable != manifest:
+        print(f"  {YELLOW}~ plugins.json{NC}")
+        _print_text_diff(
+            herdr.manifest_text(applicable), herdr.manifest_text(manifest),
+            "ai-config/herdr/plugins.json", "live/herdr/plugins.json",
+        )
+    local_only = sorted(installed.keys() - saved.keys())
+    for name in local_only:
+        log_info(f"Herdr plugin {name}: only on this machine")
+    if saved_config == live_config and applicable == manifest and not local_only:
+        log_success("No differences found")
+    return True
+
+
+def show_status(tool: str, *, category: str = "all") -> bool:
+    if category == "herdr":
+        return _status_herdr()
     for selected_tool in ALL_TOOLS:
         if tool in ("all", selected_tool):
             status_tool(selected_tool)
+    herdr_ok = tool != "all" or _status_herdr()
     log_header("Shared skill mirrors")
     check_shared_mirrors()
     log_header("Unmanaged skills")
@@ -614,3 +674,4 @@ def show_status(tool: str) -> None:
     check_env_paths(tool)
     log_header("Plugin drift")
     check_plugin_drift()
+    return herdr_ok
