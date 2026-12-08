@@ -620,6 +620,30 @@ A message to Codex carries the exact reply command, with `--from` set to
 the recipient's name, when the sender can receive. A failed delivery or
 turn says why, e.g. the account's usage limit.
 
+### Recruiting helpers in herdr
+
+From the lead's pane, use `{entrypoint} agents spawn <claude|codex|agy>`
+with `--name <task>`, `--cwd <directory>`, and `--brief <file>` or
+`--prompt <text>`. Write a self-contained brief and give each implementing
+helper its own `.worktree/` directory. The CLI offers idle helpers in the
+same tab first. If there is no available helper, it splits a new pane or,
+when the tab already holds five panes, opens a tab in the same workspace.
+The initial prompt tells the helper who recruited it and where to send its
+report using `{entrypoint} msg send <lead pane>`. Have the lead verify the
+diff and checks before integrating the result.
+
+`{entrypoint} agents send <pane> <text>` types into an empty agent input
+box and updates the task label for helpers created by acg.
+`{entrypoint} agents close <pane>` closes an acg-created helper pane.
+Wait for its work to finish before closing it, and check pane working
+directories before removing a worktree. A Codex Hooks need review screen
+requires the user's review.
+
+On a machine with two or more Codex accounts, `{entrypoint} agents
+switch-account <pane>` can resume an exhausted Codex conversation under
+an account with quota in the keepalive records. It waits for the old
+Codex to exit, preserves the SQLite home, and checks the resumed session ID.
+
 ### Anchoring the usage window
 
 A five-hour usage window starts at the account's first call of the day, so
