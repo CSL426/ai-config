@@ -19,6 +19,7 @@ from .autoupdate import state_dir
 from .locking import exclusive_lock
 from .memory_paths import _write_text_atomic, assert_plain_path
 from .processes import pid_alive
+from .subproc import UTF8
 
 MAX_PANES_PER_TAB = 5
 
@@ -450,7 +451,9 @@ def remove_worktree(worktree: Path, force: bool = False) -> str:
     args = ["git", "-C", str(root), "worktree", "remove", str(root)]
     if force:
         args.insert(-1, "--force")
-    done = subprocess.run(args, capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
+    done = subprocess.run(
+        args, capture_output=True, text=True, **UTF8, check=False, stdin=subprocess.DEVNULL,
+    )
     if done.returncode != 0:
         raise HelperError((done.stderr or done.stdout).strip() or "git worktree remove 失敗")
     return f"已移除 worktree {root}"
