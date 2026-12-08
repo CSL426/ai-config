@@ -544,8 +544,8 @@ Antigravity's presence lock), checks the box again, then types `/acg:pickup`
 for Claude or a plain `acg memory handoff claim` instruction for Codex and
 Antigravity (thread name required for Codex and Antigravity). It refuses
 outside herdr, for unsupported agents, when Codex/Antigravity omits a thread
-name, when Codex's own thread id (`CODEX_THREAD_ID`) is missing, and when no
-thread is waiting; a Codex pane is confirmed with `/status` to still hold that
+name, when Codex's own thread id (`CODEX_THREAD_ID`) or its process (no
+`/proc`, native Windows) cannot be found, and when no thread is waiting; a Codex pane is confirmed with `/status` to still hold that
 thread before `/new`. When it cannot go on it types nothing
 more and leaves a line in acg's hook log. One restart runs per pane at a time,
 the thread is checked again right before clearing, and each command waits

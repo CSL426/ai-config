@@ -219,7 +219,9 @@ class FakeHerdr:
             return ok({"pane": self._pane_record(pane)})
         if head == ("pane", "read"):
             if "recent-unwrapped" in args:
-                return 0, "\n".join(pane.recent) + "\n" + self.screen(pane), ""
+                # 一段連續的捲動紀錄:shell 的畫面本來就是 recent 的尾巴,不要重複
+                tail = f"$ {pane.draft}\n" if pane.kind is None else self.screen(pane)
+                return 0, "\n".join(pane.recent) + "\n" + tail, ""
             return 0, self.screen(pane), ""
         if head == ("pane", "process-info"):
             if self.process_info_down:

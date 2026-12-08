@@ -85,6 +85,9 @@ def schedule(thread: str = "") -> str:
         # Codex 的對話只認 CODEX_THREAD_ID:herdr 的值可能是別格的,背景程序之後讀到的也可能已換過
         if not codex_thread:
             raise RestartError(f"讀不到窗格 {pane} 這段 Codex 對話的 id;請自己 /new 再接手")
+        # 背景程序要用 /status 確認對話,那需要窗格裡的 Codex 行程:沒有 /proc 就現在拒絕
+        if pane_agents.pane_pid(pane, kind) is None:
+            raise RestartError(f"找不到窗格 {pane} 的 Codex 行程(沒有 /proc 的系統不支援);請自己 /new 再接手")
         session = codex_thread.lower()
     else:
         session = _session(agent, pane)
@@ -170,27 +173,31 @@ def _same(left: str, right: str, kind: pane_agents.Kind) -> bool:
 
 
 def _fresh_session(pane: str, kind: pane_agents.Kind, old: str, pid: "int | None") -> str:
-    """Wait until the pane holds a conversation other than `old`; returns it."""
+    """Wait until the pane holds a conversation other than `old`; returns it.
+
+    A Codex pane may still be drawing the `/new` worktree picker, or herdr may
+    not answer for a moment: those are retried until the deadline. A pane
+    whose agent left or whose picker points elsewhere ends the wait.
+    """
     deadline = time.monotonic() + STEP_LIMIT
     pickers = 0
     while True:
+        now = ""
         try:
             agent = pane_driver.agent(pane)
-        except pane_driver.HerdrUnavailable:
-            # herdr 一時沒回答不算換新,也不算 agent 不見:等下一輪
-            agent = {}
-        if agent is None or (agent and agent.get("agent") != kind.name):
-            raise RestartError(f"窗格 {pane} 打了 {kind.new_command} 後 agent 不見了;沒有接著 pickup")
-        now = ""
-        if agent and kind == pane_agents.CODEX and pid is not None:
-            # Codex 0.174+ 在 Git repo 裡打 /new 會先跳出 worktree 選擇畫面
-            if pickers < 2 and pane_driver.confirm_codex_new_picker(pane, pid):
-                pickers += 1
-                continue
-            if agent.get("agent_status") in _STOPPED:
-                now = pane_driver.codex_status_session(pane, pid)
-        elif agent:
-            now = pane_driver.current_session(pane, agent, kind, pid)
+            if agent is None or agent.get("agent") != kind.name:
+                raise RestartError(f"窗格 {pane} 打了 {kind.new_command} 後 agent 不見了;沒有接著 pickup")
+            if kind == pane_agents.CODEX and pid is not None:
+                if pickers < 2 and pane_driver.confirm_codex_new_picker(pane, pid):
+                    pickers += 1
+                    continue
+                if agent.get("agent_status") in _STOPPED:
+                    now = pane_driver.codex_status_session(pane, pid)
+            else:
+                now = pane_driver.current_session(pane, agent, kind, pid)
+        except (pane_driver.HerdrUnavailable, pane_driver.PaneNotReady):
+            # herdr 一時沒回答、選單還在畫、/status 還沒開:都不算換新,等下一輪
+            now = ""
         # 讀失敗(空字串)不算換新:不然清空指令沒生效也會接著打 pickup
         if now and not _same(now, old, kind):
             return now
@@ -217,6 +224,9 @@ def restart(pane: str, session: str, thread: str) -> None:
         # 等的這段時間裡,這條線可能已經被別的 session 接走
         _require_pending(thread)
         pane_driver.type_into_agent(pane, kind, session, kind.new_command, pid=pid)
+        if kind == pane_agents.CODEX:
+            # Codex 0.174+ 在 Git repo 裡打 /new 會先跳出 worktree 選擇畫面,等它畫出來
+            time.sleep(pane_driver.STATUS_DELAY)
         fresh = _fresh_session(pane, kind, session, pid)
         _wait_stopped(pane, STEP_LIMIT)
         # 清空後使用者可能馬上開始打字:草稿會跟 pickup 黏成同一則送出,type_into_agent 會拒絕

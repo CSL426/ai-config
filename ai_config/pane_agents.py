@@ -596,9 +596,7 @@ def resolve_codex_pane(
     if len(inside) == 1:
         return next(iter(inside))
     if len(inside) > 1:
-        hits = [p for p in inside if codex_cmdline_session(pane_pid(p, CODEX)) == target]
-        if len(hits) == 1:
-            return hits[0]
+        # cmdline 的 resume id 在 /new 之後還是舊的,不能拿來分勝負
         best = deepest(inside)
         return best[0] if len(best) == 1 else ""
 

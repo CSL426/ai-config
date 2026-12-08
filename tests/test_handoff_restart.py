@@ -250,7 +250,9 @@ def test_a_thread_name_must_match_exactly(monkeypatch: pytest.MonkeyPatch) -> No
         hr._require_pending("api-v2")
 
 
-def test_the_detached_half_runs_a_valid_request_and_frees_the_pane(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_detached_half_runs_a_valid_request_and_frees_the_pane(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     ran: list = []
     monkeypatch.setattr(hr, "restart", lambda pane, session, thread: ran.append((pane, session, thread)))
     pane_driver.claim_schedule("w1:p1")

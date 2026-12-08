@@ -47,7 +47,8 @@ Verified 2026-12-08 (herdr 0.9.5, Codex 0.174.0, throwaway panes):
   its key hint no longer reads `←/→ tabs`.
 
 All typing goes through `ai_config/pane_driver.py`: one herdr executor (an
-unanswered query is never "no agent"), one lock per (herdr socket, pane),
+unanswered query is never "no agent"), one lock per (herdr socket, pane)
+(refused when the socket cannot be told, re-entrant per thread),
 `type_into_agent` re-checking kind, status, empty box and conversation
 right before the keys, `type_into_shell` only once the shell is back and the
 old process is gone, one Codex `/status` probe, one detached spawner. Codex

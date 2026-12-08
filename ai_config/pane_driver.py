@@ -53,7 +53,11 @@ STATUS_SCROLLS = 8
 # 背景動作(清空接手、改名、自我重開)一格一次;記號比最長的等待還舊就是上一個沒收尾就死了
 SCHEDULE_STALE = 2400.0
 
-_STATUS_OPEN = re.compile(r"Session status|←/?→", re.IGNORECASE)
+# /status 卡片的開頭:標題或分頁列(窄窗格只剩「‹ Configuration Session」)
+_STATUS_CARD = re.compile(
+    r"Session status|Overview\s+Configuration|Configuration\s+Session", re.IGNORECASE,
+)
+_STATUS_NAV = re.compile(r"←/?→", re.IGNORECASE)
 _UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 _EXIT_HINT = re.compile(
     rf"^\s*(?:To (?:continue this session|reconnect), run\s*:?\s*)?codex resume ({_UUID})\s*$",
@@ -73,6 +77,18 @@ class HerdrUnavailable(PaneError):
 
 class PaneBusy(PaneError):
     """Another acg is already typing into the pane."""
+
+
+class ExitNotConfirmed(PaneError):
+    """The exit command was typed but the agent was not seen to leave."""
+
+
+class PaneNotReady(PaneError):
+    """The pane is not ready for this keystroke yet (busy, draft or menu, card not open).
+
+    Flows that wait for a state change may retry it until their deadline;
+    anything else that is refused is a plain PaneError and ends the flow.
+    """
 
 
 # ─── the herdr executor ───────────────────────────────────────
@@ -240,33 +256,43 @@ def shell_ready(pane: str, old_pid: "int | None" = None) -> bool:
 _held = threading.local()
 
 
-def _lock_name(pane: str, machine: str) -> str:
-    where = f"machine:{machine}" if machine else os.path.normcase(os.path.abspath(socket() or "herdr"))
-    digest = hashlib.sha256(f"{where}\0{pane}".encode()).hexdigest()[:32]
-    return f"pane-{digest}.lock"
+def _where(machine: str) -> str:
+    """Which herdr server a pane id belongs to; pane ids repeat in every server."""
+    if machine:
+        return f"machine:{machine}"
+    sock = socket()
+    if not sock:
+        # 猜一個鍵值會讓兩個 acg 鎖到不同檔案:不知道是哪個 herdr 就不動窗格
+        raise HerdrUnavailable("讀不到 herdr 的 socket,無法鎖住窗格;沒有動它")
+    return os.path.normcase(os.path.abspath(sock))
+
+
+def _digest(where: str, pane: str) -> str:
+    return hashlib.sha256(f"{where}\0{pane}".encode()).hexdigest()[:32]
 
 
 @contextlib.contextmanager
 def pane_lock(pane: str, *, machine: str = "", wait: float = LOCK_WAIT) -> Iterator[None]:
     """Hold the pane's lock; re-entrant in one thread, refused after `wait` seconds otherwise."""
-    name = _lock_name(pane, machine)
+    key = (machine, pane)
     held: dict = _held.__dict__.setdefault("names", {})
-    if held.get(name):
-        held[name] += 1
+    if held.get(key):
+        held[key] += 1
         try:
             yield
         finally:
-            held[name] -= 1
+            held[key] -= 1
         return
+    name = f"pane-{_digest(_where(machine), pane)}.lock"
     deadline = time.monotonic() + wait
     while True:
         with exclusive_lock(name) as acquired:
             if acquired:
-                held[name] = 1
+                held[key] = 1
                 try:
                     yield
                 finally:
-                    held.pop(name, None)
+                    held.pop(key, None)
                 return
         if time.monotonic() >= deadline:
             raise PaneBusy(f"窗格 {pane} 正在由另一個 acg 操作;沒有動它")
@@ -309,7 +335,7 @@ def _check_agent(
     if status == "blocked":
         raise PaneError(f"窗格 {pane} 停在確認或問題畫面,先在 herdr 裡處理;沒有打字")
     if status == "working" and not allow_working:
-        raise PaneError(f"窗格 {pane} 正在忙(working);沒有打字")
+        raise PaneNotReady(f"窗格 {pane} 正在忙(working);沒有打字")
     if status not in STOPPED and status != "working":
         raise PaneError(f"窗格 {pane} 的狀態是 {status or '未知'};沒有打字")
     resolved = pane_agents.get_kind(kind)
@@ -334,9 +360,9 @@ def _check_box(pane: str, kind: str, machine: str) -> None:
 
     state = messaging._input_state(screen(pane, machine=machine), kind)
     if state == "draft":
-        raise PaneError(f"窗格 {pane} 的輸入框裡有還沒送出的草稿;沒有打字,免得黏在草稿後面")
+        raise PaneNotReady(f"窗格 {pane} 的輸入框裡有還沒送出的草稿;沒有打字,免得黏在草稿後面")
     if state != "empty":
-        raise PaneError(f"在窗格 {pane} 的畫面找不到輸入框(可能在選單或確認畫面);沒有打字")
+        raise PaneNotReady(f"在窗格 {pane} 的畫面找不到輸入框(可能在選單或確認畫面);沒有打字")
 
 
 def _send(pane: str, line: str, machine: str) -> None:
@@ -451,12 +477,30 @@ def exit_hints(pane: str) -> list[str]:
     return [match.lower() for match in _EXIT_HINT.findall(shown)]
 
 
-def codex_status_session(pane: str, pid: int) -> str:
-    """Open Codex `/status`, move to its Session tab, read the thread id, always close it.
+def _status_card(shown: str, seen: bool) -> "str | None":
+    """The /status card's text, without the transcript above it; None when it is not open.
 
-    Each key is sent only while the same terminal still shows the same Codex
-    process in the foreground. Narrow panes wrap the id over several lines and
-    short ones scroll the card (`↓`), both handled. Raises when no id is read.
+    Once the card has been seen, a screen that only shows its key hint is the
+    card scrolled to its end (the heading scrolled away in a short pane).
+    """
+    from . import messaging
+
+    plain = messaging._strip_ansi(shown)
+    starts = list(_STATUS_CARD.finditer(plain))
+    if starts:
+        return plain[starts[-1].start():]
+    if seen and _STATUS_NAV.search(plain):
+        return plain
+    return None
+
+
+def codex_status_session(pane: str, pid: int) -> str:
+    """Open Codex `/status`, move to its Session tab, read the thread id, close it.
+
+    The id is read only from the card itself, never from the transcript above
+    it. No key is sent unless the card is open, and each key only while the
+    same terminal shows the same Codex process in the foreground. Narrow panes
+    wrap the id over several lines and short ones scroll the card (`↓`).
     """
     with pane_lock(pane):
         terminal = pane_info(pane).get("terminal_id")
@@ -466,38 +510,45 @@ def codex_status_session(pane: str, pid: int) -> str:
                 raise PaneError(f"窗格 {pane} 的 Codex 已經換了;停止操作 /status")
             press(pane, name)
 
+        def read() -> "str | None":
+            return _status_card(screen(pane), seen=True)
+
         type_into_agent(pane, pane_agents.CODEX, "", "/status", pid=pid)
-        found = ""
+        card = None
         try:
             deadline = time.monotonic() + STATUS_LIMIT
-            shown = ""
-            while time.monotonic() < deadline:
+            while card is None and time.monotonic() < deadline:
                 time.sleep(STATUS_DELAY)
-                shown = screen(pane)
-                if _STATUS_OPEN.search(shown) or pane_agents.parse_codex_status_session(shown):
-                    break
+                card = _status_card(screen(pane), seen=False)
+            if card is None:
+                raise PaneNotReady(f"窗格 {pane} 打了 /status 但卡片沒有打開;沒有按任何鍵")
+            found = pane_agents.parse_codex_status_session(card)
             for _ in range(2):
-                found = pane_agents.parse_codex_status_session(shown)
                 if found:
                     break
                 key("Right")
                 time.sleep(STATUS_KEY_DELAY)
-                shown = screen(pane)
+                card = read()
+                if card is None:
+                    raise PaneNotReady(f"窗格 {pane} 的 /status 卡片不見了")
+                found = pane_agents.parse_codex_status_session(card)
             scrolls = 0
-            while not found:
-                found = pane_agents.parse_codex_status_session(shown)
-                if found or "↓" not in shown or scrolls >= STATUS_SCROLLS:
-                    break
+            while not found and "↓" in card and scrolls < STATUS_SCROLLS:
                 key("Down")
                 scrolls += 1
                 time.sleep(STATUS_KEY_DELAY)
-                shown = screen(pane)
+                card = read()
+                if card is None:
+                    raise PaneNotReady(f"窗格 {pane} 的 /status 卡片不見了")
+                found = pane_agents.parse_codex_status_session(card)
         finally:
+            # 只在卡片真的開著時按 Esc:沒開就不送任何鍵
             with contextlib.suppress(PaneError):
-                key("Esc")
-            time.sleep(STATUS_KEY_DELAY)
+                if _status_card(screen(pane), seen=card is not None) is not None:
+                    key("Esc")
+                    time.sleep(STATUS_KEY_DELAY)
         if not found:
-            raise PaneError(f"窗格 {pane} 的 /status 畫面讀不到 Codex 的 session id")
+            raise PaneNotReady(f"窗格 {pane} 的 /status 畫面讀不到 Codex 的 session id")
         return found.lower()
 
 
@@ -536,17 +587,32 @@ def exit_agent(
         before = exit_hints(pane) if kind == pane_agents.CODEX else []
         type_into_agent(pane, kind, session, kind.exit_command, pid=pid)
         if not wait_for_shell(pane, pid, timeout):
-            raise PaneError(f"窗格 {pane} 打了 {kind.exit_command} 後 {int(timeout)} 秒內沒有確認回到 shell")
+            raise ExitNotConfirmed(
+                f"窗格 {pane} 打了 {kind.exit_command} 後 {int(timeout)} 秒內沒有確認回到 shell"
+            )
         if kind != pane_agents.CODEX:
             return ""
         deadline = time.monotonic() + EXIT_HINT_WAIT
         while True:
-            hints = exit_hints(pane)
-            if hints and hints != before:
-                return hints[-1]
+            printed = _new_hint(before, exit_hints(pane))
+            if printed:
+                return printed
             if time.monotonic() >= deadline:
                 return ""
             time.sleep(POLL_SECONDS)
+
+
+def _new_hint(before: list[str], hints: list[str]) -> str:
+    """The id of a hint printed after `before` was read; '' when there is none yet.
+
+    The read window is bounded: older hints scroll off its top, so a list that
+    is the tail of `before` is the same hints, not a new one.
+    """
+    if not hints:
+        return ""
+    if len(hints) <= len(before) and before[len(before) - len(hints):] == hints:
+        return ""
+    return hints[-1]
 
 
 # ─── which pane is mine ───────────────────────────────────────
@@ -560,11 +626,6 @@ def self_pane() -> str:
     2026-12-08), so a Codex caller is found by its CODEX_THREAD_ID instead.
     """
     pane = os.environ.get("HERDR_PANE_ID", "").strip()
-    env_sock = os.environ.get("HERDR_SOCKET_PATH", "").strip()
-    if env_sock:
-        active = socket()
-        if active and os.path.normpath(env_sock) != os.path.normpath(active):
-            return ""
     thread = pane_agents.codex_env_session()
     if thread:
         return pane_agents.resolve_codex_pane(thread, fallback_pane=pane)
@@ -577,7 +638,9 @@ def self_pane() -> str:
 def _schedule_path(pane: str) -> Path:
     from .autoupdate import state_dir
 
-    return state_dir() / f"pane-scheduled-{re.sub(r'[^A-Za-z0-9]', '_', pane)}.lock"
+    # 每個 herdr 都有自己的 w1:p1:記號要連 socket 一起算
+    tag = _digest(_where(""), pane)[:12]
+    return state_dir() / f"pane-scheduled-{re.sub(r'[^A-Za-z0-9]', '_', pane)}-{tag}.lock"
 
 
 def claim_schedule(pane: str) -> None:
@@ -594,7 +657,7 @@ def claim_schedule(pane: str) -> None:
 
 
 def release_schedule(pane: str) -> None:
-    with contextlib.suppress(OSError):
+    with contextlib.suppress(OSError, PaneError):
         _schedule_path(pane).unlink(missing_ok=True)
 
 

@@ -343,11 +343,12 @@ def _resume_command(kind: pane_agents.Kind, session: str, cenv: dict, bridge: st
 
 
 def _resume_and_verify(
-    pane: str, kind: pane_agents.Kind, session: str, bridge: str, resume_cmd: str, old_pid: int,
+    pane: str, kind: pane_agents.Kind, session: str, bridge: str, resume_cmd: str,
+    old_pid: int, terminal: str,
 ) -> str:
     """Type the resume command at the shell and verify; '' on success or the reason."""
     try:
-        pane_driver.type_into_shell(pane, resume_cmd, old_pid)
+        pane_driver.type_into_shell(pane, resume_cmd, old_pid, terminal=terminal)
     except PaneError as exc:
         return str(exc)
     resumed, err = pane_driver.wait_settled(pane, kind, RESUME_TIMEOUT)
@@ -395,10 +396,10 @@ def _before_retry(pane: str, kind: pane_agents.Kind) -> str:
     return ""
 
 
-def _ensure_not_bare_shell(pane: str, resume_cmd: str, old_pid: int) -> None:
+def _ensure_not_bare_shell(pane: str, resume_cmd: str, old_pid: int, terminal: str = "") -> None:
     """Never leave a bare shell behind after a failed restart; never type into anything else."""
     with contextlib.suppress(PaneError):
-        pane_driver.type_into_shell(pane, resume_cmd, old_pid)
+        pane_driver.type_into_shell(pane, resume_cmd, old_pid, terminal=terminal)
 
 
 def _fail(pane: str, kind: str, reason: str) -> RestartOutcome:
@@ -415,6 +416,12 @@ def restart_pane(
     allow_self: bool = False,
 ) -> RestartOutcome:
     """Safely restart one herdr pane agent in place while preserving its session."""
+    # 沒有 /proc 連背景重開都不排:排了也只會在背景失敗
+    if not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+        return RestartOutcome(
+            pane, "", "skipped", "這台沒有 /proc,確認不了窗格裡的行程、帳號與遠端控制;不重開",
+        )
+
     if not allow_self and not dry_run and pane == _current_self_pane():
         try:
             schedule_self_restart(pane)
@@ -422,11 +429,6 @@ def restart_pane(
             return RestartOutcome(pane, "", "failed", str(exc))
         return RestartOutcome(
             pane, "", "scheduled", "目前所在窗格，已排入背景於這一輪結束後重開",
-        )
-
-    if not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
-        return RestartOutcome(
-            pane, "", "skipped", "這台沒有 /proc,確認不了窗格裡的行程、帳號與遠端控制;不重開",
         )
 
     agent, skip_reason = _check_quiet_idle(pane, wait_for_idle=wait_for_idle)
@@ -451,11 +453,6 @@ def restart_pane(
     if messaging._input_state(shown, kind.name) != "empty":
         return RestartOutcome(pane, kind.name, "skipped", "輸入框有草稿或找不到輸入框")
 
-    bridge = ""
-    if kind == pane_agents.CLAUDE:
-        bridge = str(pane_agents.claude_session_record(pid).get("bridgeSessionId") or "").strip()
-    old_agent_name = _valid_agent_name(agent)
-
     if dry_run:
         if kind == pane_agents.CODEX:
             return RestartOutcome(
@@ -465,6 +462,7 @@ def restart_pane(
         session = pane_driver.current_session(pane, agent, kind, pid)
         if not session:
             return RestartOutcome(pane, kind.name, "skipped", "讀不到 session id，無法安全重開")
+        bridge = _bridge(kind, pid)
         return RestartOutcome(
             pane, kind.name, "dry_run",
             f"將重開：{_resume_command(kind, session, pane_agents.codex_env(pid), bridge)}",
@@ -473,14 +471,31 @@ def restart_pane(
     # 從確認身分到接回驗證都握著這一格的鎖:acg msg、交接清空、換帳號都插不進來
     try:
         with pane_driver.pane_lock(pane):
-            return _restart_locked(pane, kind, agent, pid, bridge, old_agent_name)
-    except pane_driver.PaneBusy as exc:
+            return _restart_locked(pane, kind)
+    except PaneError as exc:
         return RestartOutcome(pane, kind.name, "skipped", str(exc))
 
 
-def _restart_locked(
-    pane: str, kind: pane_agents.Kind, agent: dict, pid: int, bridge: str, agent_name: str,
-) -> RestartOutcome:
+def _bridge(kind: pane_agents.Kind, pid: int) -> str:
+    if kind != pane_agents.CLAUDE:
+        return ""
+    return str(pane_agents.claude_session_record(pid).get("bridgeSessionId") or "").strip()
+
+
+def _restart_locked(pane: str, kind: pane_agents.Kind) -> RestartOutcome:
+    # 鎖之前讀到的都可能已經變了(開了 /rc、改了名字、換了行程):在鎖裡重讀
+    agent = pane_driver.agent(pane)
+    if agent is None or agent.get("agent") != kind.name:
+        return RestartOutcome(pane, kind.name, "skipped", "窗格裡的 agent 在上鎖前換了")
+    pid = pane_agents.pane_pid(pane, kind)
+    if pid is None:
+        return RestartOutcome(pane, kind.name, "skipped", f"找不到窗格裡的 {kind.name} 行程;不重開")
+    terminal = str(pane_driver.pane_info(pane).get("terminal_id") or "")
+    if not terminal:
+        return RestartOutcome(pane, kind.name, "skipped", "讀不到窗格的終端 id;不重開")
+    bridge = _bridge(kind, pid)
+    agent_name = _valid_agent_name(agent)
+
     try:
         session = _identity(pane, agent, kind, pid)
     except PaneError as exc:
@@ -492,8 +507,11 @@ def _restart_locked(
     cenv = pane_agents.codex_env(pid) if kind == pane_agents.CODEX else {}
     try:
         printed = pane_driver.exit_agent(pane, kind, session, pid)
-    except PaneError as exc:
+    except pane_driver.ExitNotConfirmed as exc:
         return _fail(pane, kind.name, str(exc))
+    except PaneError as exc:
+        # /exit 還沒打出去就被擋下(草稿、忙碌、換了對話):這格沒被動到,只是略過
+        return RestartOutcome(pane, kind.name, "skipped", str(exc))
 
     note = ""
     if printed and not pane_driver._same(printed, session, kind.name):
@@ -509,7 +527,7 @@ def _restart_locked(
             if blocker:
                 last_error = f"{last_error}；沒有重試：{blocker}"
                 break
-        last_error = _resume_and_verify(pane, kind, session, bridge, resume_cmd, pid)
+        last_error = _resume_and_verify(pane, kind, session, bridge, resume_cmd, pid, terminal)
         if not last_error:
             _restore_agent_name(pane, agent_name)
             if note:
@@ -517,7 +535,7 @@ def _restart_locked(
             clear_failure(pane)
             return RestartOutcome(pane, kind.name, "restarted", f"已重開並驗證 session {session}")
 
-    _ensure_not_bare_shell(pane, resume_cmd, pid)
+    _ensure_not_bare_shell(pane, resume_cmd, pid, terminal)
     return _fail(pane, kind.name, f"重試後仍失敗：{last_error}{note}")
 
 

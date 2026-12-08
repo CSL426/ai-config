@@ -133,7 +133,7 @@ def test_self_pane_is_scheduled_in_background_not_exited_in_foreground(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("HERDR_PANE_ID", "w1:p9")
-    monkeypatch.delenv("HERDR_SOCKET_PATH", raising=False)
+    monkeypatch.setenv("HERDR_SOCKET_PATH", "/x.sock")
     spawned: list = []
     other_restarted: list = []
 
@@ -200,7 +200,7 @@ def test_autoupdate_restart_sessions_cli_and_nightly_integration(
 
 
 def test_run_detached_restarts_self_pane_and_frees_lock(
-    monkeypatch: pytest.MonkeyPatch,
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ran: list[tuple[str, bool, bool]] = []
 

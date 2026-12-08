@@ -240,7 +240,7 @@ def _start_helper(pane: str, terminal: str, kind: str, label: str, initial: str)
         if current.get("agent_status") == "blocked":
             raise HelperError(f"{label} [{pane}] 停在確認畫面")
         if (
-            current.get("agent") == kind and current.get("agent_status") == "idle"
+            current.get("agent") == kind and current.get("agent_status") in pane_driver.STOPPED
             and pane_agents.input_empty(_screen(pane, ansi=True), kind)
         ):
             return True
@@ -578,7 +578,8 @@ def _switch(
         ):
             quiet = 0
             return None
-        quiet = quiet + 1 if row.get("agent") == "codex" and row.get("agent_status") == "idle" else 0
+        stopped = row.get("agent") == "codex" and row.get("agent_status") in pane_driver.STOPPED
+        quiet = quiet + 1 if stopped else 0
         return pid if quiet >= pane_agents.QUIET_POLLS else None
 
     try:

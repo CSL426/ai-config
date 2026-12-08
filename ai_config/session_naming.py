@@ -178,26 +178,27 @@ def rename_now(pane: str, session: str, name: str) -> None:
     from . import handoff_restart as hr
     from . import pane_driver
 
-    agent = hr._wait_stopped(pane, hr.TURN_LIMIT)
-    kind = pane_agents.get_kind(str(agent.get("agent") or ""))
-    if kind is None:
-        raise hr.RestartError(f"窗格 {pane} 裡已經不是要取名的那段對話;沒有改名")
+    hr._wait_stopped(pane, hr.TURN_LIMIT)
+    target = herdr_name(name)
+    # 確認、打字、改 herdr 名字都在鎖裡,而且用鎖裡重讀的 agent
     with pane_driver.pane_lock(pane):
+        agent = pane_driver.agent(pane)
+        kind = pane_agents.get_kind(str((agent or {}).get("agent") or ""))
+        if agent is None or kind is None:
+            raise hr.RestartError(f"窗格 {pane} 裡已經不是要取名的那段對話;沒有改名")
         current, pid = hr.identity(pane, agent, kind)
         if not current or not hr._same(current, session, kind):
             raise hr.RestartError(f"窗格 {pane} 裡已經不是要取名的那段對話;沒有改名")
         if kind in (pane_agents.CLAUDE, pane_agents.CODEX):
             pane_driver.type_into_agent(pane, kind, session, f"/rename {name}", pid=pid)
-    target = herdr_name(name)
+        if target and not _renamed(pane_driver.call("agent", "rename", pane, target, timeout=10.0)):
+            raise hr.RestartError(f"對話名稱已改,但 herdr 沒接受窗格 {pane} 的名稱 {target}")
     if not target:
         hr.report_failure(
             COMMAND,
             f"「{name}」沒有 herdr 能用的字元(只收英文小寫、數字、_、-);對話名稱已改,窗格名稱沒動",
             notify=False,
         )
-        return
-    if not _renamed(pane_driver.call("agent", "rename", pane, target, timeout=10.0)):
-        raise hr.RestartError(f"對話名稱已改,但 herdr 沒接受窗格 {pane} 的名稱 {target}")
 
 
 COMMAND = "__session-rename"
@@ -214,8 +215,10 @@ def schedule(name: str) -> str:
     agent = hr._agent(pane)
     kind = pane_agents.get_kind(str(agent.get("agent") or ""))
     if kind == pane_agents.CODEX:
-        # Codex 只認 CODEX_THREAD_ID;herdr 給的值可能是別格的對話
-        session = pane_agents.codex_env_session().lower()
+        # Codex 只認 CODEX_THREAD_ID;herdr 給的值可能是別格的對話。
+        # 背景程序要用 /status 確認,沒有窗格裡的行程(沒有 /proc)就不排
+        has_process = pane_agents.pane_pid(pane, pane_agents.CODEX) is not None
+        session = pane_agents.codex_env_session().lower() if has_process else ""
     else:
         session = hr._session(agent, pane) if kind is not None else ""
     if kind is None or not session:
