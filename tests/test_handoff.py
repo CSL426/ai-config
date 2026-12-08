@@ -807,7 +807,7 @@ def test_a_thread_idle_for_a_week_stays_listed(notebook: Path) -> None:
 
 
 def test_the_hint_after_writing_points_at_pickup(
-    notebook: Path, capsys: pytest.CaptureFixture[str]
+    notebook: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Sessions repeat this line to the user verbatim.
 
@@ -815,6 +815,7 @@ def test_the_hint_after_writing_points_at_pickup(
     type `acg memory handoff claim '...'` when /acg pickup, or just saying
     "接著做", does the same thing.
     """
+    monkeypatch.delenv("HERDR_PANE_ID", raising=False)
     from ai_config.commands import memory_handoff
 
     assert memory_handoff._handoff(["write", "排程", "內容"]) == 0
@@ -1042,3 +1043,25 @@ def test_claim_and_done_refuse_corrupted_note(notebook: Path) -> None:
 
     with pytest.raises(ValueError, match="交接格式不正確:壞掉的線"):
         handoff.done("壞掉的線")
+
+
+def test_the_hint_points_to_restart_inside_herdr(
+    notebook: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ai_config.commands import memory_handoff
+
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:p1")
+    assert memory_handoff._handoff(["write", "線", "內容"]) == 0
+    out = capsys.readouterr().out
+    assert "memory handoff restart" in out
+    assert "/acg pickup" not in out
+
+
+def test_the_hint_keeps_pickup_outside_herdr(
+    notebook: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ai_config.commands import memory_handoff
+
+    monkeypatch.delenv("HERDR_PANE_ID", raising=False)
+    assert memory_handoff._handoff(["write", "線", "內容"]) == 0
+    assert "/acg pickup" in capsys.readouterr().out

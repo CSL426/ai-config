@@ -1,5 +1,6 @@
 """acg memory handoff: hand a work thread over, and the context reminder."""
 
+import os
 import shlex
 from pathlib import Path
 
@@ -47,7 +48,13 @@ def _handoff(rest: list[str]) -> int:
             # 接手的人用的是 /acg pickup 或一句「接著做」;這行會被 session
             # 照抄給使用者,只給指令會讓人以為得自己打。指令留著給沒有 plugin 的環境,
             # 名稱含空格時要引號,否則照著貼會被拆成多個參數
-            log_info("接手:清空對話後用 /acg pickup,或直接說「接著做」")
+            if os.environ.get("HERDR_PANE_ID", "").strip():
+                log_info(
+                    "在 herdr 窗格裡:執行 acg memory handoff restart,"
+                    "這一輪結束後會自動 /clear 並接手"
+                )
+            else:
+                log_info("接手:清空對話後用 /acg pickup,或直接說「接著做」")
             log_info(
                 f"沒有 plugin 時:{ENTRYPOINT} memory handoff claim "
                 f"{shlex.quote(note.name)}"
@@ -67,7 +74,7 @@ def _handoff(rest: list[str]) -> int:
             return 0
         if action == "name" and len(args) == 1:
             from ..handoff_restart import RestartError
-            from ..session_naming import schedule, valid
+            from ..session_naming import herdr_name, schedule, valid
 
             name = valid(args[0])
             if not name:
@@ -79,7 +86,11 @@ def _handoff(rest: list[str]) -> int:
                 log_error(str(exc))
                 return 1
             if pane:
-                log_success(f"這一輪結束後會在 herdr 窗格 {pane} 打 /rename {name},窗格也改成同一個名字")
+                log_success(f"這一輪結束後會在 herdr 窗格 {pane} 打 /rename {name}")
+                if herdr_name(name):
+                    log_info(f"herdr 窗格名稱會改成 {herdr_name(name)}(herdr 只收英文小寫、數字、_、-)")
+                else:
+                    log_warn("herdr 只收英文小寫、數字、_、-,這個名稱沒有可用的字元,窗格名稱不會改")
             else:
                 log_info(f"不在 herdr 窗格裡,沒辦法自動改名;請使用者自己打:/rename {name}")
             return 0
