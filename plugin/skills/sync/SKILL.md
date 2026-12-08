@@ -23,6 +23,6 @@ allowed-tools: Bash(acg pull:*), Bash(ai-config pull:*)
 `acg apply`,那會覆寫本機檔案,所以先問過使用者再做。共用記憶是例外,它拉下來就生效。
 
 拉取後若只要檢查或套用 Herdr，用 `acg status --category herdr` 或
-`acg apply --category herdr`。全部範圍也包含已安裝的 Herdr。
+`acg apply --category herdr`。全部範圍也包含已安裝的 Herdr（含補齊缺漏或過舊的 `claude`、`codex` 各 `CODEX_HOME`、`antigravity-cli` integration 並自動信任 Codex hook）。
 
 引數:`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

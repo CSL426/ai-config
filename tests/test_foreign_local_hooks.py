@@ -10,11 +10,22 @@ HERDR = {
         "timeout": 10,
     }],
 }
+HERDR_PS1 = {
+    "matcher": "^(startup|resume|clear|compact|fork)$",
+    "hooks": [{
+        "type": "command",
+        "command": (
+            "powershell -NoProfile -ExecutionPolicy Bypass "
+            '-File "C:\\Users\\demo\\.claude\\hooks\\herdr-agent-state.ps1" session'
+        ),
+        "timeout": 10,
+    }],
+}
 SHARED = {"hooks": [{"type": "command", "command": "echo shared", "timeout": 5}]}
 
 
 def test_gather_leaves_the_herdr_hook_out() -> None:
-    live = {"theme": "dark", "hooks": {"SessionStart": [HERDR, SHARED]}}
+    live = {"theme": "dark", "hooks": {"SessionStart": [HERDR, HERDR_PS1, SHARED]}}
 
     assert hooks.without_hooks(live) == {"theme": "dark", "hooks": {"SessionStart": [SHARED]}}
 

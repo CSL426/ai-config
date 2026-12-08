@@ -239,9 +239,19 @@ Pull still downloads the entire repository, including shared memory.
 Use `init --category herdr`, `status --category herdr` or
 `apply --category herdr` for Herdr alone. acg saves the full `config.toml` and a
 portable GitHub plugin manifest. Apply installs missing plugins, aligns their
-enabled state, and reports plugins found only on this machine. Saved machines,
-sessions, logs, and plugin-owned settings stay local. Herdr is skipped when it
-is absent from PATH. `push all` publishes Herdr settings with the other scopes.
+enabled state, reports plugins found only on this machine, and ensures Herdr
+agent integrations (`claude`, `codex`, `antigravity-cli`) are installed and
+current for every CLI installed on this machine so panes resume after a server
+restart. For Codex, acg checks and installs the integration under every local
+`CODEX_HOME` (`~/.codex` and `~/.codex-*`) and trusts the resulting hook via
+`codex_hook_trust`. Note that Codex 0.174+ shares one `app-server` daemon per
+`CODEX_HOME`, so its integration hook inherits `HERDR_PANE_ID` from the first
+pane that started the daemon; acg mitigates cross-pane session reports by
+cross-checking rollout `session_meta.cwd` against pane cwd. `status --category herdr`
+(and `status all`) lists each installed tool's integration state without mutating
+anything. Saved machines, sessions, logs, and plugin-owned settings stay local.
+Herdr is skipped when it is absent from PATH. `push all` publishes Herdr
+settings with the other scopes.
 
 ## Gotchas
 

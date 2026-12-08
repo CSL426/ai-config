@@ -12,7 +12,7 @@ acg 是跨機器、跨工具的 AI 設定管理 CLI。私人資料庫是設定�
 
 全部工具的範圍也包含已安裝的 Herdr。用 `acg status --category herdr`、
 `acg init --category herdr` 或 `acg apply --category herdr` 只處理 Herdr 的
-設定檔與 GitHub 外掛。
+設定檔、GitHub 外掛與各工具的 agent integration（`claude`、`codex` 各個 `CODEX_HOME` 及自動信任、`antigravity-cli`）。
 
 使用者的引數:`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）
 

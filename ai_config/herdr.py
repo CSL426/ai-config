@@ -22,6 +22,37 @@ _ID = re.compile(r"[A-Za-z0-9_.:][A-Za-z0-9_.:-]*")
 _GITHUB_SEGMENT = re.compile(r"[A-Za-z0-9_.-]+")
 _REF = re.compile(r"[^\x00-\x20\x7f~^:?*\[\\]+")
 _PLATFORMS = {"linux", "macos", "windows"}
+INTEGRATION_TARGETS: tuple[tuple[str, str], ...] = (
+    ("claude", "claude"),
+    ("codex", "codex"),
+    ("agy", "antigravity-cli"),
+)
+_INTEGRATION_LINE = re.compile(
+    r"^(?P<id>[a-z0-9-]+)(?:\s+\([^)]+\))?:\s+"
+    r"(?P<state>not installed|current|outdated)"
+    r"(?:\s+\((?P<version>v\d[^)]*)\))?"
+    r"(?:\s+\((?P<path>.+)\))?\s*$"
+)
+
+
+@dataclass(frozen=True)
+class IntegrationStatus:
+    tool: str
+    target: str
+    state: str
+    version: str = ""
+    path: str = ""
+    codex_home: Path | None = None
+
+    @property
+    def needs_install(self) -> bool:
+        return self.state in ("not installed", "outdated")
+
+    @property
+    def label(self) -> str:
+        if self.codex_home is not None:
+            return f"{self.target} ({self.codex_home.name})"
+        return self.target
 
 
 @dataclass(frozen=True)
@@ -70,6 +101,7 @@ class Apply:
     actions: tuple[PluginAction, ...]
     notes: tuple[str, ...]
     conflicts: bool
+    integrations: tuple[IntegrationStatus, ...] = ()
 
     @property
     def writes_config(self) -> bool:
@@ -268,16 +300,128 @@ def gather() -> None:
     log_success("Gathered Herdr settings")
 
 
+def _installed_tools() -> list[str]:
+    from . import claude_plugin
+
+    detectors = {
+        "claude": claude_plugin.claude_binary,
+        "codex": claude_plugin.codex_binary,
+        "agy": claude_plugin.agy_binary,
+    }
+    return [tool for tool, _target in INTEGRATION_TARGETS if detectors[tool]() is not None]
+
+
+def _codex_homes() -> list[Path]:
+    from . import remember_hosts
+
+    return remember_hosts.codex_homes()
+
+
+def _integration_env(codex_home: Path | None = None) -> dict[str, str]:
+    env = os.environ.copy()
+    env.pop("CODEX_HOME", None)
+    if codex_home is not None:
+        env["CODEX_HOME"] = str(codex_home)
+    return env
+
+
+def parse_integration_status(output: str) -> dict[str, tuple[str, str, str]]:
+    """Parse `herdr integration status` stdout into `{target: (state, version, path)}`."""
+    parsed: dict[str, tuple[str, str, str]] = {}
+    for line in output.splitlines():
+        match = _INTEGRATION_LINE.match(line.strip())
+        if not match:
+            continue
+        parsed[match.group("id")] = (
+            match.group("state"),
+            (match.group("version") or "").strip(),
+            (match.group("path") or "").strip(),
+        )
+    return parsed
+
+
+def _query_integration_status(
+    herdr: Herdr, *, codex_home: Path | None = None,
+) -> dict[str, tuple[str, str, str]] | None:
+    try:
+        result = herdr.run(
+            "integration", "status", timeout=15, env=_integration_env(codex_home),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode:
+        return None
+    return parse_integration_status(result.stdout)
+
+
+def integration_statuses(herdr: Herdr) -> list[IntegrationStatus]:
+    """Read-only Herdr integration status for installed tools (and every local CODEX_HOME)."""
+    installed = set(_installed_tools())
+    if not installed:
+        return []
+    base = _query_integration_status(herdr)
+    if base is None:
+        return []
+    statuses: list[IntegrationStatus] = []
+    for tool, target in INTEGRATION_TARGETS:
+        if tool not in installed:
+            continue
+        if tool == "codex":
+            for home in _codex_homes():
+                per_home = _query_integration_status(herdr, codex_home=home)
+                if per_home is None or target not in per_home:
+                    continue
+                state, version, path = per_home[target]
+                statuses.append(IntegrationStatus(
+                    tool=tool, target=target, state=state,
+                    version=version, path=path, codex_home=home,
+                ))
+            continue
+        if target not in base:
+            continue
+        state, version, path = base[target]
+        statuses.append(IntegrationStatus(
+            tool=tool, target=target, state=state, version=version, path=path,
+        ))
+    return statuses
+
+
+def _approve_codex_integrations(updated_homes: list[Path]) -> None:
+    """Trust freshly installed/updated Herdr integration hooks in each affected Codex home."""
+    from . import codex_hook_trust
+    from .memory_paths import assert_plain_path
+
+    all_homes = _codex_homes()
+    for home in updated_homes:
+        hooks_path = home / "hooks.json"
+        if not hooks_path.is_file():
+            continue
+        try:
+            assert_plain_path(hooks_path, directory=False)
+            raw = hooks_path.read_bytes()
+            document = json.loads(raw)
+            if not isinstance(document, dict):
+                raise TypeError("hooks.json 格式不正確")
+            selected = codex_hook_trust.candidates(home.absolute(), document, {})
+            codex_hook_trust.approve(hooks_path, raw, selected, all_homes)
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            log_warn(f"Codex ({home.name}) 無法自動信任 Herdr integration hook:{exc}")
+
+
 def plan() -> Apply | None:
     config_path, manifest_path = repo_files()
-    if not (os.path.lexists(config_path) or os.path.lexists(manifest_path)):
-        return None
+    has_repo_files = os.path.lexists(config_path) or os.path.lexists(manifest_path)
     herdr = discover()
     if herdr is None:
         return None
-    new_config = read_config(config_path)
+    pending_integrations = tuple(
+        item for item in integration_statuses(herdr) if item.needs_install
+    )
+    if not has_repo_files and not pending_integrations:
+        return None
+    new_config = read_config(config_path) if has_repo_files else None
     old_config = read_config(herdr.config) if new_config is not None else None
-    desired = read_manifest(manifest_path)
+    desired = read_manifest(manifest_path) if has_repo_files else {}
     installed = read_registry(herdr.registry) if desired or manifest_path.is_file() else {}
     notes = [
         f"Herdr plugin {name}: only on this machine"
@@ -301,7 +445,7 @@ def plan() -> Apply | None:
             if local.enabled != plugin.enabled:
                 actions.append(PluginAction(plugin, install=False))
     return Apply(herdr, config_path, manifest_path, old_config, new_config,
-                 tuple(actions), tuple(notes), conflicts)
+                 tuple(actions), tuple(notes), conflicts, pending_integrations)
 
 
 def write_config(change: Apply) -> None:
@@ -314,14 +458,18 @@ def write_config(change: Apply) -> None:
     log_success("Applied Herdr config.toml")
 
 
-def _run_action(herdr: Herdr, description: str, *args: str, timeout: int = 15) -> bool:
+def _run_action(
+    herdr: Herdr, description: str, *args: str, timeout: int = 15, env=None,
+) -> bool:
     try:
-        result = herdr.run(*args, timeout=timeout)
+        result = herdr.run(*args, timeout=timeout, env=env)
     except (OSError, subprocess.SubprocessError) as exc:
         log_warn(f"Herdr {description} failed ({type(exc).__name__})")
         return False
     if result.returncode:
-        log_warn(f"Herdr {description} failed (exit {result.returncode})")
+        detail = (result.stderr or "").strip().splitlines()
+        hint = f": {detail[-1][:160]}" if detail else ""
+        log_warn(f"Herdr {description} failed (exit {result.returncode}){hint}")
         return False
     return True
 
@@ -369,4 +517,19 @@ def finish(change: Apply) -> bool:
             else:
                 log_info("Herdr plugin enable/disable requires a running Herdr server")
                 ok = False
+    codex_updated: list[Path] = []
+    for item in change.integrations:
+        env = _integration_env(item.codex_home)
+        if _run_action(
+            change.herdr, f"integration {item.label} install",
+            "integration", "install", item.target, timeout=60, env=env,
+        ):
+            verb = "Updated" if item.state == "outdated" else "Installed"
+            log_success(f"{verb} Herdr integration {item.label}")
+            if item.tool == "codex" and item.codex_home is not None:
+                codex_updated.append(item.codex_home)
+        else:
+            ok = False
+    if codex_updated:
+        _approve_codex_integrations(codex_updated)
     return ok

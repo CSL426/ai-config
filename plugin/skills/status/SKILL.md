@@ -10,7 +10,7 @@ allowed-tools: Bash(acg status:*), Bash(ai-config status:*)
 
 執行 `acg status [claude|codex|agy|all]`,沒指定工具就不帶。
 只看 Herdr 時執行 `acg status --category herdr`。全部範圍也會檢查已安裝的 Herdr，
-其中只在本機的外掛會列出並保留。
+包含 `config.toml`、外掛（只在本機的會列出並保留），以及本機已裝工具（`claude`、`codex` 各個 `CODEX_HOME`、`antigravity-cli`）的 Herdr agent integration 狀態。
 
 把差異整理給使用者看,分成三類:只在本機的、只在資料庫的、兩邊都有但內容不同的。
 

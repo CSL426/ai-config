@@ -390,6 +390,21 @@ def _add_herdr_preview(change: herdr.Apply, temporary: Path, before: dict,
             "physical_target": None, "shared": False,
             "reason": f"安裝外掛並{enabled}" if action.install else f"{enabled}外掛",
         })
+    for item in change.integrations:
+        updating = item.state == "outdated"
+        detail = f" ({item.version})" if item.version else ""
+        changes.append({
+            "category": "herdr", "tool": "herdr",
+            "operation": "modify" if updating else "create",
+            "source": f"herdr:integration:{item.target}",
+            "destination": f"herdr/integrations/{item.label}",
+            "physical_target": item.path or None, "shared": False,
+            "reason": (
+                f"更新 Herdr integration{detail}"
+                if updating
+                else "安裝 Herdr integration（重開機後自動接回對話）"
+            ),
+        })
 
 
 def _same_place(left: Path, right: Path) -> bool:
