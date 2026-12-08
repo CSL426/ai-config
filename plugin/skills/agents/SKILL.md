@@ -1,9 +1,9 @@
 ---
 name: agents
-description: 管理本機 herdr 窗格裡的 Claude、Codex、Antigravity：列出版本與狀態、工具更新後安全重開舊版窗格、招小弟派工，或在 Codex 額度用完時切換帳號
-argument-hint: '[list | restart <窗格> | restart --stale [--dry-run] | spawn | send | close | switch-account]'
+description: 管理本機 herdr 窗格裡的 Claude、Codex、Antigravity：列出版本與狀態、工具更新後安全重開舊版窗格、招小弟派工、封存拋棄式 Codex 對話，或在 Codex 額度用完時切換帳號
+argument-hint: '[list | restart <窗格> | restart --stale [--dry-run] | spawn | send | close | switch-account | tidy [--dry-run | --yes]]'
 disable-model-invocation: true
-allowed-tools: Bash(acg agents list), Bash(ai-config agents list), Bash(acg agents restart:*), Bash(ai-config agents restart:*)
+allowed-tools: Bash(acg agents list), Bash(ai-config agents list), Bash(acg agents restart:*), Bash(ai-config agents restart:*), Bash(acg agents tidy), Bash(acg agents tidy --dry-run), Bash(ai-config agents tidy), Bash(ai-config agents tidy --dry-run)
 ---
 
 # agents：本機 herdr 窗格裡的 agent
@@ -46,8 +46,18 @@ acg agents restart <窗格>
    任務標籤最多 12 字。省略 `--name` 時，`--brief` 取交辦檔檔名。啟動失敗會關閉剛建立的窗格。
 3. 沿用的幫手若已獲使用者授權接收老大派工，用 `acg msg send <幫手窗格> "<任務>"`。需要直接在空白輸入框送出文字時用 `acg agents send <幫手窗格> "<文字>"`，它會連同任務更新 acg 建立的窗格標籤。遇到 Codex 的 Hooks need review，請使用者審查。
 4. 幫手完成後用 `acg msg send <老大窗格> "<結果、驗證與未確認事項>"` 回報。老大讀 diff、重跑驗證、確認發現後才收下結果。
-5. 用 `acg agents close <幫手窗格>` 關閉這個流程建立的窗格。移除 worktree 前，確認所有 herdr 窗格的工作目錄都已離開它。
+5. 用 `acg agents close <幫手窗格>` 關閉這個流程建立的窗格。可從 rollout 驗證的 Codex thread 會在窗格關閉後封存。移除 worktree 前，確認所有 herdr 窗格的工作目錄都已離開它。
 
 Codex 顯示額度用完且本機有另一個帳號時，用 `acg agents switch-account <窗格>`。它依 keepalive 的用量紀錄選帳號，等舊的 Codex 離開，在同一窗格接回原 thread，再確認 ID。
+
+## 封存拋棄式 Codex 對話
+
+```
+acg agents tidy
+acg agents tidy --dry-run
+acg agents tidy --yes
+```
+
+前兩個指令只預覽。加 `--yes` 才會跨本機 Codex home 封存從暫存目錄或已移除的 `.worktree/<名稱>` 啟動的對話。正在使用的 thread 會略過，每個 ID 最多封存一次。需要 Codex 0.174 以上，可用原封存帳號的 `codex unarchive <id>` 還原。
 
 引數：`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

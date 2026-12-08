@@ -51,6 +51,11 @@ def test_bash_completion_commands(executable: str) -> None:
     assert _bash_candidates([executable, "st"]) == ["status"]
 
 
+def test_bash_agents_tidy_completion() -> None:
+    assert _bash_candidates(["acg", "agents", "ti"]) == ["tidy"]
+    assert _bash_candidates(["acg", "agents", "tidy", "--"]) == ["--dry-run", "--yes"]
+
+
 def test_bash_handoff_reminder_completion() -> None:
     assert _bash_candidates(["acg", "memory", "hand"]) == ["handoff"]
     assert _bash_candidates(["acg", "memory", "handoff", "rem"]) == ["remind"]
