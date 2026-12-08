@@ -522,3 +522,47 @@ def test_restart_restores_herdr_agent_name_after_exit(fake: pane_fake.FakeHerdr)
 
     assert outcome.status == "restarted", outcome.detail
     assert pane.name == "model-eval-benchmark-1"
+
+
+def test_restart_claude_forces_rc_when_rc_autostart_enabled(
+    fake: pane_fake.FakeHerdr, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import rc_autostart
+
+    data_dir = tmp_path / "data"
+    (data_dir / "claude").mkdir(parents=True)
+    rc_autostart.set_enabled(True, data_dir)
+    monkeypatch.setattr(rc_autostart, "enabled", lambda d=None: True)
+
+    pane = fake.add("w1:p1", kind="claude", real="cl-norc", session="cl-norc")
+
+    dry = agents_restart.restart_pane("w1:p1", dry_run=True)
+    assert dry.status == "dry_run"
+    assert "claude -r cl-norc --rc" in dry.detail
+
+    outcome = agents_restart.restart_pane("w1:p1")
+    assert outcome.status == "restarted", outcome.detail
+    assert fake.typed_lines("w1:p1") == ["/exit", "claude -r cl-norc --rc"]
+    assert pane.bridge
+
+
+def test_restart_claude_fails_if_forced_rc_does_not_establish_bridge(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import rc_autostart
+
+    monkeypatch.setattr(rc_autostart, "enabled", lambda d=None: True)
+    fake.add("w1:p1", kind="claude", real="cl-failrc", session="cl-failrc")
+
+    def submit_no_bridge(target: pane_fake.Pane, line: str) -> bool:
+        if line.startswith("claude -r "):
+            pane_fake.default_submit(fake, target, line)
+            target.bridge = ""  # simulate --rc failing to connect
+            return True
+        return False
+
+    fake.on_submit = submit_no_bridge
+    outcome = agents_restart.restart_pane("w1:p1")
+    assert outcome.status == "failed"
+    assert "未取得 bridgeSessionId" in outcome.detail
+    assert "remote-control is active" in outcome.detail

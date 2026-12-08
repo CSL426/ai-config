@@ -42,6 +42,7 @@ project, status, pull, push, and sync.
 | `keepalive <status\\|enable [HH:MM ...]\\|disable\\|send> [tool]` | anchor this machine's usage window for claude, codex or agy; off by default, settings stay local |
 | `autoupdate <status\\|enable [hour]\\|disable\\|run\\|restart-sessions [status\\|enable\\|disable]>` | update acg, Claude Code, Codex, Antigravity and herdr nightly, before the memory push; off by default; `restart-sessions` optionally runs `agents restart --stale` afterwards |
 | `agents list \\| restart (<pane> \\| --stale) [--dry-run]` | list local herdr panes running claude/codex/agy with versions and staleness, or safely restart idle panes in place while preserving sessions |
+| `agents rc [status\\|enable\\|disable]` | auto-enable Claude Remote Control inside herdr panes (default off; synced via `claude/remote-control.json` as `remote_control: always`) |
 | `autoupdate tidy [status\\|enable\\|disable]` | control nightly archiving of unused disposable Codex threads inactive for over 24 hours; on by default |
 | `agents tidy [--dry-run \\| --yes]` | preview or archive unused Codex threads from temporary directories and removed worktrees across local Codex homes |
 | `repos <list\\|add <path>\\|remove <path>\\|sync [path]>` | git repos this machine commits, rebases and pushes every night on the nightly schedule; the list is per machine |
@@ -419,11 +420,12 @@ in place while keeping the same conversation. Each target must stay `idle`
 for two consecutive checks and have an empty input box (working, blocked, and
 draft-holding panes are skipped and listed). acg types `/exit`, waits until
 the shell returns, then types the per-kind resume command (`claude -r <id>`
-plus `--rc` when the old session record carried `bridgeSessionId`; Codex
+plus `--rc` when the old session record carried `bridgeSessionId` or when
+`agents rc` is enabled; Codex
 `CODEX_HOME=... CODEX_SQLITE_HOME=... command codex resume <id>`; Antigravity
 `agy --conversation=<id>`) and verifies that the session id matches (and for
-Claude `--rc`, that `bridgeSessionId` matches and `remote-control is active`
-appears on screen) and status settles to `idle`. On failure it retries once;
+Claude `--rc`, that `bridgeSessionId` matches or is established and
+`remote-control is active` appears on screen) and status settles to `idle`. On failure it retries once;
 if still failing it logs to the hook log, shows a herdr notification, records
 a SessionStart reminder, and never leaves a bare shell behind. If a target is
 the caller's own pane (`HERDR_PANE_ID`), it detaches into a background worker
@@ -441,6 +443,19 @@ only while the rest of the run's time budget covers its worst case, so the
 nightly timeout never stops a restart between `/exit` and the resume.
 Without `/proc` (native Windows) panes are not restarted: the process, its
 account and its remote-control state cannot be confirmed.
+
+`{entrypoint} agents rc [status|enable|disable]` controls automatic Remote
+Control for Claude Code inside herdr panes (off by default). The preference is
+stored in the data repository's `claude/remote-control.json`
+(`{{"remote_control": "always"}}`), so `push claude` carries it across machines
+without touching Claude's live `~/.claude.json`. When enabled, Claude's
+`SessionStart` hook (`memory-entry`) checks `~/.claude/sessions/<pid>.json` for
+`bridgeSessionId` inside herdr panes (`HERDR_PANE_ID`); if absent, acg spawns a
+detached `pane_driver` job (at most once per pane instance) that waits for the
+turn to finish and the input box to be empty, types `/remote-control`, and
+verifies `remote-control is active` (reporting failures via hook log and herdr
+notification). `{entrypoint} agents restart` also passes `--rc` unconditionally
+for Claude panes while this setting is enabled.
 
 ## Keeping other git repositories in step
 

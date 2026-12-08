@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from . import handoff_restart as hr
-from . import pane_agents, pane_driver, paths
+from . import pane_agents, pane_driver, paths, rc_autostart
 from .pane_driver import PaneError
 
 COMMAND = "__agents-restart"
@@ -297,7 +297,7 @@ def _check_quiet_idle(pane: str, *, wait_for_idle: bool) -> "tuple[dict | None, 
 
 
 def _verify_claude_rc(pane: str, old_bridge: str, timeout: float = RC_TIMEOUT) -> str:
-    """Verify new Claude RC keeps `old_bridge` and displays `remote-control is active`."""
+    """Verify new Claude RC keeps `old_bridge` (or gets a new one when forced) and shows active."""
     from . import messaging
 
     deadline = time.monotonic() + timeout
@@ -307,14 +307,18 @@ def _verify_claude_rc(pane: str, old_bridge: str, timeout: float = RC_TIMEOUT) -
         new_bridge = str(record.get("bridgeSessionId") or "").strip()
         shown = pane_driver.text("pane", "read", "--source", "visible", "--format", "ansi", pane)
         has_banner = _RC_ACTIVE_MARKER in messaging._strip_ansi(shown).lower()
-        if new_bridge == old_bridge and has_banner:
+        bridge_ok = (new_bridge == old_bridge) if old_bridge else bool(new_bridge)
+        if bridge_ok and has_banner:
             return ""
         if time.monotonic() >= deadline:
             reasons: list[str] = []
-            if new_bridge != old_bridge:
-                reasons.append(
-                    f"bridgeSessionId 不符（預期 {old_bridge}，實際 {new_bridge or '無'}）"
-                )
+            if not bridge_ok:
+                if old_bridge:
+                    reasons.append(
+                        f"bridgeSessionId 不符（預期 {old_bridge}，實際 {new_bridge or '無'}）"
+                    )
+                else:
+                    reasons.append("未取得 bridgeSessionId")
             if not has_banner:
                 reasons.append(f"畫面未出現 {_RC_ACTIVE_MARKER!r}")
             return "；".join(reasons)
@@ -328,7 +332,9 @@ def _identity(pane: str, agent: dict, kind: pane_agents.Kind, pid: int) -> str:
     return pane_driver.current_session(pane, agent, kind, pid)
 
 
-def _resume_command(kind: pane_agents.Kind, session: str, cenv: dict, bridge: str) -> str:
+def _resume_command(
+    kind: pane_agents.Kind, session: str, cenv: dict, bridge: str, *, force_rc: bool = False,
+) -> str:
     """The command that resumes `session`; `cenv` is the Codex environment read before exit."""
     if kind == pane_agents.CODEX:
         # 沒設 CODEX_HOME 的 Codex 用的是預設目錄:寫明,接回時才不會被 shell 函式換成別的帳號
@@ -338,13 +344,13 @@ def _resume_command(kind: pane_agents.Kind, session: str, cenv: dict, bridge: st
             sqlite_home=cenv.get("CODEX_SQLITE_HOME", ""),
         )
     if kind == pane_agents.CLAUDE:
-        return kind.resume_command(session, rc=bool(bridge))
+        return kind.resume_command(session, rc=bool(bridge) or force_rc)
     return kind.resume_command(session)
 
 
 def _resume_and_verify(
     pane: str, kind: pane_agents.Kind, session: str, bridge: str, resume_cmd: str,
-    old_pid: int, terminal: str,
+    old_pid: int, terminal: str, *, force_rc: bool = False,
 ) -> str:
     """Type the resume command at the shell and verify; '' on success or the reason."""
     try:
@@ -363,7 +369,7 @@ def _resume_and_verify(
         return str(exc)
     if not pane_driver._same(now, session, kind.name):
         return f"重開後 session id 不符（預期 {session}，實際 {now or '無'}）"
-    if kind == pane_agents.CLAUDE and bridge:
+    if kind == pane_agents.CLAUDE and (bridge or force_rc):
         rc_err = _verify_claude_rc(pane, bridge)
         if rc_err:
             return rc_err
@@ -463,9 +469,10 @@ def restart_pane(
         if not session:
             return RestartOutcome(pane, kind.name, "skipped", "讀不到 session id，無法安全重開")
         bridge = _bridge(kind, pid)
+        force_rc = kind == pane_agents.CLAUDE and rc_autostart.enabled()
         return RestartOutcome(
             pane, kind.name, "dry_run",
-            f"將重開：{_resume_command(kind, session, pane_agents.codex_env(pid), bridge)}",
+            f"將重開：{_resume_command(kind, session, pane_agents.codex_env(pid), bridge, force_rc=force_rc)}",
         )
 
     # 從確認身分到接回驗證都握著這一格的鎖:acg msg、交接清空、換帳號都插不進來
@@ -494,6 +501,7 @@ def _restart_locked(pane: str, kind: pane_agents.Kind) -> RestartOutcome:
     if not terminal:
         return RestartOutcome(pane, kind.name, "skipped", "讀不到窗格的終端 id;不重開")
     bridge = _bridge(kind, pid)
+    force_rc = kind == pane_agents.CLAUDE and rc_autostart.enabled()
     agent_name = _valid_agent_name(agent)
 
     try:
@@ -518,7 +526,7 @@ def _restart_locked(pane: str, kind: pane_agents.Kind) -> RestartOutcome:
         # /status 之後對話又變了:接回離開的那個行程真正在跑的對話
         note = f"；退出前 /status 是 {session}，離開時 Codex 印出 {printed}，已接回後者"
         session = printed
-    resume_cmd = _resume_command(kind, session, cenv, bridge)
+    resume_cmd = _resume_command(kind, session, cenv, bridge, force_rc=force_rc)
 
     last_error = ""
     for attempt in range(2):
@@ -527,7 +535,9 @@ def _restart_locked(pane: str, kind: pane_agents.Kind) -> RestartOutcome:
             if blocker:
                 last_error = f"{last_error}；沒有重試：{blocker}"
                 break
-        last_error = _resume_and_verify(pane, kind, session, bridge, resume_cmd, pid, terminal)
+        last_error = _resume_and_verify(
+            pane, kind, session, bridge, resume_cmd, pid, terminal, force_rc=force_rc,
+        )
         if not last_error:
             _restore_agent_name(pane, agent_name)
             if note:
