@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -137,8 +138,21 @@ def _herdr_script(home: Path, event: str, matcher: str | None, entry: dict) -> P
     return None
 
 
-def candidates(home: Path, document: dict, projected: dict) -> list[Candidate]:
-    """Match exact generated handlers, or the literal Herdr integration command and header."""
+def _expected_script_bytes(herdr_scripts: Mapping[Path, bytes], script: Path) -> bytes | None:
+    for expected_path, expected_bytes in herdr_scripts.items():
+        if _same_path(expected_path, script):
+            return expected_bytes
+    return None
+
+
+def candidates(
+    home: Path,
+    document: dict,
+    projected: dict,
+    *,
+    herdr_scripts: Mapping[Path, bytes] | None = None,
+) -> list[Candidate]:
+    """Match exact generated handlers, or freshly installed Herdr integration scripts."""
     found = []
     events = document.get("hooks")
     if not isinstance(events, dict):
@@ -155,14 +169,22 @@ def candidates(home: Path, document: dict, projected: dict) -> list[Candidate]:
                 if expected == (matcher, entry):
                     found.append(Candidate(event, group, index, matcher, entry))
                     continue
+                if not herdr_scripts:
+                    continue
                 script = _herdr_script(home, event, matcher, entry)
                 if script is None:
+                    continue
+                expected_bytes = _expected_script_bytes(herdr_scripts, script)
+                if expected_bytes is None:
                     continue
                 try:
                     assert_plain_path(script, directory=False)
                     content = script.read_bytes()
                 except (OSError, RuntimeError):
                     log_warn(f"Codex ({home.name}) 無法驗證 Herdr integration hook 的腳本")
+                    continue
+                if content != expected_bytes:
+                    log_warn(f"Codex ({home.name}) Herdr integration hook 的腳本內容與剛安裝的版本不符")
                     continue
                 header = content[:4096].splitlines()[:12]
                 if b"# installed by herdr" in header and b"# HERDR_INTEGRATION_ID=codex" in header:
@@ -237,11 +259,19 @@ def _approve(rpc: _AppServer, cwd: Path, hooks_path: Path, hooks_bytes: bytes,
             log_warn(f"Codex ({home.name}) hook 來源或內容不符:{candidate.key_tail()}。可用 /hooks 檢查。")
             continue
         row = matches[0]
-        if row.get("trustStatus") == "trusted":
+        trust_status = row.get("trustStatus")
+        if trust_status == "trusted":
             continue
+        if candidate.script is not None and trust_status == "modified":
+            log_warn(
+                f"Codex ({home.name}) 第三方腳本 hook 狀態為 modified，不自動信任:"
+                f"{candidate.key_tail()}。可用 /hooks 檢查。"
+            )
+            continue
+        allowed_statuses = ("untrusted",) if candidate.script is not None else ("untrusted", "modified")
         current_hash = row.get("currentHash")
         if (not isinstance(current_hash, str) or not _HASH.fullmatch(current_hash)
-                or row.get("trustStatus") not in ("untrusted", "modified")):
+                or trust_status not in allowed_statuses):
             log_warn(f"Codex ({home.name}) hook 信任狀態或雜湊不符:{candidate.key_tail()}")
             continue
         updates[row["key"]] = {"trusted_hash": current_hash}

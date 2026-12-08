@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from . import memory_paths
+from .review import strip_extended_prefix
 from .safety import is_reparse_point
 
 REPOSITORY = "Digital-Process-Tools/claude-remember"
@@ -128,7 +129,12 @@ def _version(path: Path) -> str:
 
 
 def managed_source(root: Path, path: Path) -> bool:
-    return path.is_absolute() and path.parent == root and _DIGEST_NAME.fullmatch(path.name) is not None
+    normalized = Path(strip_extended_prefix(str(path)))
+    if not normalized.is_absolute() or _DIGEST_NAME.fullmatch(normalized.name) is None:
+        return False
+    left = os.path.normcase(os.path.abspath(normalized.parent))
+    right = os.path.normcase(os.path.abspath(strip_extended_prefix(str(root))))
+    return left == right
 
 
 def installed_matches(path: Path, snapshot: Snapshot) -> bool:
@@ -175,8 +181,8 @@ def prepare(root: Path) -> Snapshot:
                 path.rename(previous)
             try:
                 staged.rename(path)
-            except OSError:
-                if previous.exists():
+            except BaseException:
+                if previous.exists() and not path.exists():
                     previous.rename(path)
                 raise
         memory_paths._write_text_atomic(marker, json.dumps({"commit": COMMIT, "digest": digest}) + "\n")

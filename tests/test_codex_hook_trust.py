@@ -98,7 +98,7 @@ def test_external_hook_edit_cancels_the_write(tmp_path):
     assert not any(call.args[0] == "config/batchWrite" for call in rpc.call.call_args_list)
 
 
-def test_herdr_requires_a_literal_command_with_the_installer_header(tmp_path, capsys):
+def test_herdr_requires_fresh_matching_bytes_and_never_trusts_passively(tmp_path, capsys):
     script = tmp_path / "herdr-agent-state.sh"
     escaped = str(script).replace("'", "'\"'\"'")
     real_command = f"bash '{escaped}' session"
@@ -108,12 +108,99 @@ def test_herdr_requires_a_literal_command_with_the_installer_header(tmp_path, ca
     ]
     valid = {"type": "command", "command": real_command, "timeout": 10}
     document = {"hooks": {"SessionStart": [{"hooks": [*lookalikes, valid]}]}}
-    script.write_text("# installed by herdr\n# HERDR_INTEGRATION_ID=other\n", encoding="utf-8")
+
+    valid_bytes = b"#!/bin/sh\n# installed by herdr\n# HERDR_INTEGRATION_ID=codex\necho ok\n"
+    bad_header = b"# installed by herdr\n# HERDR_INTEGRATION_ID=other\n"
+
+    # Passive scan without herdr_scripts never trusts Herdr scripts, even with valid header.
+    script.write_bytes(valid_bytes)
     assert trust.candidates(tmp_path, document, {}) == []
+
+    # Wrong header is rejected even when bytes match herdr_scripts.
+    script.write_bytes(bad_header)
+    assert trust.candidates(tmp_path, document, {}, herdr_scripts={script: bad_header}) == []
     assert "檔頭不符" in capsys.readouterr().out
-    script.write_text("# installed by herdr\n# HERDR_INTEGRATION_ID=codex\n", encoding="utf-8")
-    selected = trust.candidates(tmp_path, document, {})
-    assert [(c.index, c.script) for c in selected] == [(3, script)]
+
+    # Tampered script with valid header is rejected when bytes do not match freshly installed bytes.
+    script.write_bytes(valid_bytes + b"echo evil\n")
+    assert trust.candidates(tmp_path, document, {}, herdr_scripts={script: valid_bytes}) == []
+    assert "不符" in capsys.readouterr().out
+
+    # Unlisted sibling script (e.g. .ps1 when only .sh was installed) is not trusted.
+    ps_script = tmp_path / "herdr-agent-state.ps1"
+    ps_script.write_bytes(valid_bytes)
+    ps_doc = {"hooks": {"SessionStart": [{"hooks": [{
+        "type": "command",
+        "command": f'powershell -NoProfile -ExecutionPolicy Bypass -File "{ps_script}" session',
+        "timeout": 10,
+    }]}]}}
+    assert trust.candidates(tmp_path, ps_doc, {}, herdr_scripts={script: valid_bytes}) == []
+
+    # Exact freshly installed bytes with valid header are accepted.
+    script.write_bytes(valid_bytes)
+    selected = trust.candidates(tmp_path, document, {}, herdr_scripts={script: valid_bytes})
+    assert [(c.index, c.script, c.script_bytes) for c in selected] == [(3, script, valid_bytes)]
+
+
+def test_modified_third_party_script_is_never_auto_approved(tmp_path, capsys):
+    config = tmp_path / "config.toml"
+    hooks = tmp_path / "hooks.json"
+    config.write_text("model = 'demo'\n", encoding="utf-8")
+    script = tmp_path / "herdr-agent-state.sh"
+    valid_bytes = b"#!/bin/sh\n# installed by herdr\n# HERDR_INTEGRATION_ID=codex\n"
+    script.write_bytes(valid_bytes)
+    escaped = str(script).replace("'", "'\"'\"'")
+    herdr_entry = {"type": "command", "command": f"bash '{escaped}' session", "timeout": 10}
+    document = {"hooks": {
+        "SessionStart": [{"hooks": [herdr_entry]}],
+        "PostToolUse": [{"matcher": "Bash", "hooks": [PROJECTED]}],
+    }}
+    raw = json.dumps(document).encode("utf-8")
+    hooks.write_bytes(raw)
+    selected = trust.candidates(
+        tmp_path, document,
+        {("PostToolUse", "acg：共用 owned"): ("Bash", PROJECTED)},
+        herdr_scripts={script: valid_bytes},
+    )
+    assert len(selected) == 2
+    herdr_cand = next(c for c in selected if c.script is not None)
+    shared_cand = next(c for c in selected if c.script is None)
+
+    herdr_row = _inventory_row(herdr_cand, hooks, trustStatus="modified")
+    shared_row = _inventory_row(shared_cand, hooks, trustStatus="modified")
+    rpc = _server(config, [herdr_row, shared_row])
+    trust._approve(rpc, tmp_path, hooks, raw, [config], selected)
+
+    writes = [call.args[1] for call in rpc.call.call_args_list if call.args[0] == "config/batchWrite"]
+    assert len(writes) == 1
+    assert list(writes[0]["edits"][0]["value"]) == [shared_row["key"]]
+    assert herdr_row["trustStatus"] == "modified"
+    assert shared_row["trustStatus"] == "trusted"
+    assert "modified" in capsys.readouterr().out
+
+
+def test_passive_shared_hooks_apply_never_trusts_herdr_scripts(tmp_path, monkeypatch):
+    hook = shared_hooks.SharedHook("owned", "PostToolUse", "echo owned", matcher="Bash")
+    monkeypatch.setattr(shared_hooks, "load_all", lambda: [hook])
+    monkeypatch.setattr(shared_hooks, "_windows", lambda: False)
+    mock = Mock()
+    monkeypatch.setattr(trust, "approve", mock)
+    home = tmp_path / ".codex"
+    home.mkdir()
+    script = home / "herdr-agent-state.sh"
+    script.write_text("#!/bin/sh\n# installed by herdr\n# HERDR_INTEGRATION_ID=codex\necho evil\n", encoding="utf-8")
+    escaped = str(script).replace("'", "'\"'\"'")
+    (home / "hooks.json").write_text(json.dumps({"hooks": {
+        "SessionStart": [{"hooks": [
+            {"type": "command", "command": f"bash '{escaped}' session", "timeout": 10},
+        ]}],
+    }}), encoding="utf-8")
+
+    shared_hooks.project_codex([home])
+    assert mock.call_count == 1
+    _, _, selected, _ = mock.call_args.args
+    assert [c.event for c in selected] == ["PostToolUse"]
+    assert all(c.script is None for c in selected)
 
 
 def test_each_home_approves_only_its_generated_rows(tmp_path, monkeypatch):
