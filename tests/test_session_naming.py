@@ -127,3 +127,69 @@ def test_claude_codes_default_display_name_counts_as_unnamed(sessions: dict) -> 
     assert session_naming.chosen_name({"name": "proj-46", "cwd": "/w/proj"}) == ""
     assert session_naming.chosen_name({"name": "proj-main", "cwd": "/w/proj"}) == "proj-main"
     assert "proj-main" in session_naming.nudge(_prompt("s1"))
+
+
+@pytest.mark.parametrize(("name", "expected"), [
+    ("Vman-main", "vman-main"), ("GUI 改版", "gui"), ("記憶改善", ""),
+    ("1-proj", "proj"), ("a  b__c", "a-b__c"), ("x" * 40, "x" * 32), ("---", ""),
+])
+def test_herdr_gets_a_name_it_accepts(name: str, expected: str) -> None:
+    assert session_naming.herdr_name(name) == expected
+
+
+def _rename_pane(monkeypatch: pytest.MonkeyPatch, answer: "dict | None") -> list:
+    states = iter([{"agent": "claude", "agent_status": s, "agent_session": {"value": "s1"}}
+                   for s in ("idle", "idle", "idle")])
+    monkeypatch.setattr(hr, "_agent", lambda pane: next(states))
+    monkeypatch.setattr(hr, "POLL_SECONDS", 0.0)
+    monkeypatch.setattr(hr.time, "sleep", lambda s: None)
+    monkeypatch.setattr(messaging, "_herdr_text", lambda *a: "❯\n")
+    monkeypatch.setattr(hr, "_run", lambda *a: (0, ""))
+    renamed: list = []
+    monkeypatch.setattr(messaging, "_herdr", lambda *a, timeout=10.0: renamed.append(a) or answer)
+    return renamed
+
+
+def test_the_pane_gets_the_derived_name_while_claude_keeps_the_chosen_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    typed: list = []
+    renamed = _rename_pane(monkeypatch, {"result": {}})
+    monkeypatch.setattr(hr, "_run", lambda *a: typed.append(a) or (0, ""))
+    session_naming.rename_now("w1:p1", "s1", "GUI 改版")
+    assert ("pane", "send-text", "w1:p1", "/rename GUI 改版") in typed
+    assert renamed == [("agent", "rename", "w1:p1", "gui")]
+
+
+def test_a_name_herdr_cannot_take_skips_the_pane_rename_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import shared_hooks
+
+    renamed = _rename_pane(monkeypatch, {"result": {}})
+    logged: list = []
+    monkeypatch.setattr(shared_hooks, "_log", lambda name, message: logged.append(message))
+    session_naming.rename_now("w1:p1", "s1", "記憶改善")
+    assert renamed == []
+    assert any("記憶改善" in message for message in logged)
+
+
+def test_a_refused_pane_rename_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    _rename_pane(monkeypatch, {"error": {"code": "invalid_name"}})
+    with pytest.raises(hr.RestartError, match="沒接受"):
+        session_naming.rename_now("w1:p1", "s1", "proj-main")
+
+
+def test_the_detached_rename_failure_is_logged_and_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ai_config import shared_hooks
+
+    def boom(pane, session, name):
+        raise hr.RestartError("輸入框有字")
+
+    shown: list = []
+    monkeypatch.setattr(session_naming, "rename_now", boom)
+    monkeypatch.setattr(shared_hooks, "_log", lambda name, message: None)
+    monkeypatch.setattr(hr, "_run", lambda *a: shown.append(a) or (0, ""))
+    monkeypatch.setattr(hr, "_lock_path", lambda pane: __import__("pathlib").Path("/nonexistent/x.lock"))
+    assert session_naming.run_detached(["w1:p1", "s1", "proj-main"]) == 1
+    assert shown == [("notification", "show", "acg", "--body", "輸入框有字")]

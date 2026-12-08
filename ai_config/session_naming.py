@@ -20,6 +20,7 @@ from .paths import CLAUDE_HOME
 NUDGE_WHEN_FIRST = 1
 NUDGE_WHEN_OTHERS = 10
 MAX_NAME = 40
+HERDR_NAME_MAX = 32
 _NAME = re.compile(r"^[^\s/\\\x00-\x1f][^\x00-\x1f]*$")
 
 
@@ -138,9 +139,29 @@ def sync_herdr(value: dict) -> None:
     from .messaging import _herdr
 
     agent = ((_herdr("agent", "get", pane, timeout=5.0) or {}).get("result") or {}).get("agent")
-    if not isinstance(agent, dict) or agent.get("agent") != "claude" or agent.get("name") == name:
+    if not isinstance(agent, dict) or agent.get("agent") != "claude":
         return
-    _herdr("agent", "rename", pane, name, timeout=5.0)
+    target = herdr_name(name)
+    if not target or agent.get("name") == target:
+        return
+    if not _renamed(_herdr("agent", "rename", pane, target, timeout=5.0)):
+        from .shared_hooks import _log
+
+        _log("session-sync", f"herdr 沒接受窗格 {pane} 的名稱 {target}")
+
+
+def herdr_name(name: str) -> str:
+    """The name as herdr accepts it ([a-z][a-z0-9_-]{0,31}); "" when nothing usable remains.
+
+    Claude keeps the name as chosen (Chinese is fine for /rename); herdr's
+    agent names are stricter, so the pane gets a derived one.
+    """
+    safe = re.sub(r"-{2,}", "-", re.sub(r"[^a-z0-9_-]", "-", name.lower()))
+    return re.sub(r"^[^a-z]+", "", safe)[:HERDR_NAME_MAX].rstrip("-")
+
+
+def _renamed(answer: "dict | None") -> bool:
+    return isinstance(answer, dict) and not answer.get("error")
 
 
 def valid(name: str) -> str:
@@ -162,7 +183,16 @@ def rename_now(pane: str, session: str, name: str) -> None:
     hr._box_empty(pane, "改名,請自己 /rename")
     hr._still(pane, session)
     hr._type(pane, f"/rename {name}")
-    _herdr("agent", "rename", pane, name, timeout=10.0)
+    target = herdr_name(name)
+    if not target:
+        hr.report_failure(
+            COMMAND,
+            f"「{name}」沒有 herdr 能用的字元(只收英文小寫、數字、_、-);Claude 的名稱已改,窗格名稱沒動",
+            notify=False,
+        )
+        return
+    if not _renamed(_herdr("agent", "rename", pane, target, timeout=10.0)):
+        raise hr.RestartError(f"Claude 的名稱已改,但 herdr 沒接受窗格 {pane} 的名稱 {target}")
 
 
 COMMAND = "__session-rename"
@@ -186,12 +216,11 @@ def run_detached(args: list[str]) -> int:
     if len(args) != 3 or not valid(args[2]):
         return 1
     from . import handoff_restart as hr
-    from .shared_hooks import _log
 
     try:
         rename_now(*args)
     except hr.RestartError as exc:
-        _log(COMMAND, str(exc))
+        hr.report_failure(COMMAND, str(exc))
         return 1
     finally:
         hr._lock_path(args[0]).unlink(missing_ok=True)
