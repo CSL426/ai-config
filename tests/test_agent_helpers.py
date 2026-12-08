@@ -215,6 +215,35 @@ def test_close_rejects_an_unowned_or_recreated_terminal(herdr):
     assert not any(call[:2] == ("pane", "close") for call in herdr.calls)
 
 
+@pytest.mark.parametrize("running_elsewhere", [False, True])
+def test_close_archives_verified_codex_only_after_pane_closes(herdr, tmp_path, monkeypatch, running_elsewhere):
+    helpers.spawn("codex", prompt="task")
+    herdr.rows[HELPER]["cwd"] = str(tmp_path)
+    row = helpers.codex_archive.Rollout(tmp_path, tmp_path / "rollout.jsonl", SESSION, tmp_path)
+    env = {"CODEX_SQLITE_HOME": str(tmp_path / "db")}
+    calls = []
+
+    def find(pid, cwd, hint):
+        assert (pid, cwd, hint) == (81, str(tmp_path), "")
+        assert HELPER in herdr.rows
+        return row, env
+
+    def archive(rollout, overrides):
+        assert HELPER not in herdr.rows
+        calls.append((rollout, overrides))
+
+    monkeypatch.setattr(helpers.pane_agents, "pane_pid", lambda *_: 81)
+    monkeypatch.setattr(helpers, "_foreground", lambda pane_id, pid: (pane_id, pid) == (HELPER, 81))
+    monkeypatch.setattr(helpers.codex_archive, "pane_rollout", find)
+    monkeypatch.setattr(helpers.codex_archive, "in_use", lambda _: running_elsewhere)
+    monkeypatch.setattr(helpers.codex_archive, "archive", archive)
+    monkeypatch.setattr(helpers, "pid_alive", lambda _: False)
+    result = helpers.close(HELPER)
+    assert result.startswith(f"已關閉 {HELPER}")
+    assert not any(call[:2] == ("pane", "send-keys") for call in herdr.calls)
+    assert calls == ([] if running_elsewhere else [(row, env)])
+
+
 def test_send_uses_messaging_draft_guard_and_preserves_helper_name(herdr, monkeypatch):
     helpers.spawn("codex", prompt="first")
     monkeypatch.setattr(messaging.time, "sleep", lambda _: None)

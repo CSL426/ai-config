@@ -543,21 +543,25 @@ def _lock_held(path: Path) -> "bool | None":
         return None
 
 
-def _herdr(*args: str, timeout: float = 10.0, machine: str = "") -> "dict | None":
+def _herdr(
+    *args: str, timeout: float = 10.0, machine: str = "", socket_path: str = "",
+) -> "dict | None":
     """One herdr CLI call; None when herdr is missing or its server is not running.
 
     machine runs it against a saved SSH machine's server instead of this one.
+    socket_path selects a local server independently of the caller's session.
     """
     binary = shutil.which("herdr")
     if binary is None:
         return None
     target = ["--machine", machine] if machine else []
+    env = {**os.environ, "HERDR_SOCKET_PATH": socket_path} if socket_path else None
     try:
         done = subprocess.run(
             # herdr 的輸出一律是 UTF-8;照系統語系解碼的話 Windows 上中文會亂掉
             [binary, *target, *args], capture_output=True, text=True, encoding="utf-8",
             # 遠端機器走 SSH:要問密碼或主機金鑰時不能卡在終端機上
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, env=env,
             errors="replace", timeout=timeout, check=False,
         )
     except (OSError, subprocess.SubprocessError):

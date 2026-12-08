@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -12,7 +13,7 @@ from pathlib import Path
 from secrets import choice
 from typing import TypeVar
 
-from . import handoff, keepalive_limits, keepalive_runner, messaging, pane_agents, paths
+from . import codex_archive, handoff, keepalive_limits, keepalive_runner, messaging, pane_agents, paths
 from .autoupdate import state_dir
 from .locking import exclusive_lock
 from .memory_paths import _write_text_atomic, assert_plain_path
@@ -398,11 +399,40 @@ def close(pane: str) -> str:
         if not acquired:
             raise HelperError(f"窗格 {pane} 正在由另一個 acg 操作")
         key, owner = _owner(current)
-        if not owner or _pane(pane).get("terminal_id") != current.get("terminal_id"):
+        current = _pane(pane)
+        if not owner or owner.get("terminal_id") != current.get("terminal_id"):
             raise HelperError(f"窗格 {pane} 不是 acg 建立的幫手窗格")
+
+        target = None
+        archived = ""
+        pid = None
+        if current.get("agent") == "codex":
+            archived = "，無法驗證 Codex thread，略過封存"
+            try:
+                pid = pane_agents.pane_pid(pane, pane_agents.CODEX)
+                if pid is not None and _foreground(pane, pid):
+                    target = codex_archive.pane_rollout(pid, current.get("cwd"), _codex_session(current))
+            except (HelperError, OSError, RuntimeError, ValueError):
+                pass
+
+        if current.get("terminal_id") != _pane(pane).get("terminal_id"):
+            raise HelperError(f"窗格 {pane} 的終端已更換")
         _result("pane", "close", pane)
         key.unlink(missing_ok=True)
-    return f"已關閉 {pane}"
+        if target and pid is not None:
+            rollout, overrides = target
+            try:
+                deadline = time.monotonic() + 3
+                while pid_alive(pid) and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                if pid_alive(pid) or codex_archive.in_use(rollout):
+                    archived = "，Codex thread 可能仍在使用，略過封存"
+                else:
+                    codex_archive.archive(rollout, overrides)
+                    archived = f"，已封存 Codex thread {rollout.thread}"
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                archived = f"，Codex thread 封存失敗：{exc}"
+    return f"已關閉 {pane}{archived}"
 
 
 def worktree_panes(worktree: Path) -> list[str]:

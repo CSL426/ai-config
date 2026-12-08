@@ -42,6 +42,7 @@ project, status, pull, push, and sync.
 | `keepalive <status\\|enable [HH:MM ...]\\|disable\\|send> [tool]` | anchor this machine's usage window for claude, codex or agy; off by default, settings stay local |
 | `autoupdate <status\\|enable [hour]\\|disable\\|run\\|restart-sessions [status\\|enable\\|disable]>` | update acg, Claude Code, Codex, Antigravity and herdr nightly, before the memory push; off by default; `restart-sessions` optionally runs `agents restart --stale` afterwards |
 | `agents list \\| restart (<pane> \\| --stale) [--dry-run]` | list local herdr panes running claude/codex/agy with versions and staleness, or safely restart idle panes in place while preserving sessions |
+| `agents tidy [--dry-run \\| --yes]` | preview or archive unused Codex threads from temporary directories and removed worktrees across local Codex homes |
 | `repos <list\\|add <path>\\|remove <path>\\|sync [path]>` | git repos this machine commits, rebases and pushes every night on the nightly schedule; the list is per machine |
 | `package [skill]` | zip a shared skill for Claude Desktop upload |
 | `gui [--shortcut\\|--browser\\|--port <n>]` | open the desktop app: a window on Windows, the same page in the browser on Linux and macOS or without a display; `--port` only prints the URL, for `ssh -L`; `--shortcut` puts acg on the desktop and in the app menu (Windows, Linux; the Windows installer does it on first install) |
@@ -667,7 +668,9 @@ before integrating the result.
 
 `{entrypoint} agents send <pane> <text>` types into an empty agent input
 box and updates the task label for helpers created by acg.
-`{entrypoint} agents close <pane>` closes an acg-created helper pane.
+`{entrypoint} agents close <pane>` closes an acg-created helper pane. It uses
+the rollout header and pane working directory to verify the Codex thread
+before archiving with the helper's Codex home and SQLite settings.
 Wait for its work to finish before closing it, and check pane working
 directories before removing a worktree. A Codex Hooks need review screen
 requires the user's review.
@@ -676,6 +679,17 @@ On a machine with two or more Codex accounts, `{entrypoint} agents
 switch-account <pane>` can resume an exhausted Codex conversation under
 an account with quota in the keepalive records. It waits for the old
 Codex to exit, preserves the SQLite home, and checks the resumed session ID.
+
+### Archiving disposable Codex threads
+
+Run `{entrypoint} agents tidy` or add `--dry-run` to preview. Add `--yes`
+to archive across local Codex homes. Only threads started under the system
+temporary directory or a removed `.worktree/<name>` are selected, with one
+archive attempt per thread ID. Threads in use by a local pane are skipped.
+Codex archives spawned subagents with their parent, so tidy skips a parent
+when one of its descendants is in use or has a persistent working directory.
+Archiving requires Codex 0.174 or later. Recover a thread with
+`codex unarchive <id>` using the original Codex home and SQLite settings.
 
 ### Anchoring the usage window
 

@@ -2,15 +2,16 @@
 
 import unicodedata
 
-from .. import agents_restart
-from ..console import HELP_FLAGS, log_error, log_info, log_success, log_warn
+from .. import agents_restart, codex_archive
+from ..console import HELP_FLAGS, forced, log_error, log_info, log_success, log_warn
 from ..paths import ENTRYPOINT
 
 USAGE = (
     "Usage: {entry} agents list | restart (<窗格> | --stale) [--dry-run]\n"
     "       {entry} agents spawn <claude|codex|agy> [--name <任務>] [--cwd <目錄>]"
     " [--brief <檔> | --prompt <文字>]\n"
-    "       {entry} agents send <窗格> <文字> | close <窗格> | switch-account <窗格>"
+    "       {entry} agents send <窗格> <文字> | close <窗格> | switch-account <窗格>\n"
+    "       {entry} agents tidy [--dry-run | --yes]"
 )
 
 
@@ -127,6 +128,20 @@ def _run_restart(args: list[str]) -> int:
     return 1 if any(o.status == "failed" for o in outcomes) else 0
 
 
+def _run_tidy(args: list[str]) -> int:
+    if len(args) == 1 and args[0] in HELP_FLAGS:
+        log_info("agents tidy [--dry-run | --yes]：預覽或封存暫存區及已移除 worktree 的 Codex thread")
+        return 0
+    if args not in ([], ["--dry-run"]):
+        log_error(_usage())
+        return 1
+    try:
+        return codex_archive.tidy(dry_run=bool(args) or not forced())
+    except (OSError, RuntimeError, ValueError) as exc:
+        log_error(str(exc))
+        return 1
+
+
 def run_agents(args: list[str]) -> int:
     usage_text = _usage()
     action = args[0] if args else "list"
@@ -143,6 +158,8 @@ def run_agents(args: list[str]) -> int:
         return _run_list()
     if action == "restart":
         return _run_restart(args[1:])
+    if action == "tidy":
+        return _run_tidy(args[1:])
     from .agents_helpers import HELPER_ACTIONS, run_agents_helper
 
     if action in HELPER_ACTIONS:
