@@ -13,6 +13,8 @@ def fast(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     monkeypatch.setattr(hr, "POLL_SECONDS", 0.0)
     monkeypatch.setattr(hr.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(autoupdate, "state_dir", lambda: tmp_path)
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    monkeypatch.delenv("CODEX_SESSION_ID", raising=False)
 
 
 @pytest.fixture
@@ -390,5 +392,159 @@ def test_agy_restart_uses_clear_presence_session_and_claim_text(
     )
 
     hr.restart("w1:p9", "conv-1", "agy-thread")
+
+    assert typed == ["/clear", hr.pane_agents.AGY.pickup_text("agy-thread")]
+
+
+def test_codex_restart_confirms_worktree_picker_on_current_worktree(
+    monkeypatch: pytest.MonkeyPatch, waiting,
+) -> None:
+    old_id = "019a0000-0000-7000-8000-000000000011"
+    new_id = "019a0000-0000-7000-8000-000000000012"
+    actions: list = []
+    status_calls = 0
+    worktree_confirmed = False
+
+    monkeypatch.setattr(hr, "_agent", lambda pane: {"agent": "codex", "agent_status": "done"})
+    monkeypatch.setattr(hr.pane_agents, "pane_pid", lambda pane, kind: None)
+
+    def fake_run(*args):
+        nonlocal status_calls, worktree_confirmed
+        actions.append(args)
+        if args[:2] == ("pane", "send-text") and args[3] == "/status":
+            status_calls += 1
+        if (
+            args[:2] == ("pane", "send-keys")
+            and args[3] == "Enter"
+            and any(a[:2] == ("pane", "send-text") and a[3] == "/new" for a in actions)
+            and not (len(actions) >= 2 and actions[-2][:2] == ("pane", "send-text"))
+        ):
+            worktree_confirmed = True
+        return 0, ""
+
+    worktree_menu = (
+        "  Where should the new conversation run?\n\n"
+        "› 1. Use current Git worktree  Keep using the current working directory\n"
+        "  2. Create new Git worktree   Create a separate checkout\n\n"
+        "  enter select · esc back\n"
+    )
+
+    def fake_text(*args):
+        if len(actions) >= 2 and actions[-2:] == [
+            ("pane", "send-keys", "w1:p2", "Right"),
+            ("pane", "send-keys", "w1:p2", "Right"),
+        ]:
+            sid = old_id if status_calls == 1 else new_id
+            return f"│ Session: {sid} │\n"
+        if (
+            any(a[:2] == ("pane", "send-text") and a[3] == "/new" for a in actions)
+            and not worktree_confirmed
+        ):
+            return worktree_menu
+        return "› \x1b[2mAsk Codex to do anything\x1b[0m\n  gpt-5.4 · Context 95% left\n"
+
+    monkeypatch.setattr(hr, "_run", fake_run)
+    monkeypatch.setattr(messaging, "_herdr_text", fake_text)
+
+    hr.restart("w1:p2", hr.PROBE_SESSION, "codex-worktree")
+
+    assert worktree_confirmed is True
+    sent_texts = [a[3] for a in actions if a[:2] == ("pane", "send-text")]
+    assert sent_texts == [
+        "/status",
+        "/new",
+        "/status",
+        hr.pane_agents.CODEX.pickup_text("codex-worktree"),
+    ]
+
+
+def test_codex_confirm_new_refuses_when_create_new_worktree_is_selected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        messaging,
+        "_herdr_text",
+        lambda *a: (
+            "  Where should the new conversation run?\n"
+            "  1. Use current Git worktree\n"
+            "› 2. Create new Git worktree\n"
+        ),
+    )
+    monkeypatch.setattr(hr, "_run", lambda *a: pytest.fail("must not press Enter on option 2"))
+    with pytest.raises(hr.RestartError, match="未停在目前 worktree"):
+        hr._confirm_codex_new("w1:p2")
+
+
+def test_codex_schedule_resolves_real_pane_from_codex_thread_id(
+    monkeypatch: pytest.MonkeyPatch, in_pane: list,
+) -> None:
+    sid = "019a0000-0000-7000-8000-000000000077"
+    monkeypatch.setenv("HERDR_PANE_ID", "w4:p4")
+    monkeypatch.setenv("CODEX_THREAD_ID", sid)
+    monkeypatch.setattr(hr, "_require_pending", lambda thread: None)
+    monkeypatch.setattr(hr.pane_agents, "resolve_codex_pane", lambda thread, fallback_pane="": "w1:p1G")
+    monkeypatch.setattr(
+        hr, "_agent",
+        lambda pane: {"agent": "codex", "agent_status": "working"} if pane == "w1:p1G" else {},
+    )
+
+    assert hr.schedule("e2e-thread") == "w1:p1G"
+    assert in_pane[-1][-3:] == ["w1:p1G", sid, "e2e-thread"]
+
+    # Ambiguous Codex pane resolution refuses instead of clearing fallback pane.
+    hr._lock_path("w1:p1G").unlink(missing_ok=True)
+    monkeypatch.setattr(hr.pane_agents, "resolve_codex_pane", lambda thread, fallback_pane="": "")
+    with pytest.raises(hr.RestartError, match="無法確認目前 Codex 對話"):
+        hr.schedule("e2e-thread")
+
+
+def test_codex_restart_with_explicit_thread_id_verifies_status_before_new(
+    monkeypatch: pytest.MonkeyPatch, waiting,
+) -> None:
+    expected = "019a0000-0000-7000-8000-000000000031"
+    other = "019a0000-0000-7000-8000-000000000099"
+    monkeypatch.setattr(hr, "_agent", lambda pane: {"agent": "codex", "agent_status": "done"})
+    monkeypatch.setattr(hr.pane_agents, "pane_pid", lambda pane, kind: None)
+    monkeypatch.setattr(hr, "_codex_status_session", lambda pane: other)
+    monkeypatch.setattr(hr, "_run", lambda *a: pytest.fail("must not type /new on wrong Codex thread"))
+
+    with pytest.raises(hr.RestartError, match="不是寫交接的那段"):
+        hr.restart("w1:p1G", expected, "e2e-thread")
+
+
+def test_agy_restart_uses_live_presence_lock_even_when_herdr_agent_session_stays_stale(
+    monkeypatch: pytest.MonkeyPatch, waiting,
+) -> None:
+    stale_herdr = "conv-old-stale"
+    lock_seq = iter([stale_herdr, stale_herdr, "conv-new-live", "conv-new-live"])
+    current_lock = {"id": stale_herdr}
+
+    def fake_session_id(agent, pid):
+        assert pid == 888
+        current_lock["id"] = next(lock_seq, current_lock["id"])
+        return current_lock["id"]
+
+    # herdr:antigravity_cli stays stuck on stale_herdr across /clear!
+    monkeypatch.setattr(
+        hr, "_agent",
+        lambda pane: {
+            "agent": "agy",
+            "agent_status": "done",
+            "agent_session": {"agent": "agy", "kind": "id", "value": stale_herdr},
+        },
+    )
+    monkeypatch.setattr(hr.pane_agents, "pane_pid", lambda pane, kind: 888)
+    monkeypatch.setattr(hr.pane_agents, "session_id", fake_session_id)
+    monkeypatch.setattr(
+        messaging, "_herdr_text",
+        lambda *a: "─" * 20 + "\n>\n" + "─" * 20 + "\n",
+    )
+    typed: list[str] = []
+    monkeypatch.setattr(
+        hr, "_run",
+        lambda *a: (typed.append(a[3]) if a[:2] == ("pane", "send-text") else None) or (0, ""),
+    )
+
+    hr.restart("w1:p1H", stale_herdr, "agy-thread")
 
     assert typed == ["/clear", hr.pane_agents.AGY.pickup_text("agy-thread")]

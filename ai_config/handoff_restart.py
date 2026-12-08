@@ -30,6 +30,11 @@ QUIET_POLLS = pane_agents.QUIET_POLLS
 TURN_LIMIT = 1800.0
 STEP_LIMIT = 120.0
 _STOPPED = {"idle", "done"}
+_CODEX_NEW_PROMPT = "where should the new conversation run?"
+_CODEX_NEW_CURRENT_WORKTREE = re.compile(
+    r"›\s*1\.\s*use current git worktree\b",
+    re.IGNORECASE,
+)
 
 
 class RestartError(Exception):
@@ -45,10 +50,19 @@ def _agent(pane: str) -> dict:
 
 
 def _session(agent: dict, pane: str = "") -> str:
+    kind = pane_agents.get_kind(str(agent.get("agent") or ""))
+    if kind == pane_agents.AGY and pane:
+        pid = pane_agents.pane_pid(pane, pane_agents.AGY)
+        live = pane_agents.session_id(agent, pid)
+        if live:
+            return live
     from_herdr = pane_agents.herdr_session_id(agent)
     if from_herdr:
+        if kind == pane_agents.CODEX and pane and pane_agents.pane_cwd(agent):
+            pid = pane_agents.pane_pid(pane, pane_agents.CODEX)
+            if not pane_agents.verify_codex_session_cwd(from_herdr, agent, pid)[0]:
+                return ""
         return from_herdr
-    kind = pane_agents.get_kind(str(agent.get("agent") or ""))
     if kind is None or not pane:
         return ""
     pid = pane_agents.pane_pid(pane, kind)
@@ -70,7 +84,17 @@ def pickup_command(
 def schedule(thread: str = "") -> str:
     """Start the detached half for this session's herdr pane; returns the pane."""
     pane = os.environ.get("HERDR_PANE_ID", "").strip()
-    if not pane:
+    codex_thread = pane_agents.codex_env_session()
+    if codex_thread:
+        # Codex 0.174+ 共用同一個 app-server daemon,HERDR_PANE_ID 會停在第一個開機的窗格:
+        # 改依 CODEX_THREAD_ID 反查真正執行中的 Codex 窗格,絕不誤清別的窗格
+        resolved = pane_agents.resolve_codex_pane(codex_thread, fallback_pane=pane)
+        if not resolved:
+            raise RestartError(
+                "無法確認目前 Codex 對話所在的 herdr 窗格（有多個 Codex 共用背景程序）;請自己 /new 再接手"
+            )
+        pane = resolved
+    elif not pane:
         raise RestartError("這個 session 不在 herdr 窗格裡;請自己清空對話再接手")
     agent = _agent(pane)
     kind = pane_agents.get_kind(str(agent.get("agent") or ""))
@@ -82,7 +106,10 @@ def schedule(thread: str = "") -> str:
         kind.pickup_text(thread)
     except ValueError as exc:
         raise RestartError(str(exc)) from exc
-    session = _session(agent, pane)
+    if codex_thread and kind == pane_agents.CODEX:
+        session = codex_thread.lower()
+    else:
+        session = _session(agent, pane)
     if not session:
         if kind == pane_agents.CODEX:
             # Codex 的 herdr agent_session 不是每次都有:等這一輪結束後用 /status 讀取
@@ -268,6 +295,31 @@ def _codex_status_session(pane: str) -> str:
     return found
 
 
+def _confirm_codex_new(pane: str) -> bool:
+    """Confirm Codex 0.174+'s `/new` Git worktree picker on option 1 (current worktree)."""
+    from .messaging import _herdr_text, _strip_ansi
+
+    screen = _herdr_text("pane", "read", "--source", "visible", "--format", "ansi", pane)
+    plain = _strip_ansi(screen)
+    if _CODEX_NEW_PROMPT not in plain.lower():
+        return False
+    if not _CODEX_NEW_CURRENT_WORKTREE.search(plain):
+        raise RestartError(
+            f"窗格 {pane} 的 Codex /new 工作區選單未停在目前 worktree;沒有自動確認"
+        )
+    code, output = _run("pane", "send-keys", pane, "Enter")
+    if code != 0:
+        raise RestartError(f"herdr 沒能送出 send-keys 到窗格 {pane}:{output[:200]}")
+    time.sleep(STATUS_DELAY)
+    return True
+
+
+def _same_session(left: str, right: str, kind: pane_agents.Kind) -> bool:
+    if kind == pane_agents.CODEX:
+        return left.lower() == right.lower()
+    return left == right
+
+
 def _still(
     pane: str,
     session: str,
@@ -280,7 +332,8 @@ def _still(
     agent = _agent(pane)
     current = _session(agent, pane)
     if agent.get("agent") != expected.name or (
-        current != session and not (allow_empty_session and not current)
+        not _same_session(current, session, expected)
+        and not (allow_empty_session and not current)
     ):
         raise RestartError(f"窗格 {pane} 裡已經不是預期的那段對話;沒有再打字")
     if agent.get("agent_status") not in _STOPPED:
@@ -308,31 +361,57 @@ def restart(pane: str, session: str, thread: str) -> None:
         raise RestartError(str(exc)) from exc
 
     codex_probe = kind == pane_agents.CODEX and session == PROBE_SESSION
+    allow_empty_before_new = codex_probe
     if codex_probe:
         _require_pending(thread)
         session = _codex_status_session(pane)
         if not session:
             raise RestartError(f"窗格 {pane} 讀不到 Codex 的 session id;沒有清空")
     else:
-        if _session(agent, pane) != session:
-            raise RestartError(f"窗格 {pane} 裡已經不是寫交接的那段對話;沒有清空")
-        # 等的這段時間裡,這條線可能已經被別的 session 接走
-        _require_pending(thread)
+        current = _session(agent, pane)
+        if not current and kind == pane_agents.CODEX:
+            # 依 CODEX_THREAD_ID 排程但 herdr 沒帶 agent_session:用 /status 確認是同一段對話
+            _require_pending(thread)
+            probed = _codex_status_session(pane)
+            if not probed or not _same_session(probed, session, kind):
+                raise RestartError(f"窗格 {pane} 裡已經不是寫交接的那段對話;沒有清空")
+            allow_empty_before_new = True
+        else:
+            if not _same_session(current, session, kind):
+                raise RestartError(f"窗格 {pane} 裡已經不是寫交接的那段對話;沒有清空")
+            # 等的這段時間裡,這條線可能已經被別的 session 接走
+            _require_pending(thread)
 
     _box_empty(pane, f"清空,請自己 {kind.new_command}", kind)
-    _still(pane, session, kind, allow_empty_session=codex_probe)
+    _still(pane, session, kind, allow_empty_session=allow_empty_before_new)
     _type(pane, kind.new_command)
+    if kind == pane_agents.CODEX:
+        # Codex 0.174+ 在 Git repo 裡打 /new 會先跳出 worktree 選擇畫面
+        time.sleep(STATUS_DELAY)
 
     deadline = time.monotonic() + STEP_LIMIT
     fresh = ""
     probed_fresh = False
+    confirmed_worktree = 0
     while True:
         # 讀失敗(空字串)不算換新:不然清空指令沒生效也會接著打 pickup
         now_agent = _agent(pane)
         now = _session(now_agent, pane)
-        if now and now != session:
+        if now and not _same_session(now, session, kind):
             fresh = now
             break
+        if (
+            kind == pane_agents.CODEX
+            and now_agent.get("agent") == kind.name
+            and confirmed_worktree < 2
+            and _confirm_codex_new(pane)
+        ):
+            confirmed_worktree += 1
+            if time.monotonic() > deadline:
+                raise RestartError(
+                    f"窗格 {pane} 打了 {kind.new_command} 但對話沒有換新;沒有接著 pickup"
+                )
+            continue
         if (
             not now
             and kind == pane_agents.CODEX
@@ -340,7 +419,7 @@ def restart(pane: str, session: str, thread: str) -> None:
             and now_agent.get("agent_status") in _STOPPED
         ):
             probed = _codex_status_session(pane)
-            if probed and probed != session:
+            if probed and not _same_session(probed, session, kind):
                 fresh = probed
                 probed_fresh = True
                 break
