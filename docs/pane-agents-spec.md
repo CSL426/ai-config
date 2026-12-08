@@ -21,7 +21,7 @@ build every flow on it.
 | new conversation | `/clear` | `/new` (new session id) | `/clear` (new conversation id; old one stays resumable) |
 | exit | `/exit` | `/exit` → prints `codex resume <id>` | `/exit` → prints `agy --conversation=<id>` |
 | resume (verified: same id, history back) | `claude -r <id>` (+ `--rc` keeps the same bridgeSessionId) | `CODEX_HOME=<home> command codex resume <id>` | `agy --conversation=<id>` |
-| account / home | — | `CODEX_HOME` in `/proc/<pid>/environ`; users wrap `codex` in a shell function that picks the home, so bypass it with `command` | — |
+| account / home | — | `CODEX_HOME` and `CODEX_SQLITE_HOME` in `/proc/<pid>/environ` (copy both into the resume command); users wrap `codex` in a shell function that picks the home, so bypass it with `command` | — |
 | running vs installed version | session record `version` vs `claude --version` | `/proc/<pid>/exe` is `…/releases/<version>-<triple>/bin/codex`; compare with `readlink -f $(command -v codex)` | unverified (in-place binary replace may show `(deleted)` on `/proc/<pid>/exe`) |
 
 Typing rules that hold for all three: `pane send-text` the text, wait
@@ -142,6 +142,23 @@ one session's memory. Mechanics go into acg, judgment into a skill.
   reports back with `acg msg send <lead pane>`, and the lead reviews every
   result itself (reads the diff, reruns checks) before merging. Up to 4–6
   panes per tab.
+
+## Flow 4: Codex account switch when quota runs out (user request 2026-12-08)
+
+Some machines run Codex under two accounts (separate `CODEX_HOME`s sharing
+one `CODEX_SQLITE_HOME`). Verified: a thread started under one account
+resumes under the other (`CODEX_HOME=<other> CODEX_SQLITE_HOME=<shared>
+command codex resume <id>` shows the full history). Machines with one
+account skip this flow.
+
+- Detect: the pane's screen shows Codex's usage-limit message, or
+  keepalive's record shows the account's 5-hour or weekly window used up.
+- Pick the other account with quota left (keepalive limits record).
+- Close the old one first (`/exit`, wait for the shell prompt), never run
+  the same thread under two accounts at once, then resume under the other
+  account in the same pane and verify the session id.
+- Part of `acg agents restart <pane> --account <home>` and of
+  `acg agents spawn codex` (start under the account with the most quota).
 
 ## Surfaces
 
