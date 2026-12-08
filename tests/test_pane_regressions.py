@@ -21,6 +21,7 @@ from ai_config import (
     messaging,
     nightly,
     pane_agents,
+    pane_driver,
 )
 
 TA = "01a25546-1a22-7222-82c9-0d01f4b09787"
@@ -359,3 +360,242 @@ def test_restart_panes_does_not_start_a_pane_it_cannot_finish(
 
     assert started == ["a", "b"]
     assert [o.status for o in outcomes] == ["restarted", "restarted", "skipped"]
+
+
+# ─── round 2 (second review) ───────────────────────────────────
+
+TC = "01a25547-8a33-7053-b56e-e10c302d1c9c"
+
+
+def test_an_older_exit_hint_scrolling_away_is_not_a_new_one(fake: pane_fake.FakeHerdr) -> None:
+    # 視窗只留最近幾行:/exit 時最舊的提示被捲掉,新的還沒印出來
+    pane = fake.add(
+        "w1:p2", kind="codex", real=TC,
+        recent=["To reconnect, run:", f"  codex resume {TA}", "To reconnect, run:", f"  codex resume {TB}"],
+    )
+
+    def submit(target: pane_fake.Pane, line: str) -> bool:
+        if line == "/exit":
+            fake.dead.add(target.pid)
+            target.kind, target.status = None, ""
+            target.recent = target.recent[2:]
+            return True
+        return False
+
+    fake.on_submit = submit
+    agents_restart.restart_pane("w1:p2")
+
+    resumes = _resumes(fake, "w1:p2")
+    assert resumes and all(TB not in line for line in resumes)
+    assert TC in resumes[0]
+    assert pane.real == TC
+
+
+def test_the_status_probe_ignores_a_session_line_in_the_transcript_above(
+    fake: pane_fake.FakeHerdr,
+) -> None:
+    pane = fake.add("w1:p3", kind="codex", real=TB, scrollback=f"• earlier output\n  Session: {TA}\n")
+
+    assert pane_driver.codex_status_session("w1:p3", pane.pid) == TB
+    assert [key for _p, key in fake.keys].count("Right") == 2
+
+
+def test_the_status_probe_sends_no_keys_when_status_never_opens(fake: pane_fake.FakeHerdr) -> None:
+    pane = fake.add("w1:p3", kind="codex", real=TB)
+    fake.on_submit = lambda target, line: line == "/status"   # 沒打開
+
+    with pytest.raises(pane_driver.PaneError):
+        pane_driver.codex_status_session("w1:p3", pane.pid)
+    assert [key for _p, key in fake.keys] == ["Enter"]
+
+
+def test_handoff_waits_out_a_new_picker_that_renders_late(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(handoff_restart, "_require_pending", lambda thread: None)
+    pane = fake.add("w1:p2", kind="codex", real=TA)
+    picker = (
+        "  Where should the new conversation run?\n"
+        "› 1. Use current Git worktree\n  2. Create new Git worktree\n  enter select · esc back\n"
+    )
+    reads = {"n": 0}
+
+    def late_picker(target: pane_fake.Pane) -> str:
+        reads["n"] += 1
+        if reads["n"] == 1:
+            target.screen_override = None
+            text = fake.screen(target)
+            target.screen_override = late_picker
+            return text
+        return picker
+
+    def submit(target: pane_fake.Pane, line: str) -> bool:
+        if line == "/new":
+            target.screen_override = late_picker
+            return True
+        if line == "" and target.screen_override is not None:
+            target.screen_override = None
+            target.real = TB
+            return True
+        return False
+
+    fake.on_submit = submit
+    handoff_restart.restart("w1:p2", TA, "t")
+
+    assert fake.typed_lines("w1:p2")[-1] == pane_agents.CODEX.pickup_text("t")
+    assert pane.real == TB
+
+
+def test_the_pane_lock_refuses_when_the_herdr_socket_is_unknown(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("HERDR_SOCKET_PATH")
+    monkeypatch.setattr(pane_driver, "socket", lambda: "")
+    with pytest.raises(pane_driver.HerdrUnavailable), pane_driver.pane_lock("w1:p1"):
+        pass
+
+
+def test_a_nested_pane_lock_does_not_ask_for_the_socket_again(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answers = iter(["/run/a.sock", "/run/b.sock"])
+    monkeypatch.setattr(pane_driver, "socket", lambda: next(answers))
+    with pane_driver.pane_lock("w1:p1"), pane_driver.pane_lock("w1:p1"):
+        pass
+    assert next(answers) == "/run/b.sock"
+
+
+def test_two_herdr_sessions_do_not_share_a_schedule_claim(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pane_driver.claim_schedule("w1:p1")
+    monkeypatch.setenv("HERDR_SOCKET_PATH", "/run/other.sock")
+    pane_driver.claim_schedule("w1:p1")
+
+
+def test_resolve_codex_pane_returns_nothing_on_a_tie_even_with_a_matching_cmdline(
+    fake: pane_fake.FakeHerdr, tmp_path: Path,
+) -> None:
+    fake.add("w1:pA", kind="codex", status="working", cwd=str(tmp_path), cmdline=TA, real=TB)
+    fake.add("w1:pB", kind="codex", status="working", cwd=str(tmp_path), real=TA)
+
+    assert pane_agents.resolve_codex_pane(TA, fallback_pane="w1:pB", cwd=tmp_path) == ""
+
+
+def _on_lock(monkeypatch: pytest.MonkeyPatch, change) -> None:
+    """Run `change` once, right before the restart takes the pane lock."""
+    real_lock = pane_driver.pane_lock
+    done = {"n": 0}
+
+    def lock(pane: str, **kwargs):
+        if not done["n"]:
+            done["n"] = 1
+            change()
+        return real_lock(pane, **kwargs)
+
+    monkeypatch.setattr(pane_driver, "pane_lock", lock)
+
+
+def test_restart_rereads_remote_control_inside_the_lock(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pane = fake.add("w1:p2", kind="claude", real="s1", session="s1")
+    _on_lock(monkeypatch, lambda: setattr(pane, "bridge", "b1"))
+
+    agents_restart.restart_pane("w1:p2")
+
+    assert _resumes(fake, "w1:p2") == ["claude -r s1 --rc"]
+
+
+def test_a_draft_that_appears_before_the_lock_is_skipped_not_failed(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pane = fake.add("w1:p2", kind="claude", real="s1", session="s1")
+    _on_lock(monkeypatch, lambda: setattr(pane, "draft", "typing"))
+
+    outcome = agents_restart.restart_pane("w1:p2")
+
+    assert outcome.status == "skipped"
+    assert fake.typed == []
+    assert "w1:p2" not in agents_restart.failures()
+
+
+def test_restart_never_types_the_resume_into_a_reused_pane_id(fake: pane_fake.FakeHerdr) -> None:
+    fake.add("w1:p2", kind="claude", real="s1", session="s1")
+
+    def submit(target: pane_fake.Pane, line: str) -> bool:
+        if line == "/exit":
+            pane_fake.default_submit(fake, target, line)
+            target.terminal = "term_reused"   # 窗格關掉後同一個 id 給了新終端
+            return True
+        return False
+
+    fake.on_submit = submit
+    agents_restart.restart_pane("w1:p2")
+
+    assert _resumes(fake, "w1:p2") == []
+
+
+def test_no_self_restart_is_scheduled_without_proc(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake.add("w1:p1", kind="claude", real="s1", session="s1")
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:p1")
+    monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: False)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("must not schedule"))
+
+    assert agents_restart.restart_pane("w1:p1").status == "skipped"
+
+
+def test_codex_handoff_and_rename_are_not_scheduled_without_proc(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import session_naming
+
+    fake.add("w1:p2", kind="codex", status="working", real=TA)
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:p2")
+    monkeypatch.setenv("CODEX_THREAD_ID", TA)
+    monkeypatch.setattr(pane_agents, "resolve_codex_pane", lambda thread, fallback_pane="": "w1:p2")
+    monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: False)
+    monkeypatch.setattr(pane_agents, "pane_pid", lambda *a, **k: None)
+    monkeypatch.setattr(handoff_restart, "_require_pending", lambda thread: None)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("must not schedule"))
+
+    with pytest.raises(pane_driver.PaneError):
+        handoff_restart.schedule("t")
+    assert session_naming.schedule("worker") == ""
+
+
+def test_rename_renames_the_pane_under_the_lock(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import session_naming
+
+    fake.add("w1:p9", kind="agy", real="c1")
+    held_at_rename: list = []
+    real_call = pane_driver.call
+
+    def call(*args, **kwargs):
+        if args[:2] == ("agent", "rename"):
+            held_at_rename.append(bool(pane_driver._held.__dict__.get("names")))
+        return real_call(*args, **kwargs)
+
+    monkeypatch.setattr(pane_driver, "call", call)
+    session_naming.rename_now("w1:p9", "c1", "reviewer")
+
+    assert held_at_rename == [True]
+
+
+def test_switch_account_accepts_a_resumed_codex_that_reports_done(
+    fake: pane_fake.FakeHerdr, two_accounts: "tuple[Path, Path, Path]",
+) -> None:
+    old, new, sqlite = two_accounts
+    pane = fake.add(
+        "w1:pA", kind="codex", real=TA,
+        env={"CODEX_HOME": str(old), "CODEX_SQLITE_HOME": str(sqlite)},
+    )
+    fake.resume_status = "done"
+
+    agent_helpers.switch_account("w1:pA", home=new.name)
+
+    assert pane.kind == "codex" and pane.env.get("CODEX_HOME") == str(new)

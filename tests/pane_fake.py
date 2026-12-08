@@ -61,6 +61,7 @@ class Pane:
     bridge: str = ""                   # Claude remote-control bridge id
     cmdline: str = ""                  # `codex resume <id>` the process was launched with
     screen_override: "Callable[[Pane], str] | None" = None
+    scrollback: str = ""               # older transcript text still visible above the UI
 
 
 class FakeHerdr:
@@ -137,6 +138,9 @@ class FakeHerdr:
     def screen(self, pane: Pane) -> str:
         if pane.screen_override is not None:
             return pane.screen_override(pane)
+        return pane.scrollback + self._ui(pane)
+
+    def _ui(self, pane: Pane) -> str:
         if pane.kind == "codex" and pane.overlay >= 0:
             lines = [">_ Session status", " Overview   Configuration   Session"]
             if pane.overlay >= 2:
