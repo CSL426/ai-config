@@ -66,6 +66,31 @@ acg agents rc disable
 4. 幫手完成後用 `acg msg send <老大窗格> "<結果、驗證與未確認事項>"` 回報。老大讀 diff、重跑驗證、確認發現後才收下結果。
 5. 用 `acg agents close <幫手窗格>` 關閉這個流程建立的窗格。可從 rollout 驗證的 Codex thread 會在窗格關閉後封存。移除 worktree 用 `acg agents remove-worktree <worktree>`，它會先確認沒有 herdr 窗格停在裡面；不要直接 `git worktree remove`。
 
+### 交辦檔怎麼寫
+
+寫到 scratchpad，要自足（小弟看不到你的對話）。
+
+- **審查（只讀）**：範圍用 `git diff <base> -- <路徑>` 寫清楚，有未提交的改動時用工作目錄對 base；太大（約 30 個檔或
+  3000 行以上）就照功能切包，一包一份。只給程式碼與要查的方向，不給結論、不說別的審查者怎麼看。每個發現要附
+  「檔案:行號、觸發情境、實際 vs 預期」，沒重現的標「推測」。給唯讀副本（`git worktree add --detach`），不改檔、不 commit。
+- **修改**：先開好它自己的 `.worktree/<名稱>` 與分支，交辦寫明只在那裡改、不准動哪些檔案、不要 stash 或重啟服務。
+  做法由老大先定好再交，不讓它自己決定修法。測試要驗行為不驗實作（版面用 Playwright 在實際寬度量；競態用延遲的
+  promise 重現）。改回傳值、參數、提早 return 時要列出所有呼叫端。寫明收尾要跑的完整測試，回報每項「已修／無法重現／未修」。
+
+### 交回之後怎麼驗收
+
+回報不算驗證。照順序做：讀 diff 並用 `git status` 確認只改了該改的；自己 grep 被改函式的所有呼叫端；只斷言
+class 名稱或 mock 次數的測試不算重現；太繞的分支邏輯簡化或記下；自己重跑完整測試與 build；照專案規則做端對端驗證；
+審過才合進目標分支，事後用 `acg agents remove-worktree` 刪它的 worktree。回報使用者時分開寫「它做對的」「我補的」「還沒驗的」。
+
+### 交給 agy（Antigravity／Gemini）時
+
+- 條款允許別的 agent 派工給**沒改過的** agy（herdr 窗格裡的互動式 agy，或 headless 的 `agy -p`）；判斷法是「拿掉外層，
+  agy 自己還能把事做完」。禁止讀或轉用它的 OAuth token、改它、把它當純模型代理、多人共用額度。
+- agy 寫檔**不會先問**（`--sandbox` 只限終端機指令），所以審查一定給唯讀副本，回來用 `git status` 確認副本沒被改。
+- 不在 herdr 裡、或分頁塞不下時，在副本或 worktree 目錄跑 `agy -p "$(cat <交辦檔>)" --print-timeout 900s > <回報檔> 2>&1`。
+- agy 也能選 Claude 模型，但額度很少；需要多一位審查者時才用。
+
 Codex 顯示額度用完且本機有另一個帳號時，用 `acg agents switch-account <窗格>`。它依 keepalive 的用量紀錄選帳號，`/exit` 前先用 `/status` 確認 thread，等舊的 Codex 離開並比對它印出的 id，在同一窗格接回原 thread，再確認 ID。舊的 Codex 離開後任何一步失敗、窗格又回到空 shell 時，會用原帳號把同一段對話接回。沒有 `/proc` 的系統不換帳號。
 
 ## 封存拋棄式 Codex 對話
