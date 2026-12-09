@@ -7,7 +7,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 from collections import defaultdict
 from collections.abc import Iterator, Mapping
@@ -15,12 +14,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import messaging, pane_agents, paths
+from .autoupdate import _herdr_binary
+from .claude_plugin import codex_binary
 from .safety import is_reparse_point
 from .subproc import UTF8
 
 _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 _ROLLOUT = re.compile(rf"rollout-.*-({_UUID.pattern})\.jsonl", re.IGNORECASE)
 _MAX_HEADER = 1024 * 1024
+_HOME_NAME = re.compile(r"\.codex(?:-[^\W_][\w-]*)?")
 
 
 @dataclass(frozen=True)
@@ -112,19 +114,27 @@ def _home(env: Mapping[str, str]) -> Path:
     return _canonical((_user_home(env) or paths.HOME) / ".codex")
 
 
-def _open_rollouts(proc: Path) -> set[Path]:
+def _open_rollouts(proc: Path, *, strict: bool = False) -> set[Path]:
     files = set()
     try:
         descriptors = list((proc / "fd").iterdir())
+    except (FileNotFoundError, ProcessLookupError):
+        return files
     except OSError:
+        if strict:
+            raise
         return files
     for descriptor in descriptors:
         try:
             target = Path(os.readlink(descriptor))
-        except OSError:
+        except (FileNotFoundError, ProcessLookupError):
             continue
-        if target.is_absolute() and _ROLLOUT.fullmatch(target.name):
-            files.add(target)
+        except OSError:
+            if strict:
+                raise
+            continue
+        if target.is_absolute() and _ROLLOUT.fullmatch(target.name.removesuffix(" (deleted)")):
+            files.add(target.with_name(target.name.removesuffix(" (deleted)")))
     return files
 
 
@@ -176,25 +186,72 @@ def _disposable(cwd: Path) -> bool:
 
 
 def _temp_roots() -> set[Path]:
-    roots = {_canonical(Path(tempfile.gettempdir()))}
-    if os.name != "nt":
-        roots.add(_canonical(Path("/tmp")))  # noqa: S108 - matching existing cwd values only
-    return roots
+    root = (
+        _absolute(os.environ.get("TEMP")) if paths.NATIVE_WINDOWS
+        else Path("/tmp")  # noqa: S108 - only used to match working directories
+    )
+    if root is None:
+        return set()
+    root = _canonical(root)
+    return set() if _canonical(paths.HOME).is_relative_to(root) else {root}
+
+
+def _proc_entries() -> Iterator[Path]:
+    for entry in pane_agents.PROC_ROOT.iterdir():
+        if entry.name.isdigit():
+            yield entry
+
+
+def _proc_identity(proc: Path) -> tuple[str, list[str]]:
+    try:
+        comm = (proc / "comm").read_text(encoding="utf-8", errors="replace").strip()
+    except (FileNotFoundError, ProcessLookupError):
+        comm = ""
+    return comm, pane_agents._read_cmdline(proc)
+
+
+def _herdr_running_without_launcher() -> bool:
+    if any(os.environ.get(key) for key in ("HERDR_SOCKET_PATH", "HERDR_SESSION", "HERDR_PANE_ID")):
+        return True
+    config = (_absolute(os.environ.get("XDG_CONFIG_HOME")) or paths.HOME / ".config") / "herdr"
+    if (config / "herdr.sock").exists() or any((config / "sessions").glob("*/herdr.sock")):
+        return True
+    if not pane_agents.PROC_ROOT.is_dir():
+        return False
+    for proc in _proc_entries():
+        comm, args = _proc_identity(proc)
+        if comm == "herdr" or (args and Path(args[0]).name == "herdr"):
+            return True
+    return False
 
 
 def _panes() -> Iterator[dict]:
     if not shutil.which("herdr"):
+        if _herdr_binary() or _herdr_running_without_launcher():
+            raise RuntimeError("PATH 找不到 herdr，無法確認哪些 Codex thread 正在使用")
         return
     response = messaging._herdr("session", "list", "--json") or {}
     sessions = response.get("sessions")
-    if not isinstance(sessions, list) or any(not isinstance(row, dict) for row in sessions):
+    if not isinstance(sessions, list) or any(
+        not isinstance(row, dict) or not isinstance(row.get("running"), bool) for row in sessions
+    ):
         raise RuntimeError("無法列出本機 herdr session，無法確認哪些 Codex thread 正在使用")
-    sockets = {session.get("socket_path") for session in sessions if session.get("running")}
-    if any(not isinstance(socket, str) or not socket for socket in sockets):
-        raise RuntimeError("執行中的 herdr session 缺少 socket 路徑")
+    sockets = set()
+    for session in sessions:
+        if session.get("connection_error"):
+            raise RuntimeError("herdr session 無法連線，無法確認哪些 Codex thread 正在使用")
+        socket_path = session.get("socket_path")
+        if session["running"]:
+            if not isinstance(socket_path, str) or not socket_path.strip():
+                raise RuntimeError("執行中的 herdr session 缺少 socket 路徑")
+            sockets.add(socket_path)
+        elif isinstance(socket_path, str) and socket_path.strip():
+            # The connection can be refused while a server socket is still present.
+            if os.path.lexists(socket_path):
+                raise RuntimeError("herdr socket 存在但無法連線，無法確認哪些 Codex thread 正在使用")
     if explicit := os.environ.get("HERDR_SOCKET_PATH"):
         sockets.add(explicit)
-    for socket_path in sorted(s for s in sockets if isinstance(s, str) and s):
+    for socket_path in sorted(sockets):
         response = messaging._herdr("pane", "list", socket_path=socket_path) or {}
         result = response.get("result")
         panes = result.get("panes") if isinstance(result, dict) else None
@@ -204,14 +261,41 @@ def _panes() -> Iterator[dict]:
 
 
 def _processes() -> Iterator[Path]:
-    if pane_agents.PROC_ROOT.is_dir():
-        for proc in pane_agents.PROC_ROOT.iterdir():
-            if proc.name.isdigit() and pane_agents._matches_proc_kind(proc, pane_agents.CODEX)[0]:
-                yield proc
+    if not pane_agents.PROC_ROOT.is_dir():
+        return
+    for proc in _proc_entries():
+        comm, args = _proc_identity(proc)
+        argv0 = Path(args[0]).name if args else ""
+        if (
+            "codex" in {comm, argv0}
+            or ({comm, argv0} & {"node", "nodejs"} and len(args) > 1
+                and Path(args[1]).name in {"codex", "codex.js", "codex.mjs"})
+        ):
+            # Pane discovery excludes app-server because it is not a TUI.
+            # Its open files still protect conversations from archival.
+            yield proc
+
+
+def _require_process_inventory() -> None:
+    if not pane_agents.PROC_ROOT.is_dir():
+        raise RuntimeError("無法讀取 /proc，無法確認哪些 Codex thread 正在使用")
+
+
+def _process_activity(proc: Path) -> tuple[set[str], Path | None]:
+    threads = {thread for arg in pane_agents._read_cmdline(proc) if (thread := _uuid(arg))}
+    for path in _open_rollouts(proc, strict=True):
+        if match := _ROLLOUT.fullmatch(path.name):
+            threads.add(match[1].lower())
+    try:
+        cwd = _absolute(os.readlink(proc / "cwd").removesuffix(" (deleted)"))
+    except (FileNotFoundError, ProcessLookupError):
+        return threads, None
+    return threads, _canonical(cwd) if cwd is not None else None
 
 
 def active() -> tuple[set[str], set[Path]]:
     """Protect threads open by a process or reported by any local herdr session."""
+    _require_process_inventory()
     threads: set[str] = set()
     directories: set[Path] = set()
     for pane in _panes():
@@ -225,33 +309,39 @@ def active() -> tuple[set[str], set[Path]]:
             raise RuntimeError("Codex 窗格缺少工作目錄，無法確認它正在使用的 thread")
         directories.update(cwds)
     for proc in _processes():
-        for path in _open_rollouts(proc):
-            if match := _ROLLOUT.fullmatch(path.name):
-                threads.add(match[1].lower())
-        threads.update(thread for arg in pane_agents._read_cmdline(proc) if (thread := _uuid(arg)))
-        if pane_agents.process_environ(int(proc.name)).get("HERDR_PANE_ID"):
-            try:
-                cwd = _absolute(os.readlink(proc / "cwd").removesuffix(" (deleted)"))
-            except OSError:
-                continue
-            if cwd is not None:
-                directories.add(_canonical(cwd))
+        proc_threads, cwd = _process_activity(proc)
+        threads.update(proc_threads)
+        if cwd is not None:
+            directories.add(cwd)
     return threads, directories
 
 
 def _homes() -> dict[Path, set[str]]:
-    # Distinct homes may use the same login but hold different rollouts.
-    homes = {_canonical(home): set() for home in paths.HOME.glob(".codex*") if home.is_dir()}
-    homes.setdefault(_home(os.environ), set()).add(os.environ.get("CODEX_SQLITE_HOME", ""))
+    # Restrict discovery to account homes, including aliases between those homes.
     user = _canonical(paths.HOME)
-    for proc in _processes():
-        env = pane_agents.process_environ(int(proc.name))
-        # Another HOME can belong to a separate login or an isolated test run.
-        if _user_home(env) != user:
+    homes: dict[Path, set[str]] = {}
+    for entry in user.glob(".codex*"):
+        if not _HOME_NAME.fullmatch(entry.name) or not entry.is_dir():
             continue
+        home = _canonical(entry)
+        if home.parent == user and _HOME_NAME.fullmatch(home.name):
+            homes.setdefault(home, set())
+
+    def add_sqlite(env: Mapping[str, str]) -> None:
         override = env.get("CODEX_HOME")
-        if not override or _absolute(override) is not None:
-            homes.setdefault(_home(env), set()).add(env.get("CODEX_SQLITE_HOME", ""))
+        user_home = _user_home(env) or user
+        named_home = _absolute(override) if override else user_home / ".codex"
+        if named_home is None or named_home.parent != user or not _HOME_NAME.fullmatch(named_home.name):
+            return
+        home = _canonical(named_home)
+        if home in homes:
+            homes[home].add(env.get("CODEX_SQLITE_HOME", ""))
+
+    add_sqlite(os.environ)
+    for proc in _processes():
+        env = pane_agents.process_environ(int(proc.name), proc_root=pane_agents.PROC_ROOT)
+        if _user_home(env) == user:
+            add_sqlite(env)
     return homes
 
 
@@ -274,14 +364,14 @@ def _rollouts(homes: set[Path]) -> tuple[dict[str, list[Rollout]], dict[str, set
     return indexed, parents
 
 
-def _with_ancestors(threads: set[str], parents: Mapping[str, set[str]]) -> set[str]:
+def _related_threads(threads: set[str], links: Mapping[str, set[str]]) -> set[str]:
     protected = set(threads)
     pending = list(threads)
     while pending:
         thread = pending.pop()
-        for parent in parents.get(thread, set()) - protected:
-            protected.add(parent)
-            pending.append(parent)
+        for related in links.get(thread, set()) - protected:
+            protected.add(related)
+            pending.append(related)
     return protected
 
 
@@ -310,7 +400,26 @@ def protected_threads(
         ):
             blocked.add(thread)
     # Codex archives the spawned descendants of a thread as part of the same RPC.
-    return _with_ancestors(blocked, parents)
+    return _related_threads(blocked, parents)
+
+
+def _still_protected(
+    threads: set[str], indexed: Mapping[str, list[Rollout]], cutoff: int | None,
+) -> bool:
+    directories = set()
+    for thread in threads:
+        for row in indexed.get(thread, []):
+            if not _disposable(row.cwd) or (cutoff is not None and _recent(row.path, cutoff)):
+                return True
+            directories.add(_canonical(row.cwd))
+    # The batch already checked every herdr session. Recheck only evidence for
+    # this thread and any descendants, including Codex processes started since.
+    _require_process_inventory()
+    for proc in _processes():
+        active_ids, cwd = _process_activity(proc)
+        if not threads.isdisjoint(active_ids) or cwd in directories:
+            return True
+    return False
 
 
 def in_use(rollout: Rollout) -> bool:
@@ -330,6 +439,9 @@ def archive(rollout: Rollout, env_overrides: Mapping[str, str], *, cutoff: int |
     sqlite = env_overrides.get("CODEX_SQLITE_HOME")
     if sqlite and _absolute(sqlite) is None:
         raise RuntimeError("CODEX_SQLITE_HOME 必須是絕對路徑")
+    binary = codex_binary()
+    if binary is None:
+        raise RuntimeError("找不到 Codex 執行檔")
     env = dict(os.environ)
     env.pop("CODEX_SQLITE_HOME", None)
     env.pop("CODEX_EXEC_SERVER_URL", None)
@@ -339,7 +451,8 @@ def archive(rollout: Rollout, env_overrides: Mapping[str, str], *, cutoff: int |
         raise RuntimeError("rollout 剛有活動，略過封存")
     result = subprocess.run(
         # An existing daemon may have been started with a different SQLite home.
-        ["codex", "--no-daemon", "archive", rollout.thread], cwd=rollout.home, env=env,
+        [os.path.abspath(binary), "--no-daemon", "archive", rollout.thread], cwd=rollout.home, env=env,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         stdin=subprocess.DEVNULL, capture_output=True, text=True, **UTF8,
         timeout=30, check=False,
     )
@@ -356,6 +469,10 @@ def tidy(*, dry_run: bool, older_than_hours: int | None = None, json_output: boo
     homes = _homes()
     indexed, parents = _rollouts(set(homes))
     protected = protected_threads(indexed, parents, disposable_only=True, cutoff=cutoff)
+    children: dict[str, set[str]] = defaultdict(set)
+    for child, ancestors in parents.items():
+        for parent in ancestors:
+            children[parent].add(child)
     count = archived = failed = 0
     for thread, rows in indexed.items():
         if thread in protected:
@@ -371,7 +488,8 @@ def tidy(*, dry_run: bool, older_than_hours: int | None = None, json_output: boo
             if len(sqlite) > 1:
                 raise RuntimeError("無法判定這個 Codex home 使用的 SQLite 目錄")
             overrides = {"CODEX_SQLITE_HOME": sqlite.pop()} if sqlite else {}
-            if thread in protected_threads(indexed, parents, disposable_only=True, cutoff=cutoff):
+            related = _related_threads({thread}, children)
+            if _still_protected(related, indexed, cutoff):
                 print(f"略過 {thread}，Codex thread 正在使用、近期有活動或工作目錄已變更", file=log)
                 continue
             if row.path.exists() or _read_rollout(
