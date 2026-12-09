@@ -411,9 +411,14 @@ def _tidy_codex() -> Step:
     binary = _binary("codex")
     if not binary:
         return Step("Codex 封存", note="未安裝 Codex，略過")
+    bin_dirs = dict.fromkeys(
+        str(Path(executable).absolute().parent) for executable in (binary, _herdr_binary()) if executable
+    )
+    if path := os.environ.get("PATH"):
+        bin_dirs[path] = None
     code, output = _run(
         [*paths.scheduled_command(), "agents", "tidy", "--yes", "--older-than-hours", "24", "--json"],
-        extra_env={"PATH": os.pathsep.join((str(Path(binary).absolute().parent), os.environ.get("PATH", "")))},
+        extra_env={"PATH": os.pathsep.join(bin_dirs)},
     )
     summary, _, details = output.partition("\n")
     try:

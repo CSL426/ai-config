@@ -1,5 +1,6 @@
 """One nightly schedule, two switches: update the tools, then save memory with the new acg."""
 
+import os
 import plistlib
 import subprocess
 from pathlib import Path
@@ -195,6 +196,8 @@ def test_night_runs_tidy_after_update_before_push_and_records_partial_success(
     monkeypatch.setattr(locking, "BACKUP_BASE", machine / "backup")
     order = []
     binary = machine / "bin" / "codex"
+    herdr = machine / "local" / "bin" / "herdr"
+    monkeypatch.setattr(autoupdate, "_herdr_binary", lambda: str(herdr))
     monkeypatch.setattr(autoupdate, "_binary", lambda tool: str(binary) if tool == "codex" else None)
     monkeypatch.setattr(autoupdate, "_update_tool", order.append)
     monkeypatch.setattr(autoupdate, "_update_herdr", lambda: None)
@@ -203,7 +206,7 @@ def test_night_runs_tidy_after_update_before_push_and_records_partial_success(
     def run(argv, **kwargs):
         if argv[1:3] == ["agents", "tidy"]:
             assert argv == ["acg", "agents", "tidy", "--yes", "--older-than-hours", "24", "--json"]
-            assert kwargs["extra_env"]["PATH"].startswith(str(binary.parent))
+            assert kwargs["extra_env"]["PATH"].split(os.pathsep)[:2] == [str(binary.parent), str(herdr.parent)]
             order.append("tidy")
             return 1, '{"archived": 2, "failed": 1}\n封存失敗 fixture\n'
         raise AssertionError(argv)
