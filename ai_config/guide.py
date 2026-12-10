@@ -863,7 +863,11 @@ subagent launches (the Agent tool, `Task` in older versions): each is
 `description` is a case-insensitive regex over the launch's description
 and `require_model` lists the models it must name, e.g. reviews on `opus`
 when the default subagent model is cheaper. `allow_subagent_types`
-(default `["fork"]`) lets through types that take no model. When the user corrects something a command check could have
+(default `["fork"]`) lets through types that take no model. A rule with
+`subagent_type` (a regex over the launch's type) instead of `description`
+refuses that type outright, only where its `when_env` variable is set if it
+names one, e.g. `codex:` subagents inside herdr (`HERDR_PANE_ID`), whose work
+goes to `acg agents` helper panes. When the user corrects something a command check could have
 caught, add a rule there rather than another sentence in CLAUDE.md. `memory-entry` and `handoff-reminder` are installed by their own
 features (`memory enable`, `memory handoff remind enable`) and appear here
 for visibility.
