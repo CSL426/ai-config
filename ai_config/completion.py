@@ -22,6 +22,7 @@ COMMANDS = (
     "msg",
     "agents",
     "autoupdate",
+    "apps",
     "repos",
     "gui",
     "desktop",
@@ -129,6 +130,13 @@ def bash_completion() -> str:
                 COMPREPLY=( $(compgen -W 'status enable disable' -- "$current") )
             elif [[ "${{COMP_WORDS[2]}}" == tidy ]]; then
                 COMPREPLY=( $(compgen -W '--dry-run --yes --older-than-hours --json' -- "$current") )
+            fi
+            ;;
+        apps)
+            if (( COMP_CWORD == 2 )); then
+                COMPREPLY=( $(compgen -W 'status setup instructions' -- "$current") )
+            elif (( COMP_CWORD == 3 )); then
+                COMPREPLY=( $(compgen -W 'muse' -- "$current") )
             fi
             ;;
         autoupdate)
@@ -277,6 +285,17 @@ def powershell_completion() -> str:
             }}
             else {{
                 $candidates = @()
+            }}
+        }}
+        elseif ($command -eq 'apps') {{
+            if (
+                $arguments.Count -eq 1 -or
+                ($arguments.Count -eq 2 -and $arguments[-1] -eq $wordToComplete)
+            ) {{
+                $candidates = @('status', 'setup', 'instructions')
+            }}
+            else {{
+                $candidates = @('muse')
             }}
         }}
         elseif ($command -eq 'autoupdate') {{
