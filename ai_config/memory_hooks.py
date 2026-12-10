@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 
 from . import hooks, links, memory_journal, memory_paths, safety
@@ -257,18 +258,17 @@ def _announce_failed_autoupdate(value: dict) -> None:
     )
 
 
-def _announce_reset_credits(value: dict) -> None:
+def _announce_reset_credits(value: dict, now: datetime | None = None) -> None:
     """Say when a Codex reset coupon is about to expire or the weekly quota is nearly gone.
 
     Reads only what keepalive last recorded: no network call at session start.
+    `now` is for tests: records built around a fixed date expire on the real clock.
     """
     if value.get("hook_event_name") != "SessionStart":
         return
-    from datetime import UTC, datetime
-
     from . import keepalive_limits
 
-    now = datetime.now(UTC)
+    now = now or datetime.now(UTC)
     lines = []
     for home, record in sorted(keepalive_limits.read_json(keepalive_limits.limits_path()).items()):
         lines.extend(f"{home}:{alert}" for alert in keepalive_limits.reset_reminders(record, now)[1])

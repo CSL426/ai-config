@@ -120,7 +120,7 @@ def test_session_start_repeats_only_the_warnings(state: Path, capsys) -> None:
 
     memory_hooks._announce_reset_credits({"hook_event_name": "UserPromptSubmit"})
     assert capsys.readouterr().out == ""
-    memory_hooks._announce_reset_credits(start)
+    memory_hooks._announce_reset_credits(start, now=NOW)
     out = capsys.readouterr().out
     assert ".codex-a" in out and ".codex-b" not in out
 
