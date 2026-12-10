@@ -314,7 +314,8 @@ def spawn(kind: str, *, name: str = "", cwd: Path | None = None,
                 f"依照交辦範圍完成工作，用 acg msg send {lead} 回報。"
             )
             if brief:
-                initial += f" 請讀取交辦檔 {json.dumps(str(brief), ensure_ascii=False)} 並照做。"
+                # 路徑原樣放在「」裡:json 的跳脫會讓 Windows 路徑變成雙反斜線
+                initial += f" 請讀取交辦檔「{brief}」並照做。"
             elif prompt:
                 # herdr 不接受含換行的啟動參數(invalid_agent_argument),第一則提示壓成一行
                 initial += " " + " ".join(prompt.split())

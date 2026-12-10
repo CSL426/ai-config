@@ -1,5 +1,6 @@
 """Codex reset coupons: read from the app-server, recorded, and warned about."""
 
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -160,6 +161,7 @@ def test_the_app_server_is_asked_to_read_and_never_to_redeem() -> None:
     assert not any("consume" in text for text in strings)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the fake codex is a shebang script, which Windows cannot run directly")
 def test_the_json_rpc_exchange_reads_the_result(tmp_path: Path, monkeypatch) -> None:
     script = tmp_path / "fake-codex"
     script.write_text(

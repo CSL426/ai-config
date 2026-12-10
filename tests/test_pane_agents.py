@@ -305,6 +305,7 @@ def test_proc_helpers_return_empty_when_proc_missing_or_on_windows(
     assert pane_agents.running_version(pane_agents.CODEX, 123) == ""
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no /proc; production never reads one there")
 def test_session_id_prefers_herdr_then_claude_record_and_agy_presence_lock(tmp_path: Path) -> None:
     claude_home = tmp_path / ".claude"
     (claude_home / "sessions").mkdir(parents=True)
@@ -564,6 +565,7 @@ def test_stale_codex_exe_path_safety_net_and_script_wrapper_handling() -> None:
     ) is False
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no /proc; production never reads one there")
 def test_pane_stale_uses_proc_exe_for_agy_and_codex(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

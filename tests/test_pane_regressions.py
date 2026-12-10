@@ -248,7 +248,8 @@ def test_switch_account_reattaches_under_the_old_account_when_the_new_one_fails(
 
     def submit(target: pane_fake.Pane, line: str) -> bool:
         # 新帳號的 codex 一啟動就結束(例如登入失效)
-        return f"CODEX_HOME={new}" in line
+        # shell 引號依平台而不同(Windows 路徑會被單引號包住),只認路徑本身
+        return "CODEX_HOME=" in line and str(new) in line
 
     fake.on_submit = submit
     with pytest.raises(Exception):  # noqa: B017 - which error is not the point
