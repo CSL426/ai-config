@@ -141,3 +141,31 @@ test("顯示夜間封存筆數與開關狀態", async ({ page }) => {
   await expect(page.locator("#autoupdate-hint")).toContainText("夜間 Codex 封存已關閉");
   await expect(page.locator("#autoupdate-steps")).toContainText("已封存 2 個 Codex thread");
 });
+
+test("沒排自動更新時重開 session 的開關不能按", async ({ page }) => {
+  await boot(page);
+  await openAutomation(page, { ...base, autoupdate: { ...ran, installed: false, restart_sessions: false } });
+
+  await expect(page.locator("#restart-sessions-toggle")).toBeDisabled();
+});
+
+test("更新後重開 session 的開關跟著自動更新", async ({ page }) => {
+  await boot(page);
+  await openAutomation(page, { ...base, autoupdate: { ...ran, restart_sessions: false } });
+  await queue(page, "memory_info", { ...base, autoupdate: { ...ran, restart_sessions: true } });
+  await page.locator("#restart-sessions-toggle").click();
+
+  await expect.poll(async () => (await calls(page, "set_restart_sessions")).at(-1)?.args).toEqual([true]);
+  await expect(page.locator("#restart-sessions-toggle")).toBeChecked();
+});
+
+test("重開 session 的設定失敗時開關退回原狀", async ({ page }) => {
+  await boot(page);
+  await openAutomation(page, { ...base, autoupdate: { ...ran, restart_sessions: false } });
+  await queue(page, "set_restart_sessions", { ...success, code: 1, output: "寫不進設定" });
+
+  await page.locator("#restart-sessions-toggle").click();
+
+  await expect(page.locator("#restart-sessions-toggle")).not.toBeChecked();
+  await expect(page.locator("#automation-feedback")).toContainText("寫不進設定");
+});

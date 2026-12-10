@@ -535,6 +535,23 @@ class ManagementApi:
         finally:
             self._lock.release()
 
+    def set_restart_sessions(self, wanted):
+        """After the nightly update, reopen AI sessions still on the old version (agents restart --stale)."""
+        if not isinstance(wanted, bool):
+            return outcome(1, "參數不正確", "INVALID_ARGUMENT")
+        if not self._lock.acquire(blocking=False):
+            return outcome(1, "另一個動作正在執行", "BUSY")
+        try:
+            from . import autoupdate
+
+            autoupdate.set_restart_sessions(wanted)
+            message = "更新後會重開還在跑舊版的 session" if wanted else "更新後不再重開 session"
+            return {**outcome(), "output": message}
+        except (OSError, RuntimeError, ValueError) as exc:
+            return failure(exc)
+        finally:
+            self._lock.release()
+
     def set_autopush_slot(self, clock):
         """Move this machine to a chosen time and rebuild its schedule."""
         if not isinstance(clock, str) or ":" not in clock:
