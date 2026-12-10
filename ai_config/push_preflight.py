@@ -20,6 +20,7 @@ from .commands.sync import (
 )
 from .config import configured_remote_provider
 from .console import log_error, log_info, log_warn
+from .memory_index import unpublished_secret
 from .memory_paths import INDEX_NAME
 from .paths import (
     ENTRYPOINT,
@@ -28,7 +29,6 @@ from .paths import (
     SCRIPT_DIR,
     WINDOWS_MODE,
 )
-from .safety import SECRET_PATTERN as _SECRET_PATTERN
 
 _ALLOW_SECRET_PATHS = False
 # 看過、確定是誤判的那幾份:只放行它們,同一次推送裡其他被判定的照樣處理
@@ -432,7 +432,7 @@ def _staged_secret_paths() -> "list[str] | None":
             )
             _git_failure("Scanning staged content", text_result)
             return None
-        if _SECRET_PATTERN.search(result.stdout):
+        if unpublished_secret(result.stdout, SCRIPT_DIR):
             matches.append(path)
     return matches
 
@@ -538,7 +538,7 @@ def _ahead_secret_paths(commits: list[str]) -> "list[str] | None":
                 )
                 _git_failure(f"Scanning local commit {commit[:12]}", text_result)
                 return None
-            if _SECRET_PATTERN.search(result.stdout):
+            if unpublished_secret(result.stdout, SCRIPT_DIR):
                 matches.add(path)
     return sorted(matches)
 
