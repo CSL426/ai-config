@@ -617,7 +617,7 @@ def test_a_memory_push_behind_the_remote_fast_forwards_first(
 ) -> None:
     """Behind with nothing of its own committed, a memory push used to stop and ask for a pull."""
     root = tracked_memory(data_repo)
-    _remote_commit(data_repo, tmp_path, "memory/topics/other.md", "from gb10\n")
+    _remote_commit(data_repo, tmp_path, "memory/topics/other.md", "from another machine\n")
     (root / "MEMORY.md").write_text("# Notes\n- local\n", encoding="utf-8")
     patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
 
