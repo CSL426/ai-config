@@ -60,10 +60,20 @@ class StepAside:
         return [step.path for step in self.steps]
 
     def undo(self) -> None:
-        """The merge failed after all: leave the worktree as it was found."""
+        """The merge failed after all: leave the worktree as it was found.
+
+        Only a path still in the state the move left is put back: a note
+        saved there since (or one interrupted before its move) is newer than
+        what was set aside and stays as it is (review, 2026-12-10).
+        """
         for step in reversed(self.steps):
             target = self.root / step.path
             try:
+                if step.action == "remove":
+                    if target.exists() or target.is_symlink():
+                        continue
+                elif not _equals_head(self.root, step.path, target):
+                    continue
                 if step.action == "restore-deleted":
                     target.unlink(missing_ok=True)
                 else:
@@ -73,6 +83,15 @@ class StepAside:
             except OSError:
                 continue
         self.steps = []
+
+
+def _equals_head(root: Path, path: str, target: Path) -> bool:
+    """Whether the file is HEAD's version, as a checkout made it."""
+    if target.is_symlink() or not target.is_file():
+        return False
+    stored = _git(root, "hash-object", f"--path={path}", "--", path)
+    committed = _git(root, "rev-parse", "--verify", f"HEAD:{path}")
+    return _ok(stored) and _ok(committed) and stored.stdout.strip() == committed.stdout.strip()
 
 
 def _incoming_entry(root: Path, upstream: str, path: str) -> "tuple[int, bytes] | None":
