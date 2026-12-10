@@ -565,7 +565,7 @@ def _ahead_secret_paths(commits: list[str]) -> "list[str] | None":
                 return None
             if _SECRET_PATTERN.search(result.stdout):
                 matches.add(path)
-                if path in _ALLOWED_SECRET_PATHS and not _is_worktree_copy(path, commit):
+                if path in _ALLOWED_SECRET_PATHS and not _is_worktree_copy(path, commit, result.stdout):
                     stale.add(path)
     if stale:
         # 放行的是讀過的那一版(工作區的檔案);還沒推出去的舊 commit 裡別的版本沒人看過
@@ -576,12 +576,18 @@ def _ahead_secret_paths(commits: list[str]) -> "list[str] | None":
     return sorted(matches)
 
 
-def _is_worktree_copy(path: str, commit: str) -> bool:
+def _is_worktree_copy(path: str, commit: str, blob: bytes) -> bool:
     """Whether the commit's version of path is the one in the worktree, the one that was read.
 
-    Compared as git would store the worktree file (core.autocrlf, filters),
-    not byte for byte: a CRLF checkout of the same note is the same version.
+    Either check means the user saw that content: the same bytes, or the
+    same blob as git would store the worktree file (a CRLF checkout under
+    core.autocrlf). hash-object alone misses a blob that itself holds CRLF.
     """
+    try:
+        if (SCRIPT_DIR / path).read_bytes() == blob:
+            return True
+    except OSError:
+        return False
     stored = _run_repo_git("hash-object", f"--path={path}", "--", path)
     committed = _run_repo_git("rev-parse", "--verify", f"{commit}:{path}")
     return (
@@ -989,12 +995,26 @@ def _hold_back_notes(selected: list[str], paths: list[str], held: "set[str]") ->
         "a note you read and found to be a false positive goes with:"
     )
     waivable = [path for path in paths if os.path.lexists(SCRIPT_DIR / path)]
-    if all(path.isprintable() for path in waivable):
+    if not any(_unsafe_in_a_command(path) for path in waivable):
         print(f"  {allow_line(waivable)}")
     else:
         # 檔名有控制字元時印出來的指令貼回 shell 會變成另一個名字,不如請人先改名
         log_info("A note's file name has control characters; rename it, then push again to get the line")
     return True
+
+
+def _unsafe_in_a_command(path: str) -> bool:
+    """Characters a pasted command would not carry back as typed: controls, format marks, raw bytes.
+
+    A full-width or no-break space is not printable to Python, but shlex
+    quotes it and it pastes back fine, so it does not count.
+    """
+    import unicodedata
+
+    return any(
+        unicodedata.category(char) in ("Cc", "Cf") or "\udc80" <= char <= "\udcff"
+        for char in path
+    )
 
 
 def _rename_sources(paths: list[str]) -> list[str]:
