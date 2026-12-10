@@ -1053,3 +1053,78 @@ def test_a_waiver_covers_only_the_version_that_was_read(
 
     assert push.do_push("memory", allowed_secret_paths=frozenset({"memory/topics/n.md"})) == 1
     assert git(data_repo, "rev-list", "--count", "origin/main..HEAD") == "2"
+
+
+def test_an_interrupted_step_aside_keeps_notes_saved_meanwhile(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """Delta review (Codex): undo wrote the set-aside bytes over notes saved during the step-aside."""
+    from ai_config import identical_incoming
+
+    tracked_memory(data_repo)
+    other = _other_clone(tmp_path)
+    for name in ("a.md", "b.md"):
+        (other / "memory" / name).write_text("ordinary\n", encoding="utf-8")
+        (data_repo / "memory" / name).write_text("ordinary\n", encoding="utf-8")
+    git(other, "add", "memory")
+    git(other, "commit", "-m", "two notes")
+    git(other, "push")
+    git(data_repo, "fetch", "-q")
+    target = git(data_repo, "rev-parse", "origin/main")
+    real_unlink = Path.unlink
+    calls = []
+
+    def save_then_interrupt(self: Path, *args, **kwargs) -> None:
+        calls.append(self.name)
+        if len(calls) == 2:
+            (data_repo / "memory/a.md").write_text("new local revision\n", encoding="utf-8")
+            (data_repo / "memory/b.md").write_text("another local revision\n", encoding="utf-8")
+            raise KeyboardInterrupt
+        real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", save_then_interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        identical_incoming.step_aside_identical(data_repo, target)
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+
+    assert (data_repo / "memory/a.md").read_text(encoding="utf-8") == "new local revision\n"
+    assert (data_repo / "memory/b.md").read_text(encoding="utf-8") == "another local revision\n"
+
+
+def test_a_waiver_covers_the_read_version_in_a_crlf_checkout(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Delta review (Codex): with core.autocrlf the worktree bytes never equal the committed blob."""
+    root = tracked_memory(data_repo)
+    git(data_repo, "config", "core.autocrlf", "true")
+    note = root / "topics/n.md"
+    note.parent.mkdir()
+    note.write_bytes(("the rule flags " + _token_line()).encode())
+    git(data_repo, "add", "memory")
+    git(data_repo, "commit", "-m", "false positive")
+    # 讓 git 自己重新 checkout:Windows 上就是這樣拿到 CRLF 的工作區檔案
+    note.unlink()
+    git(data_repo, "checkout", "--", "memory/topics/n.md")
+    assert note.read_bytes().endswith(b"\r\n")
+    assert git(data_repo, "status", "--porcelain") == ""
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory", allowed_secret_paths=frozenset({"memory/topics/n.md"})) == 0
+
+
+def test_a_hint_for_a_name_with_control_characters_is_not_a_broken_command(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Delta review (Codex): the escaped name pasted back named a different file."""
+    root = tracked_memory(data_repo)
+    try:
+        (root / "tab\tnote.md").write_text(_token_line(), encoding="utf-8")
+    except OSError:
+        pytest.skip("this file system refuses the name")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    push.do_push("memory")
+
+    out = capsys.readouterr()
+    assert "--allow-secret-path" not in out.out
+    assert "rename it" in out.out + out.err

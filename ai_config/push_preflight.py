@@ -20,7 +20,6 @@ from .commands.sync import (
 )
 from .config import configured_remote_provider
 from .console import log_error, log_info, log_warn
-from .identical_incoming import printable
 from .memory_paths import INDEX_NAME
 from .paths import (
     ENTRYPOINT,
@@ -566,7 +565,7 @@ def _ahead_secret_paths(commits: list[str]) -> "list[str] | None":
                 return None
             if _SECRET_PATTERN.search(result.stdout):
                 matches.add(path)
-                if path in _ALLOWED_SECRET_PATHS and not _is_worktree_copy(path, result.stdout):
+                if path in _ALLOWED_SECRET_PATHS and not _is_worktree_copy(path, commit):
                     stale.add(path)
     if stale:
         # 放行的是讀過的那一版(工作區的檔案);還沒推出去的舊 commit 裡別的版本沒人看過
@@ -577,11 +576,18 @@ def _ahead_secret_paths(commits: list[str]) -> "list[str] | None":
     return sorted(matches)
 
 
-def _is_worktree_copy(path: str, blob: bytes) -> bool:
-    try:
-        return (SCRIPT_DIR / path).read_bytes() == blob
-    except OSError:
-        return False
+def _is_worktree_copy(path: str, commit: str) -> bool:
+    """Whether the commit's version of path is the one in the worktree, the one that was read.
+
+    Compared as git would store the worktree file (core.autocrlf, filters),
+    not byte for byte: a CRLF checkout of the same note is the same version.
+    """
+    stored = _run_repo_git("hash-object", f"--path={path}", "--", path)
+    committed = _run_repo_git("rev-parse", "--verify", f"{commit}:{path}")
+    return (
+        stored.returncode == 0 and committed.returncode == 0
+        and stored.stdout.strip() == committed.stdout.strip()
+    )
 
 
 def _ahead_diff(snapshot: _PushSnapshot) -> "str | None":
@@ -982,7 +988,12 @@ def _hold_back_notes(selected: list[str], paths: list[str], held: "set[str]") ->
         "Remove the value from the note (and replace the credential if it is real); "
         "a note you read and found to be a false positive goes with:"
     )
-    print(f"  {printable(allow_line([path for path in paths if os.path.lexists(SCRIPT_DIR / path)]))}")
+    waivable = [path for path in paths if os.path.lexists(SCRIPT_DIR / path)]
+    if all(path.isprintable() for path in waivable):
+        print(f"  {allow_line(waivable)}")
+    else:
+        # 檔名有控制字元時印出來的指令貼回 shell 會變成另一個名字,不如請人先改名
+        log_info("A note's file name has control characters; rename it, then push again to get the line")
     return True
 
 
