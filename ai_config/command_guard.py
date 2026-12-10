@@ -69,17 +69,22 @@ AGENT_TOOLS = ("Agent", "Task")
 
 @dataclass(frozen=True)
 class AgentRule:
-    """A subagent whose description matches must run on one of these models.
+    """A subagent launch this rule turns away.
 
-    A fork inherits the parent's model and takes no `model`, so listed
-    subagent types are let through.
+    With `description`, a matching subagent must run on one of these models;
+    a fork inherits the parent's model and takes no `model`, so listed
+    subagent types are let through. With `subagent_type`, a matching type is
+    refused outright, only where `when_env` is set if it names a variable:
+    inside herdr, Codex work goes to a helper pane the user can watch.
     """
 
     name: str
-    description: re.Pattern
+    description: "re.Pattern | None"
     require_model: tuple[str, ...]
     reason: str
     allow_subagent_types: tuple[str, ...] = ("fork",)
+    subagent_type: "re.Pattern | None" = None
+    when_env: str = ""
 
 
 @dataclass(frozen=True)
@@ -151,10 +156,20 @@ def _agent_rule(entry: object, label: str) -> AgentRule:
     if not isinstance(entry, dict):
         raise TypeError("不是物件")
     description, reason = entry.get("description"), entry.get("reason")
-    if not isinstance(description, str) or not description:
-        raise ValueError("缺 description")
+    kind, when_env = entry.get("subagent_type"), entry.get("when_env", "")
     if not isinstance(reason, str) or not reason:
         raise ValueError("缺 reason")
+    if not isinstance(when_env, str):
+        raise TypeError("when_env 要是字串")
+    if kind is not None:
+        if not isinstance(kind, str) or not kind:
+            raise ValueError("subagent_type 要是非空字串")
+        return AgentRule(
+            name=label, description=None, require_model=(), reason=reason,
+            allow_subagent_types=(), subagent_type=re.compile(kind), when_env=when_env,
+        )
+    if not isinstance(description, str) or not description:
+        raise ValueError("缺 description 或 subagent_type")
     models = _strings(entry.get("require_model"), "require_model")
     allowed = _strings(entry.get("allow_subagent_types", ["fork"]), "allow_subagent_types")
     return AgentRule(
@@ -164,18 +179,32 @@ def _agent_rule(entry: object, label: str) -> AgentRule:
 
 
 def agent_violations(tool_input: dict, rules: list[AgentRule]) -> list[AgentRule]:
-    """Rules a subagent launch breaks: its description matches but its model does not."""
+    """Rules a subagent launch breaks.
+
+    A description rule: the description matches but the model does not. A
+    type rule: the subagent type matches where its variable is set.
+    """
     description = tool_input.get("description")
-    if not isinstance(description, str):
-        return []
     model = tool_input.get("model")
     subagent_type = tool_input.get("subagent_type")
-    return [
-        rule for rule in rules
-        if rule.description.search(description)
-        and subagent_type not in rule.allow_subagent_types
-        and model not in rule.require_model
-    ]
+    found = []
+    for rule in rules:
+        if rule.subagent_type is not None:
+            if (
+                isinstance(subagent_type, str)
+                and rule.subagent_type.search(subagent_type)
+                and (not rule.when_env or os.environ.get(rule.when_env))
+            ):
+                found.append(rule)
+        elif (
+            rule.description is not None
+            and isinstance(description, str)
+            and rule.description.search(description)
+            and subagent_type not in rule.allow_subagent_types
+            and model not in rule.require_model
+        ):
+            found.append(rule)
+    return found
 
 
 def _rule(entry: object, label: str) -> Rule:
@@ -438,12 +467,18 @@ def _check_agent(payload: dict, data_dir: Path) -> int:
         _warn(problems)
         return 0
     for rule in found:
-        wanted = " 或 ".join(rule.require_model)
+        if rule.subagent_type is not None:
+            detail = f"subagent_type {tool_input.get('subagent_type')} 在這裡不能用"
+        else:
+            detail = f"model 要指定 {' 或 '.join(rule.require_model)}"
         print(
             f"這個子代理被 command-guard 的規則「{rule.name}」擋下:"
-            f"{tool_input.get('description')}(model 要指定 {wanted})",
+            f"{tool_input.get('description')}({detail})",
             file=sys.stderr,
         )
         print(f"  {rule.reason}", file=sys.stderr)
-    print("\n請加上 model 參數重新派出，不要改寫描述來繞過這個檢查。", file=sys.stderr)
+    if all(rule.subagent_type is not None for rule in found):
+        print("\n請照規則說的做法派工，不要換個子代理類型來繞過這個檢查。", file=sys.stderr)
+    else:
+        print("\n請加上 model 參數重新派出，不要改寫描述來繞過這個檢查。", file=sys.stderr)
     return 2

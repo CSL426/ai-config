@@ -414,6 +414,52 @@ def test_a_broken_agent_rule_never_blocks(
     assert "bad" in json.loads(capsys.readouterr().out)["systemMessage"]
 
 
+HERDR_FIRST = {
+    "name": "herdr-first",
+    "subagent_type": "^codex:",
+    "when_env": "HERDR_PANE_ID",
+    "reason": "在 herdr 裡交給 Codex 的工作走 acg agents",
+}
+
+
+@pytest.mark.parametrize(("pane", "subagent_type", "blocked"), [
+    ("w1:p1", "codex:codex-rescue", True),
+    ("", "codex:codex-rescue", False),
+    (None, "codex:codex-rescue", False),
+    ("w1:p1", "general-purpose", False),
+    ("w1:p1", None, False),
+])
+def test_a_subagent_type_can_be_ruled_out_where_an_env_var_is_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    pane: "str | None", subagent_type: "str | None", blocked: bool,
+) -> None:
+    """2026-12-10: sessions inside herdr kept sending Codex work to a hidden subagent."""
+    if pane is None:
+        monkeypatch.delenv("HERDR_PANE_ID", raising=False)
+    else:
+        monkeypatch.setenv("HERDR_PANE_ID", pane)
+    _write_rules(tmp_path, {"rules": [], "agent_rules": [REVIEW, HERDR_FIRST]})
+    tool_input = {"description": "fix the parser", "model": "opus"}
+    if subagent_type is not None:
+        tool_input["subagent_type"] = subagent_type
+    payload = {"tool_name": "Agent", "cwd": str(tmp_path), "tool_input": tool_input}
+
+    assert _run(monkeypatch, tmp_path, payload) == (2 if blocked else 0)
+    if blocked:
+        err = capsys.readouterr().err
+        assert "herdr-first" in err and "acg agents" in err and "model" not in err
+
+
+def test_an_agent_rule_needs_a_description_or_a_subagent_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    _write_rules(tmp_path, {"agent_rules": [{"name": "empty", "reason": "r"}]})
+    payload = {"tool_name": "Agent", "cwd": str(tmp_path), "tool_input": {"description": "x"}}
+
+    assert _run(monkeypatch, tmp_path, payload) == 0
+    assert "empty" in json.loads(capsys.readouterr().out)["systemMessage"]
+
+
 def test_an_installed_hook_with_the_old_matcher_is_refreshed(home: Path) -> None:
     hooks.configure(hooks.COMMAND_GUARD, True)
     settings = home / "settings.json"
