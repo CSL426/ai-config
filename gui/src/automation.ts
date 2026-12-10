@@ -31,6 +31,9 @@ onSync(({ managementBlocked }) => {
   )) {
     control.disabled = managementBlocked || state.memoryLoading;
   }
+  // 這一步跟著每晚的更新跑:沒排更新時勾了也不會發生
+  $<HTMLInputElement>("#restart-sessions-toggle").disabled = managementBlocked || state.memoryLoading
+    || !state.memoryInfo?.autoupdate?.installed;
   $<HTMLButtonElement>("#automation-open").disabled = managementBlocked;
   $<HTMLButtonElement>("#automation-refresh").disabled = managementBlocked || state.memoryLoading;
 });
@@ -223,6 +226,8 @@ function autoupdateLine(step: AutoupdateStep): string {
 function renderAutoupdate(info: MemoryInfo): void {
   const state = info.autoupdate ?? { installed: false, time: "", last_run: "", steps: [] };
   $<HTMLInputElement>("#autoupdate-toggle").checked = state.installed;
+  const restart = $<HTMLInputElement>("#restart-sessions-toggle");
+  restart.checked = state.restart_sessions === true;
   // 沒更新成功的工具要看得到,不然一台落後好幾版也沒人發現
   // 安裝方式讓它沒辦法自動更新的（⚠）也要提醒，不只失敗的
   const failed = state.steps.filter((step) => !step.ok || step.warn);
@@ -285,6 +290,27 @@ async function configureAutoupdate(wanted: boolean): Promise<void> {
 
 $<HTMLInputElement>("#autoupdate-toggle").addEventListener("change", (event) => {
   void configureAutoupdate((event.currentTarget as HTMLInputElement).checked);
+});
+
+async function configureRestartSessions(wanted: boolean): Promise<void> {
+  const bridge = api();
+  const toggle = $<HTMLInputElement>("#restart-sessions-toggle");
+  const previous = state.memoryInfo?.autoupdate?.restart_sessions === true;
+  if (!bridge || state.running || state.pendingPreview) {
+    toggle.checked = previous;
+    return;
+  }
+  const result = await perform(wanted ? "更新後重開 session" : "更新後不重開 session", async () => {
+    const response = await bridge.set_restart_sessions(wanted);
+    if (response.code === 0) await refreshMemory();
+    return response;
+  }, false);
+  if (!result || result.code !== 0) toggle.checked = previous;
+  if (result) feedback(notice, result.output, result.code !== 0);
+}
+
+$<HTMLInputElement>("#restart-sessions-toggle").addEventListener("change", (event) => {
+  void configureRestartSessions((event.currentTarget as HTMLInputElement).checked);
 });
 
 async function configureHandoffReminder(enabled: boolean): Promise<void> {

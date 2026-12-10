@@ -403,6 +403,13 @@ codex plugin add acg@acg</textarea>
               <span class="autopush-hint" id="autoupdate-hint">每晚先更新 Claude Code、Codex、Antigravity、herdr（沒有 session 在跑時）和 acg，再用新版上傳記憶；沒裝的略過，一個失敗不影響其他。</span>
             </span>
           </label>
+          <label class="autopush-row" id="restart-sessions-row">
+            <input type="checkbox" id="restart-sessions-toggle" />
+            <span class="autopush-text">
+              <span class="autopush-title">更新後重開舊版的 AI session</span>
+              <span class="autopush-hint">自動更新完，把還在跑舊版的 Claude、Codex、Antigravity 在原本的 herdr 窗格重開、接回同一段對話。要先開每天自動更新。</span>
+            </span>
+          </label>
           <p class="package-hint autopush-failure" id="autoupdate-failure" role="status" hidden></p>
           <div class="autopush-slot" id="autoupdate-steps-row" hidden>
             <ul class="keepalive-accounts" id="autoupdate-steps"></ul>

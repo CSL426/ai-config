@@ -396,6 +396,12 @@ def test_the_desktop_app_toggles_it(monkeypatch: pytest.MonkeyPatch) -> None:
     assert api.set_autoupdate(True)["output"] == "已排定每天 06:00"
     assert api.set_autoupdate(False)["code"] == 0
     assert api.set_autoupdate("yes")["error"] == "INVALID_ARGUMENT"
+    restart = Mock(return_value=True)
+    monkeypatch.setattr(autoupdate, "set_restart_sessions", restart)
+    assert api.set_restart_sessions(True)["code"] == 0
+    assert api.set_restart_sessions(False)["code"] == 0
+    assert [call.args for call in restart.call_args_list] == [(True,), (False,)]
+    assert api.set_restart_sessions("yes")["error"] == "INVALID_ARGUMENT"
 
     enable.assert_called_once_with()
     disable.assert_called_once_with()
