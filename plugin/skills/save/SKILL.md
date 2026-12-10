@@ -13,6 +13,10 @@ allowed-tools: Bash(acg status:*), Bash(ai-config status:*), Bash(acg push:*), B
 1. 執行 `acg status [工具]`,把變更列給使用者。
 2. 他確認之後,執行 `acg push [工具]`。
 
+`acg push all` 包含已安裝的 Herdr。只收集 Herdr 時，先用
+`acg status --category herdr` 檢查，再用 `acg init --category herdr`
+寫入本機資料庫，最後用 `acg push all` 審閱所有待上傳變更。
+
 - push 會停在確認提示。若這個 session 沒有終端機,加 `--yes` 讓它自動同意(舊名 `--force`,auto mode 會把它當成破壞性操作);
   那表示使用者已經在上一步看過內容了。
 - 落後遠端時會被拒絕,要先 `/acg sync`。
@@ -28,4 +32,4 @@ allowed-tools: Bash(acg status:*), Bash(ai-config status:*), Bash(acg push:*), B
 - 說「另一個 acg push 正在進行」時,不要重試也不要清 stage:等那個 push(可能是使用者
   開著的終端機)結束。
 
-引數:`$ARGUMENTS`
+引數:`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

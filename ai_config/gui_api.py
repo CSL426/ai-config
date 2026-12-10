@@ -254,6 +254,7 @@ class GuiApi(ManagementApi, DeployApi):
         and a dry-run push against the remote would stall it. Whether the
         remote accepts writes is answered by running a real command.
         """
+        from .claude_plugin import plugin_status
         from .config import (
             ConfigError,
             configured_gdrive_folder,
@@ -292,6 +293,7 @@ class GuiApi(ManagementApi, DeployApi):
             "gdrive_folder": folder,
             "gdrive_folder_url": folder_url,
             "signed_in": signed_in,
+            "plugin_status": plugin_status(),
         }
 
     @staticmethod

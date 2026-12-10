@@ -117,10 +117,13 @@
           <div id="settings-switch-form"></div>
         </div>
         <div class="settings-group">
-          <p class="settings-label">Claude Code 斜線指令</p>
-          <p class="package-hint">裝成外掛後，選單上會有 <code>/acg:status</code>、<code>/acg:sync</code>、<code>/acg:save</code>、<code>/acg:share</code>、<code>/acg:memory</code>、<code>/acg:keepalive</code>、<code>/acg:msg</code>、<code>/acg:handoff</code>、<code>/acg:handoffs</code>、<code>/acg:pickup</code>，也可以直接打 <code>/acg status</code>。說「交接」「接著做」也會自動觸發。安裝或更新 acg 時會自動裝好；沒有的話在終端機執行下面兩行。</p>
-          <textarea class="package-message" id="plugin-install" readonly rows="2">claude plugin marketplace add CSL426/ai-config
-claude plugin install acg@acg</textarea>
+          <p class="settings-label">各工具外掛與斜線指令（Claude Code / Codex / Antigravity）</p>
+          <p class="package-hint" id="plugin-status" hidden></p>
+          <p class="package-hint">裝成外掛後，選單上會有 <code>/acg:status</code>、<code>/acg:sync</code>、<code>/acg:save</code>、<code>/acg:share</code>、<code>/acg:memory</code>、<code>/acg:keepalive</code>、<code>/acg:msg</code>、<code>/acg:handoff</code>、<code>/acg:handoffs</code>、<code>/acg:pickup</code>（Codex 顯示為 <code>acg:…</code>），也可以直接打 <code>/acg status</code>。說「交接」「接著做」也會自動觸發。安裝或更新 acg 時會自動裝進本機有裝的三家工具；沒有的話在終端機手動執行。</p>
+          <textarea class="package-message" id="plugin-install" readonly rows="4">claude plugin marketplace add CSL426/ai-config
+claude plugin install acg@acg
+codex plugin marketplace add CSL426/ai-config
+codex plugin add acg@acg</textarea>
           <div class="package-buttons">
             <button class="btn" id="plugin-copy">複製安裝指令</button>
           </div>
@@ -276,6 +279,11 @@ claude plugin install acg@acg</textarea>
             <span class="tool-name">Antigravity</span>
             <span class="tool-state">尚未檢查</span>
           </div>
+          <div class="tool-row" data-tool-row="herdr" hidden>
+            <span class="tool-dot" aria-hidden="true"></span>
+            <span class="tool-name">Herdr</span>
+            <span class="tool-state">尚未檢查</span>
+          </div>
         </div>
 
 
@@ -311,6 +319,7 @@ claude plugin install acg@acg</textarea>
           <legend>本次套用類別</legend>
           <label><input type="checkbox" id="category-settings" /><span>設定<small>含規則、指令、MCP 與工具管理的外掛設定</small></span></label>
           <label><input type="checkbox" id="category-skills" /><span>獨立技能<small>僅獨立技能；外掛內附技能隨外掛設定管理</small></span></label>
+          <label id="category-herdr-option"><input type="checkbox" id="category-herdr" /><span>Herdr<small>設定檔、GitHub 外掛與 agent integration</small></span></label>
         </fieldset>
         <p class="package-hint">選擇至少一個類別，再檢閱真正受影響的檔案。關閉面板後清除選取。</p>
         <button class="btn btn-primary" id="apply-preview" disabled>預覽可套用變更</button>
@@ -392,6 +401,13 @@ claude plugin install acg@acg</textarea>
             <span class="autopush-text">
               <span class="autopush-title">每天自動更新 acg 與 AI CLI</span>
               <span class="autopush-hint" id="autoupdate-hint">每晚先更新 Claude Code、Codex、Antigravity、herdr（沒有 session 在跑時）和 acg，再用新版上傳記憶；沒裝的略過，一個失敗不影響其他。</span>
+            </span>
+          </label>
+          <label class="autopush-row" id="restart-sessions-row">
+            <input type="checkbox" id="restart-sessions-toggle" />
+            <span class="autopush-text">
+              <span class="autopush-title">更新後重開舊版的 AI session</span>
+              <span class="autopush-hint">自動更新完，把還在跑舊版的 Claude、Codex、Antigravity 在原本的 herdr 窗格重開、接回同一段對話。要先開每天自動更新。</span>
             </span>
           </label>
           <p class="package-hint autopush-failure" id="autoupdate-failure" role="status" hidden></p>

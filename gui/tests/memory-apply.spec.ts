@@ -54,11 +54,19 @@ test("空變更顯示已一致且不確認，文字差異不當 HTML 執行", as
   await page.locator("#category-settings").check();
   await page.locator("#category-skills").check();
   await page.locator("#apply-preview").click();
-  expect((await calls(page, "preview_apply"))[0].args).toEqual(["all", "all"]);
+  expect((await calls(page, "preview_apply"))[0].args).toEqual(["all", "all", false]);
   await expect(page.locator("#output-state")).toHaveText("已一致");
   await expect(page.locator("#confirm")).toBeHidden();
   await expect(page.locator("#output-body img")).toHaveCount(0);
   await expect(page.locator("#output-body")).toContainText("<img");
+});
+
+test("Herdr 可獨立預覽", async ({ page }) => {
+  await boot(page);
+  await page.locator("[data-cmd=apply]").click();
+  await page.locator("#category-herdr").check();
+  await page.locator("#apply-preview").click();
+  expect((await calls(page, "preview_apply"))[0].args).toEqual(["all", "herdr"]);
 });
 
 test("BUSY 保留 token，STALE_PREVIEW 消耗並顯示錯誤", async ({ page }) => {

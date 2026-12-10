@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 from ..console import log_error, log_header, log_info, log_success
-from ..identical_incoming import printable, step_aside_identical
+from ..identical_incoming import ignored_files_overwritten, printable, step_aside_identical
 from ..paths import ENTRYPOINT, SCRIPT_DIR
 from .status import show_status
 
@@ -133,20 +133,8 @@ def do_sync(tool: str) -> int:
         return 1
 
     if behind:
-        # 同一個 commit 比對、也同一個 commit 合併:中途有人 fetch 也不會比錯對象
-        target = _run_repo_git("rev-parse", "--verify", "@{upstream}").stdout.strip()
-        aside = step_aside_identical(SCRIPT_DIR, target)
-        fast_forward = _run_repo_git("merge", "--ff-only", target)
-        if fast_forward.returncode != 0:
-            aside.undo()
-            if not explain_merge_refusal(fast_forward):
-                _git_failure("Fast-forwarding repository updates", fast_forward)
+        if not fast_forward_to_upstream(behind):
             return 1
-        report_stepped_aside(aside.paths)
-        log_success(
-            f"Data repository fast-forwarded by {behind} "
-            f"{'commit' if behind == 1 else 'commits'}"
-        )
     else:
         log_success("Data repository is already up to date")
 
@@ -156,6 +144,56 @@ def do_sync(tool: str) -> int:
     print()
     log_info(f"Run {ENTRYPOINT} apply to deploy")
     return 0
+
+
+def fast_forward_to_upstream(behind: int, target: "str | None" = None) -> bool:
+    """Fast-forward the data repository to its fetched upstream; False leaves it as it was.
+
+    git refuses when the incoming commits touch a file changed here, and the
+    local change stays untouched; untracked files identical to incoming ones
+    step aside first and come back if the merge is refused.
+    """
+    # 同一個 commit 比對、也同一個 commit 合併:中途有人 fetch 也不會比錯對象。
+    # 呼叫端已經對某個 commit 做過判斷,就傳那個進來
+    if target is None:
+        resolved = _run_repo_git("rev-parse", "--verify", "@{upstream}")
+        if resolved.returncode != 0 or not resolved.stdout.strip():
+            _git_failure("Reading the upstream commit", resolved)
+            return False
+        target = resolved.stdout.strip()
+    clobbered = ignored_files_overwritten(SCRIPT_DIR, target)
+    if clobbered is None or clobbered:
+        if clobbered:
+            log_error("Fast-forwarding would overwrite these ignored local files; cancelled:")
+            for path in clobbered:
+                print(f"  {path}")
+            log_info("Move them aside (or commit them) and run it again")
+        else:
+            log_error("Could not check ignored files against the incoming commits; cancelled.")
+        return False
+    aside = step_aside_identical(SCRIPT_DIR, target)
+    merged = False
+    try:
+        # 最後一道由 git 自己守:被忽略的檔案一律不覆寫,上面的清單只是先講清楚是哪些
+        fast_forward = _run_repo_git("merge", "--ff-only", "--no-overwrite-ignore", target)
+        merged = fast_forward.returncode == 0
+    except (OSError, subprocess.SubprocessError) as exc:
+        log_error(f"Fast-forwarding repository updates failed: {exc}")
+        return False
+    finally:
+        # 沒合併成功就把挪開的檔案放回去:git 拒絕、逾時、Ctrl-C 都一樣
+        if not merged:
+            aside.undo()
+    if not merged:
+        if not explain_merge_refusal(fast_forward):
+            _git_failure("Fast-forwarding repository updates", fast_forward)
+        return False
+    report_stepped_aside(aside.paths)
+    log_success(
+        f"Data repository fast-forwarded by {behind} "
+        f"{'commit' if behind == 1 else 'commits'}"
+    )
+    return True
 
 
 def _run_repo_git(

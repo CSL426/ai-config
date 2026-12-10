@@ -95,7 +95,7 @@ COMMAND_GUARD = register(Hook(
 # 別的工具在每台各自裝、指向本機腳本的 hook:跟 acg 自己的一樣不進資料庫,
 # 套用時留在這台。herdr integration install claude 寫的那支是絕對路徑,
 # 同步出去,沒裝 herdr 的機器(Windows 也是)每開一個 session 就報錯一次
-_FOREIGN_LOCAL_SCRIPTS = ("herdr-agent-state.sh",)
+_FOREIGN_LOCAL_SCRIPTS = ("herdr-agent-state.sh", "herdr-agent-state.ps1")
 
 
 def _foreign_local(hook: dict) -> bool:

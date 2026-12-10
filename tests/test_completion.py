@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from ai_config.completion import COMMANDS, TOOL_COMMANDS, TOOLS, render_completion
+from ai_config.completion import CATEGORY_COMMANDS, COMMANDS, TOOL_COMMANDS, TOOLS, render_completion
 
 EXECUTABLES = ("ai-config", "acg")
 
@@ -51,6 +51,15 @@ def test_bash_completion_commands(executable: str) -> None:
     assert _bash_candidates([executable, "st"]) == ["status"]
 
 
+def test_bash_agents_tidy_completion() -> None:
+    assert _bash_candidates(["acg", "agents", "ti"]) == ["tidy"]
+    assert _bash_candidates(["acg", "agents", "tidy", "--"]) == [
+        "--dry-run", "--yes", "--older-than-hours", "--json",
+    ]
+    assert _bash_candidates(["acg", "autoupdate", "ti"]) == ["tidy"]
+    assert _bash_candidates(["acg", "autoupdate", "tidy", "d"]) == ["disable"]
+
+
 def test_bash_handoff_reminder_completion() -> None:
     assert _bash_candidates(["acg", "memory", "hand"]) == ["handoff"]
     assert _bash_candidates(["acg", "memory", "handoff", "rem"]) == ["remind"]
@@ -75,7 +84,7 @@ def test_bash_completion_all_tool_commands(
     command: str,
 ) -> None:
     expected = list(TOOLS)
-    if command == "apply":
+    if command in CATEGORY_COMMANDS:
         expected.append("--category")
     assert _bash_candidates([executable, command, ""]) == expected
 

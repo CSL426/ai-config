@@ -1,5 +1,6 @@
 """One nightly schedule, two switches: update the tools, then save memory with the new acg."""
 
+import os
 import plistlib
 import subprocess
 from pathlib import Path
@@ -7,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from ai_config import autopush, autoupdate, nightly, paths
+from ai_config import autopush, autoupdate, locking, nightly, paths
 
 
 @pytest.fixture
@@ -80,7 +81,12 @@ def test_the_timer_runs_the_nightly_entry_with_room_for_updates(machine: Path) -
 
 def _record_night(monkeypatch: pytest.MonkeyPatch, update_code: int = 0) -> list:
     order = []
-    monkeypatch.setattr(autoupdate, "run", lambda: order.append("update") or update_code)
+    def update(*, scheduled):
+        assert scheduled
+        order.append("update")
+        return update_code
+
+    monkeypatch.setattr(autoupdate, "run", update)
 
     def push(argv, **kwargs):
         order.append(argv)
@@ -178,3 +184,54 @@ def test_the_opportunistic_push_still_covers_a_machine_without_autopush(
     autopush.opportunistic_push()
 
     assert asked == [1]
+
+
+def test_night_runs_tidy_after_update_before_push_and_records_partial_success(
+    machine: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+) -> None:
+    from ai_config.commands.autoupdate import run_autoupdate
+
+    autopush.enable(4)
+    autoupdate.enable()
+    monkeypatch.setattr(locking, "BACKUP_BASE", machine / "backup")
+    order = []
+    binary = machine / "bin" / "codex"
+    herdr = machine / "local" / "bin" / "herdr"
+    monkeypatch.setattr(autoupdate, "_herdr_binary", lambda: str(herdr))
+    monkeypatch.setattr(autoupdate, "_binary", lambda tool: str(binary) if tool == "codex" else None)
+    monkeypatch.setattr(autoupdate, "_update_tool", order.append)
+    monkeypatch.setattr(autoupdate, "_update_herdr", lambda: None)
+    monkeypatch.setattr(autoupdate, "_update_acg", lambda: order.append("acg") or autoupdate.Step("acg"))
+
+    def run(argv, **kwargs):
+        if argv[1:3] == ["agents", "tidy"]:
+            assert argv == ["acg", "agents", "tidy", "--yes", "--older-than-hours", "24", "--json"]
+            assert kwargs["extra_env"]["PATH"].split(os.pathsep)[:2] == [str(binary.parent), str(herdr.parent)]
+            order.append("tidy")
+            return 1, '{"archived": 2, "failed": 1}\n封存失敗 fixture\n'
+        raise AssertionError(argv)
+
+    def push(stale_hours):
+        assert stale_hours == 12
+        order.append("push")
+        return 0
+
+    monkeypatch.setattr(autoupdate, "_run", run)
+    monkeypatch.setattr(nightly, "_push_with_installed_acg", push)
+
+    assert nightly.run(12) == 1
+    assert order == ["claude", "codex", "agy", "acg", "tidy", "push"]
+    nightly_output = capsys.readouterr().out
+    assert "封存失敗 fixture" in nightly_output
+    assert run_autoupdate(["status"]) == 0
+    assert "已封存 2 個 Codex thread，1 個失敗" in capsys.readouterr().out
+    assert autoupdate.status()["steps"][-1]["name"] == "Codex 封存"
+
+    order.clear()
+    assert run_autoupdate(["tidy", "disable"]) == 0
+    assert nightly.run(12) == 0
+    assert "tidy" not in order
+    assert run_autoupdate(["tidy", "enable"]) == 0
+    order.clear()
+    assert run_autoupdate(["run"]) == 0
+    assert order == ["claude", "codex", "agy", "acg"]

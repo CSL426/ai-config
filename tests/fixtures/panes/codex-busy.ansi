@@ -1,0 +1,10 @@
+[0m[1m[38;5;1m•[0m Hook failed
+  └ plugin contents changed; hook approval required
+ 
+[0m[1m[38;2;204;204;204m•[0m [0m[38;2;108;108;108mWorking[0m [0m[2m(1s • [0m[1m[38;2;204;204;204mesc[0m[2m to interrupt)[0m
+ 
+[0m[48;2;41;41;41m                                                                                [0m
+[0m[1m[48;2;41;41;41m›[0m[48;2;41;41;41m [0m[2m[48;2;41;41;41mAsk Codex to do anything[0m[48;2;41;41;41m                                                      [0m
+[0m[48;2;41;41;41m                                                                                [0m
+  [0m[38;2;246;226;183mgpt-5.4 high[0m[38;2;127;127;127m · [0m[38;2;242;181;144mContext 100% left[0m[38;2;127;127;127m · [0m[38;2;171;223;167m/workspace/project[0m
+  [0m[1m[38;2;204;204;204m←[0m[38;2;127;127;127m for agents · [0m[1m[38;2;204;204;204m?[0m[38;2;127;127;127m for shortcuts[0m

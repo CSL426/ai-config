@@ -31,6 +31,9 @@ onSync(({ managementBlocked }) => {
   )) {
     control.disabled = managementBlocked || state.memoryLoading;
   }
+  // 這一步跟著每晚的更新跑:沒排更新時勾了也不會發生
+  $<HTMLInputElement>("#restart-sessions-toggle").disabled = managementBlocked || state.memoryLoading
+    || !state.memoryInfo?.autoupdate?.installed;
   $<HTMLButtonElement>("#automation-open").disabled = managementBlocked;
   $<HTMLButtonElement>("#automation-refresh").disabled = managementBlocked || state.memoryLoading;
 });
@@ -64,11 +67,11 @@ function rememberHostHint(host: RememberHost, state: RememberHostState | undefin
   if (state.detail) return state.detail;
   if (!state.installed) {
     return host === "codex"
-      ? "安裝 remember 到 Codex；裝完在 Codex 裡輸入 /hooks 看過一次就算信任。"
+      ? "從本機 marketplace 安裝 Remember 的 Git 快照。安裝後在 Codex 用 /hooks 審查。"
       : "把 remember 的 hook 合併進 Antigravity 的共用 hooks.json。";
   }
   if (host === "codex" && state.trusted === false) {
-    return `已安裝 ${state.version}，但 hook 還沒信任：在 Codex 輸入 /hooks 看過一次。`;
+    return `已安裝 ${state.version}。請在 Codex 用 /hooks 審查 Remember 的 hook。`;
   }
   return host === "codex"
     ? `已安裝 ${state.version}，Codex 的工作會進專案日誌。`
@@ -88,7 +91,7 @@ function renderSharedHooks(info: MemoryInfo): void {
   const list = $("#shared-hooks-list");
   list.replaceChildren();
   $("#shared-hooks-hint").textContent = hooks.length
-    ? "在 Claude Code 寫一次，apply 時也寫進 Codex 與 Antigravity。"
+    ? "apply 時會部署共用 hook，並把通過驗證的 Codex 共用 hook 記為已信任。"
     : "還沒有。在終端機執行 acg hooks share，把 Claude Code 的 hook 分享給另外兩個工具。";
   for (const hook of hooks) {
     const item = document.createElement("li");
@@ -99,7 +102,7 @@ function renderSharedHooks(info: MemoryInfo): void {
       `Antigravity ${hook.agy ? `不會收到（${hook.agy}）` : "✓"}`,
     ];
     if (hook.codex_untrusted.length) {
-      where.push(`Codex（${hook.codex_untrusted.join("、")}）還沒信任：在 Codex 輸入 /hooks`);
+      where.push(`請在 Codex（${hook.codex_untrusted.join("、")}）用 /hooks 審查`);
     }
     item.append(label, `：${hook.event}${hook.matcher ? ` [${hook.matcher}]` : ""}；${where.join("；")}`);
     list.append(item);
@@ -223,21 +226,28 @@ function autoupdateLine(step: AutoupdateStep): string {
 function renderAutoupdate(info: MemoryInfo): void {
   const state = info.autoupdate ?? { installed: false, time: "", last_run: "", steps: [] };
   $<HTMLInputElement>("#autoupdate-toggle").checked = state.installed;
+  const restart = $<HTMLInputElement>("#restart-sessions-toggle");
+  restart.checked = state.restart_sessions === true;
   // 沒更新成功的工具要看得到,不然一台落後好幾版也沒人發現
   // 安裝方式讓它沒辦法自動更新的（⚠）也要提醒，不只失敗的
   const failed = state.steps.filter((step) => !step.ok || step.warn);
-  const what = state.steps.some((step) => !step.ok) ? "有工具失敗" : "有工具需要處理";
+  const what = state.steps.some((step) => !step.ok) ? "有步驟失敗" : "有工具需要處理";
   const warning = $("#autoupdate-failure");
   warning.hidden = failed.length === 0;
   warning.textContent = failed.length
     ? `上次自動更新${what}（${localTime(state.last_run)}）：`
       + failed.map((step) => `${step.name} ${step.note}`).join("；")
-      + "。處理後在終端機執行 acg autoupdate run，全部成功就會清掉這則。"
+      + (failed.some((step) => step.name === "Codex 封存")
+        ? "。封存將在下次夜間更新後再執行。"
+        : "。處理後在終端機執行 acg autoupdate run，全部成功就會清掉這則。")
     : "";
 
-  $("#autoupdate-hint").textContent = state.installed && state.time
+  const hint = state.installed && state.time
     ? `每晚 ${state.time} 先更新 Claude Code、Codex、Antigravity、herdr（沒有 session 在跑時）和 acg，再用新版上傳記憶；時間在上方「每晚排程的時間」改。`
     : "每晚先更新 Claude Code、Codex、Antigravity、herdr（沒有 session 在跑時）和 acg，再用新版上傳記憶；沒裝的略過，一個失敗不影響其他。";
+  $("#autoupdate-hint").textContent = state.installed && state.tidy !== undefined
+    ? hint + (state.tidy ? "更新後會封存閒置超過 24 小時的拋棄式 Codex 對話。" : "夜間 Codex 封存已關閉。")
+    : hint;
   const row = $("#autoupdate-steps-row");
   row.hidden = !state.installed;
   if (!state.installed) return;
@@ -280,6 +290,27 @@ async function configureAutoupdate(wanted: boolean): Promise<void> {
 
 $<HTMLInputElement>("#autoupdate-toggle").addEventListener("change", (event) => {
   void configureAutoupdate((event.currentTarget as HTMLInputElement).checked);
+});
+
+async function configureRestartSessions(wanted: boolean): Promise<void> {
+  const bridge = api();
+  const toggle = $<HTMLInputElement>("#restart-sessions-toggle");
+  const previous = state.memoryInfo?.autoupdate?.restart_sessions === true;
+  if (!bridge || state.running || state.pendingPreview) {
+    toggle.checked = previous;
+    return;
+  }
+  const result = await perform(wanted ? "更新後重開 session" : "更新後不重開 session", async () => {
+    const response = await bridge.set_restart_sessions(wanted);
+    if (response.code === 0) await refreshMemory();
+    return response;
+  }, false);
+  if (!result || result.code !== 0) toggle.checked = previous;
+  if (result) feedback(notice, result.output, result.code !== 0);
+}
+
+$<HTMLInputElement>("#restart-sessions-toggle").addEventListener("change", (event) => {
+  void configureRestartSessions((event.currentTarget as HTMLInputElement).checked);
 });
 
 async function configureHandoffReminder(enabled: boolean): Promise<void> {

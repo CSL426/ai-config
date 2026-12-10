@@ -524,3 +524,750 @@ def test_memory_push_takes_reviewed_paths_on_the_command_line(
 
     assert seen["allowed_secret_paths"] == {"memory/handoff/a.md", "memory/topics/b.md"}
     assert seen["allow_secrets"] is False
+
+
+def _shared_memory_link(repo: Path) -> Path:
+    """~/.claude/shared-memory points at the data repository's memory directory."""
+    link = Path.home() / ".claude/shared-memory"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(repo / "memory", target_is_directory=True)
+    except OSError:
+        pytest.skip("this machine cannot create a symbolic link")
+    return link
+
+
+@pytest.mark.parametrize("spelling", ["link", "real"])
+def test_an_absolute_path_waives_the_note_it_names(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, spelling: str,
+) -> None:
+    """2026-12-10: the session hint was copied as an absolute path and silently matched nothing."""
+    tracked_memory(data_repo)
+    _write_secret_note(data_repo, _token_line())
+    relative = SECRET_NOTE.split("/", 1)[1]
+    base = _shared_memory_link(data_repo) if spelling == "link" else data_repo / "memory"
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory", allowed_secret_paths=frozenset({str(base / relative)})) == 0
+
+    assert SECRET_NOTE in git(data_repo, "ls-tree", "-r", "--name-only", "origin/main")
+
+
+def test_a_waived_renamed_note_takes_its_old_name_with_it(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Waiving the new name must not leave the old name held back on its own."""
+    tracked_memory(data_repo)
+    old = data_repo / SECRET_NOTE.replace(".done.md", ".md")
+    old.parent.mkdir(parents=True)
+    old.write_text("journal line\n", encoding="utf-8")
+    git(data_repo, "add", "memory")
+    git(data_repo, "commit", "-m", "journal")
+    git(data_repo, "push")
+    old.unlink()
+    _write_secret_note(data_repo, "journal line\n" + _token_line())
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE})) == 0
+
+    pushed = git(data_repo, "ls-tree", "-r", "--name-only", "origin/main")
+    assert SECRET_NOTE in pushed
+    assert SECRET_NOTE.replace(".done.md", ".md") not in pushed
+    assert git(data_repo, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("waived", ["claude/settings.json", "memory/../claude/settings.json", "outside"])
+def test_a_waiver_outside_the_notebook_is_refused(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str], waived: str,
+) -> None:
+    """The waiver skips a credential check: a path it cannot place is an error, not a no-op."""
+    tracked_memory(data_repo)
+    _write_secret_note(data_repo, _token_line())
+    if waived == "outside":
+        waived = str(tmp_path / "elsewhere.md")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory", allowed_secret_paths=frozenset({waived})) == 1
+
+    assert "--allow-secret-path" in capsys.readouterr().err
+    assert git(data_repo, "rev-list", "--count", "HEAD..origin/main") == "0"
+    assert SECRET_NOTE not in git(data_repo, "ls-tree", "-r", "--name-only", "origin/main")
+
+
+def _remote_commit(repo: Path, tmp_path: Path, path: str, text: str) -> None:
+    """Another machine pushes a commit the local repository has not fetched."""
+    other = tmp_path / "other"
+    subprocess.run(
+        ["git", "clone", "-q", git(repo, "remote", "get-url", "origin"), str(other)],
+        check=True,
+    )
+    git(other, "config", "user.name", "Other")
+    git(other, "config", "user.email", "other@example.com")
+    target = other / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    git(other, "add", path)
+    git(other, "commit", "-m", "from another machine")
+    git(other, "push")
+
+
+def test_a_memory_push_behind_the_remote_fast_forwards_first(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """Behind with nothing of its own committed, a memory push used to stop and ask for a pull."""
+    root = tracked_memory(data_repo)
+    _remote_commit(data_repo, tmp_path, "memory/topics/other.md", "from another machine\n")
+    (root / "MEMORY.md").write_text("# Notes\n- local\n", encoding="utf-8")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory") == 0
+
+    pushed = git(data_repo, "ls-tree", "-r", "--name-only", "origin/main")
+    assert "memory/topics/other.md" in pushed
+    assert git(data_repo, "show", "origin/main:memory/MEMORY.md") == "# Notes\n- local"
+
+
+def test_a_memory_push_behind_on_the_same_note_keeps_the_local_change(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    root = tracked_memory(data_repo)
+    _remote_commit(data_repo, tmp_path, "memory/MEMORY.md", "# Notes\n- remote\n")
+    (root / "MEMORY.md").write_text("# Notes\n- local\n", encoding="utf-8")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory") == 1
+
+    assert (root / "MEMORY.md").read_text(encoding="utf-8") == "# Notes\n- local\n"
+    assert git(data_repo, "rev-list", "--count", "HEAD..origin/main") == "1"
+
+
+def test_a_tool_push_behind_the_remote_still_asks_for_a_pull(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """A tool's settings are applied from the repository: catching up is the user's call."""
+    _remote_commit(data_repo, tmp_path, "claude/other.json", "{}\n")
+    (data_repo / "claude/settings.json").write_text('{"theme": "dark"}\n', encoding="utf-8")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("claude") == 1
+    assert git(data_repo, "rev-list", "--count", "HEAD..origin/main") == "1"
+
+
+def _published_secret_note(repo: Path) -> Path:
+    """A note whose token line already went out (a waiver pushed it earlier)."""
+    tracked_memory(repo)
+    note = _write_secret_note(repo, "journal\n" + _token_line())
+    git(repo, "add", "memory")
+    git(repo, "commit", "-m", "waived")
+    git(repo, "push")
+    return note
+
+
+
+def test_a_new_token_line_in_a_published_note_is_still_held(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    note = _published_secret_note(data_repo)
+    with note.open("a", encoding="utf-8") as handle:
+        handle.write("OTHER_TOKEN=" + "zz9" * 6 + "\n")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert autopush.held_notes() == [SECRET_NOTE]
+    push.do_push("memory")
+    assert "OTHER_TOKEN" not in git(data_repo, "show", f"origin/main:{SECRET_NOTE}")
+
+
+@pytest.mark.parametrize(("published", "fresh"), [
+    # 比對到的那行只有開頭,值在下面幾行:那行早就在遠端,不代表新的值也是
+    ("-----BEGIN " + "PRIVATE KEY-----\nold\n", "-----BEGIN " + "PRIVATE KEY-----\nMIIfresh" + "Q" * 20 + "\n"),
+    ("token: |\n  old\n", "token: |\n  " + "fresh" + "9" * 12 + "\n"),
+    ('"token":\n  "old"\n', '"token":\n  "' + "fresh" + "9" * 12 + '"\n'),
+])
+def test_a_published_header_does_not_let_a_new_value_through(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, published: str, fresh: str,
+) -> None:
+    tracked_memory(data_repo)
+    old = data_repo / "memory/topics/old.md"
+    old.parent.mkdir(parents=True)
+    old.write_text(published, encoding="utf-8")
+    git(data_repo, "add", "memory")
+    git(data_repo, "commit", "-m", "old")
+    git(data_repo, "push")
+    _write_secret_note(data_repo, fresh)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert autopush.held_notes() == [SECRET_NOTE]
+    push.do_push("memory")
+    assert SECRET_NOTE not in git(data_repo, "ls-tree", "-r", "--name-only", "origin/main")
+
+
+def test_status_still_reports_a_credential_already_on_the_remote(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Holding back skips published lines; the audit in memory status does not."""
+    from ai_config import memory_index, memory_paths
+
+    _published_secret_note(data_repo)
+    monkeypatch.setattr(memory_paths, "SCRIPT_DIR", data_repo)
+
+    assert SECRET_NOTE.split("/", 1)[1] in memory_index.secret_notes()
+
+
+
+def test_a_longer_value_sharing_a_published_prefix_is_still_held(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _published_secret_note(data_repo)
+    later = data_repo / "memory/projects/o--r/journal/today-2026-10-20.md"
+    later.write_text(_token_line().strip() + "XYZ789\n", encoding="utf-8")
+
+    assert autopush.held_notes() == ["memory/projects/o--r/journal/today-2026-10-20.md"]
+
+
+def test_the_catch_up_does_not_overwrite_an_ignored_local_file(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """Review 2026-12-10: git's fast-forward overwrites ignored files without a word."""
+    root = tracked_memory(data_repo)
+    journal = root / "projects/o--r/journal/today.md"
+    journal.parent.mkdir(parents=True)
+    journal.write_text("this machine's unsynced journal\n", encoding="utf-8")
+    (data_repo / ".git/info/exclude").write_text("journal/\n", encoding="utf-8")
+    _remote_commit(data_repo, tmp_path, "memory/projects/o--r/journal/today.md", "other machine\n")
+    (root / "MEMORY.md").write_text("# Notes\n- local\n", encoding="utf-8")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory") == 1
+
+    assert journal.read_text(encoding="utf-8") == "this machine's unsynced journal\n"
+    assert git(data_repo, "rev-list", "--count", "HEAD..origin/main") == "1"
+
+
+@pytest.mark.parametrize(("published", "fresh"), [
+    # 審查 2026-12-10:只比值的第一個詞,後面接著的新值就一起推出去
+    ("token=" + "none\n", "token=" + "none Zq81RealNewTokenValue\n"),
+    ("password: " + "correct\n", "password: " + "correct pony battery staple\n"),
+    ("api_key=" + "OLDKEY123\n", "api_key=" + "OLDKEY123`NEWKEY456`\n"),
+])
+def test_a_new_value_after_a_published_one_is_still_held(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, published: str, fresh: str,
+) -> None:
+    tracked_memory(data_repo)
+    old = data_repo / "memory/topics/old.md"
+    old.parent.mkdir(parents=True)
+    old.write_text(published, encoding="utf-8")
+    git(data_repo, "add", "memory")
+    git(data_repo, "commit", "-m", "old")
+    git(data_repo, "push")
+    _write_secret_note(data_repo, fresh)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert autopush.held_notes() == [SECRET_NOTE]
+    push.do_push("memory")
+    assert SECRET_NOTE not in git(data_repo, "ls-tree", "-r", "--name-only", "origin/main")
+
+
+def test_a_waiver_for_a_note_that_does_not_exist_stops_the_push(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A waiver must name a note that is there to review."""
+    tracked_memory(data_repo)
+    _write_secret_note(data_repo, _token_line())
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    waived = frozenset({"memory/projects/o--r/journal/later.md"})
+    assert push.do_push("memory", allowed_secret_paths=waived) == 1
+    assert "no such note" in capsys.readouterr().err
+
+
+def test_new_credentials_in_a_rotation_log_are_held(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Third review round (agy): with exemptions these six went to the remote, no waiver given."""
+    tracked_memory(data_repo)
+    # 遠端先有這幾段(以前放行過):例外就是拿它們當作「已推出」
+    old = data_repo / "memory/topics/old.md"
+    old.parent.mkdir(parents=True)
+    old.write_text("\n".join([
+        "`api_key=OLDKEY123`", "Authorization: Bearer <token>", '"secret": {',
+        "-----begin " + "private key-----", "token: `wrangler secret put <NAME>`",
+    ]) + "\n", encoding="utf-8")
+    git(data_repo, "add", "memory")
+    git(data_repo, "commit", "-m", "waived earlier")
+    git(data_repo, "push")
+    note = "\n".join([
+        "1. Replaced `api_key=OLDKEY123` with `NEW_REAL_CREDENTIAL_" + "ALPHA_998877`",
+        "2. Authorization: Bearer <token> NEW_REAL_CREDENTIAL_" + "BETA_998877",
+        '3. "secret": {', '  "prod": "NEW_REAL_CREDENTIAL_' + 'GAMMA_998877"', "}",
+        "4. -----begin " + "private key-----",
+        "MIIEvQ" + "IBADANBgkq" + "hkiG9w0" + "998877",
+        "-----end private key-----",
+        "5. token: `wrangler secret put " + "ZxQwErTyNewRealSecretDelta`",
+    ]) + "\n"
+    _write_secret_note(data_repo, note)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert autopush.held_notes() == [SECRET_NOTE]
+    push.do_push("memory")
+    assert SECRET_NOTE not in git(data_repo, "ls-tree", "-r", "--name-only", "origin/main")
+
+
+@pytest.mark.parametrize("layout", ["file-then-dir", "dir-then-file", "symlink-local", "symlink-incoming"])
+def test_the_catch_up_refuses_every_way_of_losing_an_ignored_file(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, layout: str,
+) -> None:
+    """Third review round (agy): path-prefix collisions and symlinks slipped past the exact-path check."""
+    root = tracked_memory(data_repo)
+    (data_repo / ".git/info/exclude").write_text("local*\n", encoding="utf-8")
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", str(tmp_path / "remote.git"), str(other)], check=True)
+    git(other, "config", "user.name", "O")
+    git(other, "config", "user.email", "o@example.com")
+    if layout == "file-then-dir":
+        (root / "local").write_text("precious\n", encoding="utf-8")
+        (other / "memory/local").mkdir()
+        (other / "memory/local/note.md").write_text("x\n", encoding="utf-8")
+        kept = root / "local"
+    elif layout == "dir-then-file":
+        (root / "localdir").mkdir()
+        (root / "localdir/precious.md").write_text("precious\n", encoding="utf-8")
+        (other / "memory/localdir").write_text("x\n", encoding="utf-8")
+        kept = root / "localdir/precious.md"
+    elif layout == "symlink-local":
+        (root / "target.txt").write_text("same\n", encoding="utf-8")
+        try:
+            (root / "locallink").symlink_to("target.txt")
+        except OSError:
+            pytest.skip("no symlinks here")
+        (other / "memory/locallink").write_text("same\n", encoding="utf-8")
+        kept = root / "locallink"
+    else:
+        (root / "localfile").write_text("target.txt", encoding="utf-8")
+        try:
+            (other / "memory/localfile").symlink_to("target.txt")
+        except OSError:
+            pytest.skip("no symlinks here")
+        kept = root / "localfile"
+    git(other, "add", "-f", "memory")
+    git(other, "commit", "-m", "from another machine")
+    git(other, "push")
+    before = kept.is_symlink(), kept.read_bytes() if kept.exists() else None
+    (root / "MEMORY.md").write_text("# Notes\n- local\n", encoding="utf-8")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory") == 1
+
+    assert (kept.is_symlink(), kept.read_bytes() if kept.exists() else None) == before
+    assert git(data_repo, "rev-list", "--count", "HEAD..origin/main") == "1"
+
+
+def test_a_memory_push_does_not_catch_up_on_a_tools_settings(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """Catching up on claude/ moves the repository past what this machine applied: pull's job."""
+    root = tracked_memory(data_repo)
+    _remote_commit(data_repo, tmp_path, "claude/CLAUDE.md", "v2 from remote\n")
+    (root / "MEMORY.md").write_text("# Notes\n- local\n", encoding="utf-8")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory") == 1
+    assert git(data_repo, "rev-list", "--count", "HEAD..origin/main") == "1"
+
+
+@pytest.mark.parametrize("kind", ["directory", "ignored", "escaping-link", "dangling-link"])
+def test_a_waiver_must_name_a_regular_synced_note(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, kind: str,
+) -> None:
+    root = tracked_memory(data_repo)
+    _write_secret_note(data_repo, _token_line())
+    (root / "topics").mkdir()
+    if kind == "directory":
+        waived = "memory/topics"
+    elif kind == "ignored":
+        (data_repo / ".git/info/exclude").write_text("local.md\n", encoding="utf-8")
+        (root / "local.md").write_text("x\n", encoding="utf-8")
+        waived = "memory/local.md"
+    else:
+        try:
+            target = "../claude/settings.json" if kind == "escaping-link" else "missing.md"
+            (root / "link.md").symlink_to(target)
+        except OSError:
+            pytest.skip("no symlinks here")
+        waived = "memory/link.md"
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory", allowed_secret_paths=frozenset({waived})) == 1
+    assert SECRET_NOTE not in git(data_repo, "ls-tree", "-r", "--name-only", "origin/main")
+
+
+def test_a_waiver_does_not_outlive_its_push(data_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tracked_memory(data_repo)
+    _write_secret_note(data_repo, _token_line())
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: False)
+
+    assert push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE})) == 1
+    assert not push_preflight._ALLOWED_SECRET_PATHS
+
+
+def _other_clone(tmp_path: Path) -> Path:
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", str(tmp_path / "remote.git"), str(other)], check=True)
+    git(other, "config", "user.name", "O")
+    git(other, "config", "user.email", "o@example.com")
+    return other
+
+
+def _push_from(other: Path, path: str, data: bytes) -> None:
+    target = other / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    git(other, "add", "-f", path)
+    git(other, "commit", "-m", f"add {path}")
+    git(other, "push")
+
+
+def test_the_catch_up_does_not_write_into_an_ignored_nested_repository(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """Final review (agy): ls-files lists an ignored directory holding a .git as one `dir/` entry."""
+    root = tracked_memory(data_repo)
+    (data_repo / ".git/info/exclude").write_text("local*\n", encoding="utf-8")
+    nested = root / "localrepo"
+    nested.mkdir()
+    git(nested, "init", "-q")
+    (nested / "note.md").write_text("mine\n", encoding="utf-8")
+    _push_from(_other_clone(tmp_path), "memory/localrepo/note.md", b"theirs\n")
+    (root / "MEMORY.md").write_text("# Notes\n- local\n", encoding="utf-8")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory") == 1
+    assert (nested / "note.md").read_text(encoding="utf-8") == "mine\n"
+
+
+@pytest.mark.parametrize("case", ["crlf", "mode", "unreadable"])
+def test_the_catch_up_leaves_an_ignored_file_with_the_same_text_alone(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str,
+) -> None:
+    """Final review (Codex, agy): same text was let through and its line endings or mode rewritten."""
+    import os
+    import stat
+
+    root = tracked_memory(data_repo)
+    (data_repo / ".git/info/exclude").write_text("local*\n", encoding="utf-8")
+    local = root / "local.md"
+    local.write_bytes(b"ordinary\r\n" if case == "crlf" else b"ordinary\n")
+    os.chmod(local, 0o600 if case == "mode" else 0o000 if case == "unreadable" else 0o644)
+    if case == "unreadable" and os.access(local, os.R_OK):
+        pytest.skip("permissions are not enforced here")
+    before = stat.S_IMODE(local.stat().st_mode)
+    _push_from(_other_clone(tmp_path), "memory/local.md", b"ordinary\n")
+    (root / "MEMORY.md").write_text("# Notes\n- local\n", encoding="utf-8")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    try:
+        assert push.do_push("memory") == 1
+        assert stat.S_IMODE(local.stat().st_mode) == before
+    finally:
+        os.chmod(local, 0o644)
+    assert local.read_bytes() == (b"ordinary\r\n" if case == "crlf" else b"ordinary\n")
+
+
+def test_the_catch_up_merges_the_commit_it_checked(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """Final review (agy, Codex): a fetch between the scope check and the merge brought in claude/."""
+    root = tracked_memory(data_repo)
+    other = _other_clone(tmp_path)
+    _push_from(other, "memory/topics/remote.md", b"note\n")
+    git(data_repo, "fetch", "-q")
+    checked = push_preflight._incoming_only_memory
+
+    def check_then_race(target: str) -> bool:
+        answer = checked(target)
+        _push_from(other, "claude/CLAUDE.md", b"v2 from remote\n")
+        git(data_repo, "fetch", "-q")
+        return answer
+
+    monkeypatch.setattr(push_preflight, "_incoming_only_memory", check_then_race)
+    monkeypatch.setattr(push_preflight, "_run_repo_git", lambda *a, **k: (
+        sync._run_repo_git(*a, **k) if a[:1] != ("fetch",) else subprocess.CompletedProcess(a, 0, "", "")
+    ))
+    (root / "MEMORY.md").write_text("# Notes\n- local\n", encoding="utf-8")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    push.do_push("memory")
+
+    assert not (data_repo / "claude/CLAUDE.md").exists()
+    # 快轉到的是檢查過的那一個 commit
+    assert (data_repo / "memory/topics/remote.md").is_file()
+
+
+def test_an_interrupted_step_aside_puts_back_what_it_moved(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """Final review (Codex): Ctrl-C between two moves lost the first file."""
+    from ai_config import identical_incoming
+
+    tracked_memory(data_repo)
+    other = _other_clone(tmp_path)
+    for name in ("a.md", "b.md"):
+        (other / "memory" / name).write_text(f"{name}\n", encoding="utf-8")
+        (data_repo / "memory" / name).write_text(f"{name}\n", encoding="utf-8")
+    git(other, "add", "memory")
+    git(other, "commit", "-m", "two notes")
+    git(other, "push")
+    git(data_repo, "fetch", "-q")
+    target = git(data_repo, "rev-parse", "origin/main")
+    real_unlink = Path.unlink
+    calls = []
+
+    def interrupt_second(self: Path, *args, **kwargs) -> None:
+        calls.append(self.name)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", interrupt_second)
+    with pytest.raises(KeyboardInterrupt):
+        identical_incoming.step_aside_identical(data_repo, target)
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+
+    assert (data_repo / "memory/a.md").read_text(encoding="utf-8") == "a.md\n"
+    assert (data_repo / "memory/b.md").read_text(encoding="utf-8") == "b.md\n"
+
+
+def test_a_waiver_covers_only_the_version_that_was_read(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Final review (Claude): an unpushed commit's older version of the note went with the waiver."""
+    root = tracked_memory(data_repo)
+    note = root / "topics/n.md"
+    note.parent.mkdir()
+    note.write_text(_token_line(), encoding="utf-8")
+    git(data_repo, "add", "memory")
+    git(data_repo, "commit", "-m", "real key")
+    note.write_text("the rule flags `token:` " + "token: `$X` " + _token_line().replace("abc", "xyz"), encoding="utf-8")
+    git(data_repo, "commit", "-am", "false positive")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory", allowed_secret_paths=frozenset({"memory/topics/n.md"})) == 1
+    assert git(data_repo, "rev-list", "--count", "origin/main..HEAD") == "2"
+
+
+def test_an_interrupted_step_aside_keeps_notes_saved_meanwhile(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """Delta review (Codex): undo wrote the set-aside bytes over notes saved during the step-aside."""
+    from ai_config import identical_incoming
+
+    tracked_memory(data_repo)
+    other = _other_clone(tmp_path)
+    for name in ("a.md", "b.md"):
+        (other / "memory" / name).write_text("ordinary\n", encoding="utf-8")
+        (data_repo / "memory" / name).write_text("ordinary\n", encoding="utf-8")
+    git(other, "add", "memory")
+    git(other, "commit", "-m", "two notes")
+    git(other, "push")
+    git(data_repo, "fetch", "-q")
+    target = git(data_repo, "rev-parse", "origin/main")
+    real_unlink = Path.unlink
+    calls = []
+
+    def save_then_interrupt(self: Path, *args, **kwargs) -> None:
+        calls.append(self.name)
+        if len(calls) == 2:
+            (data_repo / "memory/a.md").write_text("new local revision\n", encoding="utf-8")
+            (data_repo / "memory/b.md").write_text("another local revision\n", encoding="utf-8")
+            raise KeyboardInterrupt
+        real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", save_then_interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        identical_incoming.step_aside_identical(data_repo, target)
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+
+    assert (data_repo / "memory/a.md").read_text(encoding="utf-8") == "new local revision\n"
+    assert (data_repo / "memory/b.md").read_text(encoding="utf-8") == "another local revision\n"
+
+
+def test_a_waiver_covers_the_read_version_in_a_crlf_checkout(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Delta review (Codex): with core.autocrlf the worktree bytes never equal the committed blob."""
+    root = tracked_memory(data_repo)
+    git(data_repo, "config", "core.autocrlf", "true")
+    note = root / "topics/n.md"
+    note.parent.mkdir()
+    note.write_bytes(("the rule flags " + _token_line()).encode())
+    git(data_repo, "add", "memory")
+    git(data_repo, "commit", "-m", "false positive")
+    # 讓 git 自己重新 checkout:Windows 上就是這樣拿到 CRLF 的工作區檔案
+    note.unlink()
+    git(data_repo, "checkout", "--", "memory/topics/n.md")
+    assert note.read_bytes().endswith(b"\r\n")
+    assert git(data_repo, "status", "--porcelain") == ""
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory", allowed_secret_paths=frozenset({"memory/topics/n.md"})) == 0
+
+
+def test_a_hint_for_a_name_with_control_characters_is_not_a_broken_command(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Delta review (Codex): the escaped name pasted back named a different file."""
+    root = tracked_memory(data_repo)
+    try:
+        (root / "tab\tnote.md").write_text(_token_line(), encoding="utf-8")
+    except OSError:
+        pytest.skip("this file system refuses the name")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    push.do_push("memory")
+
+    out = capsys.readouterr()
+    assert "--allow-secret-path" not in out.out
+    assert "rename it" in out.out + out.err
+
+
+def _crlf_blob_on_an_autocrlf_checkout(repo: Path, path: str, text: bytes) -> Path:
+    """A note committed with CRLF inside the blob, checked out where core.autocrlf is on."""
+    target = repo / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(text)
+    git(repo, "add", path)
+    git(repo, "commit", "-m", "crlf note")
+    git(repo, "push")
+    git(repo, "config", "core.autocrlf", "true")
+    target.unlink()
+    git(repo, "checkout", "--", path)
+    assert git(repo, "status", "--porcelain") == ""
+    return target
+
+
+def test_undo_restores_an_edit_to_a_note_whose_blob_has_crlf(
+    data_repo: Path, tmp_path: Path,
+) -> None:
+    """Last delta review (Claude): hashing the checkout misjudged a CRLF blob and dropped the edit."""
+    from ai_config import identical_incoming
+
+    tracked_memory(data_repo)
+    note = _crlf_blob_on_an_autocrlf_checkout(data_repo, "memory/n.md", b"a\r\n")
+    other = _other_clone(tmp_path)
+    (other / "memory/n.md").write_bytes(b"a\r\nx\r\n")
+    git(other, "commit", "-am", "same edit")
+    git(other, "push")
+    git(data_repo, "fetch", "-q")
+    note.write_bytes(b"a\r\nx\r\n")
+
+    aside = identical_incoming.step_aside_identical(data_repo, git(data_repo, "rev-parse", "origin/main"))
+    assert aside.paths == ["memory/n.md"]
+    aside.undo()
+
+    assert note.read_bytes() == b"a\r\nx\r\n"
+
+
+def test_a_waiver_covers_a_note_whose_blob_has_crlf(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tracked_memory(data_repo)
+    git(data_repo, "config", "core.autocrlf", "false")
+    note = root / "topics/n.md"
+    note.parent.mkdir()
+    note.write_bytes(("the rule flags " + _token_line()).replace("\n", "\r\n").encode())
+    git(data_repo, "add", "memory")
+    git(data_repo, "commit", "-m", "false positive")
+    git(data_repo, "config", "core.autocrlf", "true")
+    note.unlink()
+    git(data_repo, "checkout", "--", "memory/topics/n.md")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory", allowed_secret_paths=frozenset({"memory/topics/n.md"})) == 0
+
+
+def test_a_name_with_a_full_width_space_still_gets_the_waiver_line(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = tracked_memory(data_repo)
+    (root / "會議　筆記.md").write_text(_token_line(), encoding="utf-8")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    push.do_push("memory")
+
+    assert "--allow-secret-path" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("failure", ["interrupted-after-checkout", "checkout-removed-then-failed"])
+def test_undo_restores_an_edit_the_checkout_touched_before_it_was_recorded(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str,
+) -> None:
+    """Round-5 review (Claude): the step had no record of the checkout, so undo skipped it."""
+    from ai_config import identical_incoming
+
+    root = tracked_memory(data_repo)
+    note = root / "n.md"
+    note.write_text("a\n", encoding="utf-8")
+    git(data_repo, "add", "memory")
+    git(data_repo, "commit", "-m", "note")
+    git(data_repo, "push")
+    other = _other_clone(tmp_path)
+    (other / "memory/n.md").write_text("a\nb\n", encoding="utf-8")
+    git(other, "commit", "-am", "same edit")
+    git(other, "push")
+    git(data_repo, "fetch", "-q")
+    note.write_text("a\nb\n", encoding="utf-8")
+    real_git = identical_incoming._git
+
+    def checkout_goes_wrong(root_dir: Path, *args: str):
+        if args[:1] != ("checkout",):
+            return real_git(root_dir, *args)
+        if failure == "interrupted-after-checkout":
+            real_git(root_dir, *args)
+            raise KeyboardInterrupt
+        note.unlink()
+        return subprocess.CompletedProcess(args, 1, b"", b"smudge failed")
+
+    monkeypatch.setattr(identical_incoming, "_git", checkout_goes_wrong)
+    target = git(data_repo, "rev-parse", "origin/main")
+    if failure == "interrupted-after-checkout":
+        with pytest.raises(KeyboardInterrupt):
+            identical_incoming.step_aside_identical(data_repo, target)
+    else:
+        identical_incoming.step_aside_identical(data_repo, target)
+
+    assert note.read_text(encoding="utf-8") == "a\nb\n"
+
+
+@pytest.mark.parametrize("name", ["a\\b.md", None])
+def test_the_hint_prints_no_waiver_line_that_cannot_work(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    name: "str | None",
+) -> None:
+    """Round-5 review (Claude): a backslash turned into /, and only old names gave an empty line."""
+    import os
+
+    root = tracked_memory(data_repo)
+    if name is None:
+        moved = root / "topics/old.md"
+        moved.parent.mkdir()
+        moved.write_text("deploy notes\n" * 8, encoding="utf-8")
+        git(data_repo, "add", "memory")
+        git(data_repo, "commit", "-m", "note")
+        git(data_repo, "push")
+        archived = root / "archive/old.md"
+        archived.parent.mkdir()
+        moved.rename(archived)
+        archived.write_text("deploy notes\n" * 8 + _token_line(), encoding="utf-8")
+        # 新名也不見(例如又被清掉):被擋的只剩舊名
+        monkeypatch.setattr(os.path, "lexists", lambda path: False)
+    else:
+        if os.name == "nt":
+            pytest.skip("Windows file names cannot hold a backslash")
+        (root / name).write_text(_token_line(), encoding="utf-8")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    push.do_push("memory")
+
+    out = capsys.readouterr().out
+    assert "--allow-secret-path" not in out
+    assert "memory push  --yes" not in out

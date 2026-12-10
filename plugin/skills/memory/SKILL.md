@@ -10,9 +10,10 @@ allowed-tools: Bash(acg memory status), Bash(ai-config memory status), Bash(acg 
 執行 `acg memory status`,把結果整理給使用者。重點看這幾件事:
 
 - **共用連結與各工具入口**是否都已安裝。沒裝的話開新會話讀不到記憶。
-- **Codex 與 Antigravity 有沒有裝 remember**。沒裝的話它們的工作不會進專案日誌;Codex 裝了
-  還要在 Codex 裡輸入 `/hooks` 看過一次才算信任。缺的用 `acg memory enable codex` 或
-  `acg memory enable agy` 補,不要在這裡代跑。
+- **Codex 與 Antigravity 有沒有裝 Remember**。安裝後才會把工作記入專案日誌。Codex 透過本機
+  marketplace 安裝固定 Git commit 的快照，快照只包含 Git 追蹤的檔案。首次安裝或從 Git checkout
+  遷移後，用 Codex 的 `/hooks` 審查 Remember 的 hook 一次。缺少的工具可由使用者執行
+  `acg memory enable codex` 或 `acg memory enable agy` 安裝。
 - **索引漂移**。有筆記沒被索引連到,下次開會話就讀不到它;索引連到不存在的檔案,表示
   連結該清掉。索引的摘要是人寫的,無法自動重建,只能回報,由人決定怎麼補。
 - **疑似含有憑證的筆記**。掃的是會同步的檔案(含專案日誌與交接)。還沒上傳的會被留在本機,
@@ -20,7 +21,8 @@ allowed-tools: Bash(acg memory status), Bash(ai-config memory status), Bash(acg 
   (`unused`、`dummy`、`example`、`placeholder`、`redacted` 已經不會被抓)但沒被
   認出來時,把值改寫成 `<unused>` 這種尖括號寫法再推,意思不變、不需要放行。其他誤判
   (講規則的字面、說明文字)就跟使用者說是哪一行、為什麼不是金鑰,請使用者執行
-  `acg memory push --allow-secret-path <那份的路徑> --yes`:放行要使用者自己同意,auto mode 也會
+  `acg memory push --allow-secret-path <那份的路徑> --yes`(路徑照提醒寫的 `memory/...`,
+  或 `~/.claude/shared-memory/...` 的絕對路徑都可以;資料庫落後遠端時會先自己快轉):放行要使用者自己同意,auto mode 也會
   擋下 agent 自己放行。只放行讀過的那幾份,不要用 `--allow-secrets`:它對整次推送都不檢查,別份裡的真金鑰會一起上去。
   像真金鑰(`ghp_`、`sk-` 開頭、`key=` 後面一串英數),或你讀不到內容時,才交給使用者:
   真的是金鑰就刪掉那個值並換一組新的。本機日誌不同步,不在掃描範圍。
@@ -39,4 +41,4 @@ allowed-tools: Bash(acg memory status), Bash(ai-config memory status), Bash(acg 
 會問「Commit and push these changes? [y/N]」,agent 的 shell 沒有終端機可以回答,不加就只會
 印出取消。
 
-引數:`$ARGUMENTS`
+引數:`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

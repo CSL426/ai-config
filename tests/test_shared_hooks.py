@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from ai_config import hooks, paths, remember_hosts, shared_hooks
+from ai_config import codex_hook_trust, hooks, paths, remember_hosts, shared_hooks
 
 PUSH = shared_hooks.SharedHook(
     name="after-push", event="PostToolUse", command='bash "$HOME/x.sh"', matcher="Bash", timeout=5,
@@ -21,6 +21,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     data = tmp_path / "data"
     (data / "claude").mkdir(parents=True)
     monkeypatch.setattr(paths, "SCRIPT_DIR", data)
+    monkeypatch.setattr(codex_hook_trust, "approve", lambda *args: None)
     settings = tmp_path / "claude" / "settings.json"
     settings.parent.mkdir()
     monkeypatch.setattr(hooks, "settings_path", lambda: settings)
@@ -334,7 +335,7 @@ def test_sharing_refuses_a_taken_name_and_a_bad_number(world: Path) -> None:
     assert run_hooks(["share", "1", "--name", "other", "--to", "everywhere"]) == 1
 
 
-def test_codex_trust_is_read_never_written(world: Path) -> None:
+def test_codex_trust_status_reads_the_record_for_the_same_position(world: Path) -> None:
     home = world / ".codex"
     shared_hooks.write_definition(PUSH)
     shared_hooks.project_codex()
@@ -366,6 +367,21 @@ def test_the_desktop_app_sees_what_each_tool_gets(world: Path) -> None:
     assert state["after-push"]["codex"] == "" and state["after-push"]["agy"] == ""
     assert state["after-push"]["codex_untrusted"] == [".codex", ".codex-work"]
     assert "Codex" in state["on-stop"]["codex"]
+
+
+def test_codex_preview_includes_hook_only_changes_and_missing_approval(world: Path) -> None:
+    shared_hooks.write_definition(PUSH)
+    path = world / ".codex" / "hooks.json"
+    pending, inputs = shared_hooks.preview_codex()
+    assert path in pending and path in inputs
+    assert not path.exists()
+
+    shared_hooks.project_codex()
+    before = path.read_bytes()
+    pending, _ = shared_hooks.preview_codex()
+    assert path in pending
+    assert path.read_bytes() == before
+    assert not (path.parent / "config.toml").exists()
 
 
 @pytest.mark.parametrize("content", [

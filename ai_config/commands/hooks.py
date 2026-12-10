@@ -89,8 +89,10 @@ def _list_shared() -> None:
     if defined:
         log_info(f"apply 時寫進各工具;改了定義或分享新的之後跑一次 {ENTRYPOINT} apply")
     for home in sorted(untrusted):
-        # 信任是 Codex 自己的安全關卡,acg 不替使用者按
-        log_warn(f"Codex({home.name})還沒信任這些 hook:在那個帳號的 Codex 裡打 /hooks 檢視並信任")
+        log_warn(
+            f"Codex({home.name})尚無這些 hook 的信任紀錄。"
+            f"執行 {ENTRYPOINT} apply codex 後可用 /hooks 檢查"
+        )
 
 
 def _save(document: dict) -> None:

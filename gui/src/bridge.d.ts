@@ -34,7 +34,7 @@ export interface RunResult {
 }
 
 export type ToolScope = "all" | "claude" | "codex" | "agy";
-export type ApplyCategory = "settings" | "skills" | "all";
+export type ApplyCategory = "settings" | "skills" | "herdr" | "all";
 export type MemoryAction = "enable" | "disable" | "adopt" | "release";
 export type PushScope = ToolScope | "memory";
 export type ErrorCode = "INVALID_ARGUMENT" | "NOT_CONFIGURED" | "BUSY"
@@ -81,9 +81,9 @@ export interface MemoryInfo extends RunResult {
     last_failure?: { when: string; reason: string; paths: string[] } | null;
     slot: string; host: string; others: { host: string; slot: string }[];
   };
-  /** 每天自動更新 acg 與各家 CLI;steps 是上次執行每個工具的結果。 */
+  /** 每天自動更新與封存的設定，以及上次各步驟的結果。 */
   autoupdate?: {
-    installed: boolean; time: string; last_run: string;
+    installed: boolean; time: string; last_run: string; tidy?: boolean; restart_sessions?: boolean;
     steps: { name: string; before: string; after: string; ok: boolean; note: string; freed?: number; kept?: number; warn?: boolean }[];
   };
   keepalive: {
@@ -190,6 +190,12 @@ export interface UpdateCheck {
   output: string;
 }
 
+export interface PluginToolStatus {
+  available: boolean;
+  version: string | null;
+  homes?: Record<string, string | null>;
+}
+
 export interface SettingsInfo {
   provider: string;
   repo: string;
@@ -198,6 +204,7 @@ export interface SettingsInfo {
   gdrive_folder: string;
   gdrive_folder_url: string;
   signed_in: boolean;
+  plugin_status?: Record<"claude" | "codex" | "agy", PluginToolStatus>;
 }
 
 export interface GithubAccess {
@@ -244,11 +251,12 @@ interface AcgApi {
   set_remember_host(host: RememberHost, enabled: boolean): Promise<OperationResult>;
   set_autopush_slot(clock: string): Promise<OperationResult>;
   set_autoupdate(wanted: boolean): Promise<OperationResult>;
+  set_restart_sessions(wanted: boolean): Promise<OperationResult>;
   set_keepalive(wanted: boolean, times?: string[], tool?: string): Promise<OperationResult>;
   open_memory_location(locationToken: string): Promise<OperationResult>;
   preview_memory(action: MemoryAction, projectToken?: string): Promise<ChangePreview>;
   confirm_memory(token: string): Promise<OperationResult>;
-  preview_apply(tool: ToolScope, category: ApplyCategory): Promise<ChangePreview>;
+  preview_apply(tool: ToolScope, category: ApplyCategory, includeHerdr?: boolean): Promise<ChangePreview>;
   confirm_apply(token: string): Promise<OperationResult>;
   cancel_preview(token: string): Promise<OperationResult>;
   deploy_info(projectToken?: string): Promise<DeployInfo>;

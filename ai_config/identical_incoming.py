@@ -46,6 +46,8 @@ class _Step:
     path: str
     content: bytes = b""
     mode: int = 0
+    # checkout 實際寫出的內容;None 表示還沒動手(或動手前就被打斷)
+    left: "bytes | None" = None
 
 
 @dataclass
@@ -60,10 +62,29 @@ class StepAside:
         return [step.path for step in self.steps]
 
     def undo(self) -> None:
-        """The merge failed after all: leave the worktree as it was found."""
+        """The merge failed after all: leave the worktree as it was found.
+
+        Only a path still in the state the move left is put back, compared
+        byte for byte with what the move wrote: a note saved there since (or
+        one interrupted before its move) is newer than what was set aside and
+        stays as it is (review, 2026-12-10).
+        """
         for step in reversed(self.steps):
             target = self.root / step.path
             try:
+                if step.action == "remove":
+                    if target.exists() or target.is_symlink():
+                        continue
+                elif step.left is None:
+                    # 還沒記下 checkout 寫了什麼:檔案不見了(git 先刪再寫,寫到一半失敗),
+                    # 或內容已經是 HEAD 的(寫完就被打斷),都是這次動的手
+                    now = _current(target)
+                    if step.action == "restore-modified" and now is not None and (
+                        now == step.content or not _equals_head(self.root, step.path)
+                    ):
+                        continue
+                elif _current(target) != step.left:
+                    continue  # 之後又被存過:比挪開的版本新
                 if step.action == "restore-deleted":
                     target.unlink(missing_ok=True)
                 else:
@@ -73,6 +94,22 @@ class StepAside:
             except OSError:
                 continue
         self.steps = []
+
+
+def _equals_head(root: Path, path: str) -> bool:
+    """Whether the worktree file is HEAD's version as git stores it (a checkout that was not recorded)."""
+    stored = _git(root, "hash-object", f"--path={path}", "--", path)
+    committed = _git(root, "rev-parse", "--verify", f"HEAD:{path}")
+    return _ok(stored) and _ok(committed) and stored.stdout.strip() == committed.stdout.strip()
+
+
+def _current(target: Path) -> "bytes | None":
+    if target.is_symlink() or not target.is_file():
+        return None
+    try:
+        return target.read_bytes()
+    except OSError:
+        return None
 
 
 def _incoming_entry(root: Path, upstream: str, path: str) -> "tuple[int, bytes] | None":
@@ -97,11 +134,14 @@ def _matches(root: Path, path: str, entry: "tuple[int, bytes] | None") -> "_Step
     if entry is None or target.is_symlink() or not target.is_file():
         return None
     mode, blob = entry
-    stat = target.stat()
+    try:
+        stat = target.stat()
+        content = target.read_bytes()
+    except OSError:
+        return None  # 讀不到就當成不一樣:寧可不動它,也不能讓 pull 崩掉
     # Windows 沒有可執行位元,git 也不記;其他平台位元不同就不算一樣
     if os.name != "nt" and bool(stat.st_mode & 0o111) != bool(mode & 0o111):
         return None
-    content = target.read_bytes()
     if content != blob and content.replace(b"\r\n", b"\n") != blob:
         return None
     return _Step("", path, content, stat.st_mode & 0o7777)
@@ -157,22 +197,60 @@ def step_aside_identical(root: Path, upstream: str) -> StepAside:
     steps = _plan(root, upstream)
     if not steps:
         return done
-    for step in steps:
-        target = root / step.path
-        try:
+    try:
+        for step in steps:
+            target = root / step.path
             if step.action != "restore-deleted" and target.read_bytes() != step.content:
                 done.undo()  # 比對之後又被改過
                 return done
+            # 先記下再動手:動到一半被 Ctrl-C 打斷,undo 也知道要放回這一份
+            done.steps.append(step)
             if step.action == "remove":
                 target.unlink()
             elif not _ok(_git(root, "checkout", "--", step.path)):
                 done.undo()
                 return done
-        except OSError:
-            done.undo()
-            return done
-        done.steps.append(step)
+            else:
+                # 記下 checkout 寫出的位元組:git 的換行規則會讓雜湊比對失準,直接比內容
+                step.left = _current(target)
+    except OSError:
+        done.undo()
+        return done
+    except BaseException:
+        done.undo()
+        raise
     return done
+
+
+def ignored_files_overwritten(root: Path, upstream: str) -> "list[str] | None":
+    """Ignored local files a fast-forward to `upstream` would replace or delete.
+
+    git's fast-forward overwrites an ignored file without a word, and also
+    removes one where the incoming commit puts a directory, or the files
+    under an ignored directory where it puts a file (review, 2026-12-10).
+    Any ignored path the incoming commit writes counts, even with the same
+    text: the merge runs with --no-overwrite-ignore and git refuses it
+    anyway, and a CRLF copy or a tighter mode would be rewritten. None: git
+    could not say.
+    """
+    ignored = _git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
+    incoming = _git(root, "diff", "-z", "--name-only", "--no-renames", "HEAD", upstream)
+    if not _ok(ignored) or not _ok(incoming):
+        return None
+    changed = {_text(path) for path in incoming.stdout.split(b"\0") if path}
+    # 遠端要放檔案的位置的上層目錄:本機在那裡有被忽略的檔案,目錄會被換成檔案或反過來
+    parents = {"/".join(path.split("/")[:depth]) for path in changed for depth in range(1, path.count("/") + 1)}
+    lost = []
+    for listed in sorted(_text(item) for item in ignored.stdout.split(b"\0") if item):
+        # 裡面有自己 .git 的被忽略目錄,ls-files 只列 `dir/` 一筆,不往下列
+        directory = listed.endswith("/")
+        path = listed.rstrip("/")
+        ancestors = {"/".join(path.split("/")[:depth]) for depth in range(1, path.count("/") + 1)}
+        collides = path in parents or bool(ancestors & changed) or (directory and path in changed)
+        replaced = not directory and path in changed
+        if collides or replaced:
+            lost.append(path)
+    return lost
 
 
 def printable(path: str) -> str:

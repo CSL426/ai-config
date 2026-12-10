@@ -82,6 +82,17 @@ def test_every_installed_tool_is_updated_and_acg_goes_last(tools) -> None:
     assert steps[2].line() == "✓ acg:1.0.101 已是最新"
 
 
+def test_nightly_keeps_the_remember_review_notice(monkeypatch) -> None:
+    from ai_config.remember_hosts import CODEX_REVIEW_HINT
+
+    monkeypatch.setattr(autoupdate, "_version", lambda argv: "1.0.101")
+    monkeypatch.setattr(autoupdate, "_run", lambda *a, **k: (0, f"✓ updated\n⚠ {CODEX_REVIEW_HINT}\n"))
+
+    step = autoupdate._update_acg()
+
+    assert step.ok and step.warn and step.note == CODEX_REVIEW_HINT
+
+
 def test_one_failure_does_not_stop_the_rest_and_says_why(tools) -> None:
     fake = tools(
         {"claude": ["2.1.0"], "codex": ["0.159.2", "0.160.0"], "acg": ["1.0.101"]},
@@ -385,6 +396,12 @@ def test_the_desktop_app_toggles_it(monkeypatch: pytest.MonkeyPatch) -> None:
     assert api.set_autoupdate(True)["output"] == "已排定每天 06:00"
     assert api.set_autoupdate(False)["code"] == 0
     assert api.set_autoupdate("yes")["error"] == "INVALID_ARGUMENT"
+    restart = Mock(return_value=True)
+    monkeypatch.setattr(autoupdate, "set_restart_sessions", restart)
+    assert api.set_restart_sessions(True)["code"] == 0
+    assert api.set_restart_sessions(False)["code"] == 0
+    assert [call.args for call in restart.call_args_list] == [(True,), (False,)]
+    assert api.set_restart_sessions("yes")["error"] == "INVALID_ARGUMENT"
 
     enable.assert_called_once_with()
     disable.assert_called_once_with()

@@ -2,10 +2,26 @@
 
 import json
 
+import pane_fake
 import pytest
 
 from ai_config import handoff_restart as hr
-from ai_config import messaging, session_naming
+from ai_config import messaging, pane_driver, session_naming
+
+CODEX_ID = "019a0000-0000-7000-8000-000000000002"
+
+
+@pytest.fixture
+def listing(monkeypatch: pytest.MonkeyPatch) -> None:
+    pane_fake.route_driver_through_messaging(monkeypatch)
+
+
+@pytest.fixture
+def fake(monkeypatch: pytest.MonkeyPatch, tmp_path) -> pane_fake.FakeHerdr:
+    from ai_config import autoupdate
+
+    monkeypatch.setattr(autoupdate, "state_dir", lambda: tmp_path / "state")
+    return pane_fake.install(monkeypatch)
 
 
 @pytest.fixture
@@ -62,7 +78,9 @@ def test_named_or_one_off_sessions_are_left_alone(sessions: dict, record: dict) 
     assert session_naming.nudge(_prompt("s1")) == ""
 
 
-def test_the_pane_takes_the_session_name(sessions: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_pane_takes_the_session_name(
+    sessions: dict, monkeypatch: pytest.MonkeyPatch, listing: None,
+) -> None:
     sessions["add"](11, sessionId="s1", cwd="/w/proj", name="proj-main")
     monkeypatch.setenv("HERDR_PANE_ID", "w1:p1")
     calls: list = []
@@ -79,7 +97,9 @@ def test_the_pane_takes_the_session_name(sessions: dict, monkeypatch: pytest.Mon
     assert ("agent", "rename", "w1:p1", "proj-main") in calls
 
 
-def test_a_pane_already_named_right_is_not_renamed(sessions: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_pane_already_named_right_is_not_renamed(
+    sessions: dict, monkeypatch: pytest.MonkeyPatch, listing: None,
+) -> None:
     sessions["add"](11, sessionId="s1", cwd="/w/proj", name="proj-main")
     monkeypatch.setenv("HERDR_PANE_ID", "w1:p1")
     calls: list = []
@@ -97,24 +117,13 @@ def test_only_usable_names_pass(name: str, ok: str) -> None:
     assert session_naming.valid(name) == ok
 
 
-def test_renaming_waits_for_the_turn_then_types_rename_and_names_the_pane(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    states = iter([{"agent": "claude", "agent_status": s, "agent_session": {"value": "s1"}}
-                   for s in ("working", "idle", "idle", "idle")])
-    monkeypatch.setattr(hr, "_agent", lambda pane: next(states))
-    monkeypatch.setattr(hr, "POLL_SECONDS", 0.0)
-    monkeypatch.setattr(hr.time, "sleep", lambda s: None)
-    monkeypatch.setattr(messaging, "_herdr_text", lambda *a: "❯\n")
-    typed: list = []
-    monkeypatch.setattr(hr, "_run", lambda *a: typed.append(a) or (0, ""))
-    renamed: list = []
-    monkeypatch.setattr(messaging, "_herdr", lambda *a, timeout=10.0: renamed.append(a) or {"result": {}})
+def test_renaming_types_rename_and_names_the_pane(fake: pane_fake.FakeHerdr) -> None:
+    pane = fake.add("w1:p1", kind="claude", real="s1", session="s1")
 
     session_naming.rename_now("w1:p1", "s1", "proj-main")
 
-    assert ("pane", "send-text", "w1:p1", "/rename proj-main") in typed
-    assert renamed == [("agent", "rename", "w1:p1", "proj-main")]
+    assert fake.typed_lines("w1:p1") == ["/rename proj-main"]
+    assert pane.name == "proj-main"
 
 
 def test_outside_herdr_the_user_is_asked_to_rename(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -127,3 +136,80 @@ def test_claude_codes_default_display_name_counts_as_unnamed(sessions: dict) -> 
     assert session_naming.chosen_name({"name": "proj-46", "cwd": "/w/proj"}) == ""
     assert session_naming.chosen_name({"name": "proj-main", "cwd": "/w/proj"}) == "proj-main"
     assert "proj-main" in session_naming.nudge(_prompt("s1"))
+
+
+@pytest.mark.parametrize(("name", "expected"), [
+    ("Vman-main", "vman-main"), ("GUI 改版", "gui"), ("記憶改善", ""),
+    ("1-proj", "proj"), ("a  b__c", "a-b__c"), ("x" * 40, "x" * 32), ("---", ""),
+])
+def test_herdr_gets_a_name_it_accepts(name: str, expected: str) -> None:
+    assert session_naming.herdr_name(name) == expected
+
+
+def test_the_pane_gets_the_derived_name_while_claude_keeps_the_chosen_one(
+    fake: pane_fake.FakeHerdr,
+) -> None:
+    pane = fake.add("w1:p1", kind="claude", real="s1", session="s1")
+    session_naming.rename_now("w1:p1", "s1", "GUI 改版")
+    assert fake.typed_lines("w1:p1") == ["/rename GUI 改版"]
+    assert pane.name == "gui"
+
+
+def test_a_name_herdr_cannot_take_skips_the_pane_rename_and_says_so(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import shared_hooks
+
+    pane = fake.add("w1:p1", kind="claude", real="s1", session="s1")
+    logged: list = []
+    monkeypatch.setattr(shared_hooks, "_log", lambda name, message: logged.append(message))
+    session_naming.rename_now("w1:p1", "s1", "記憶改善")
+    assert pane.name == ""
+    assert any("記憶改善" in message for message in logged)
+
+
+def test_a_refused_pane_rename_is_reported(fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake.add("w1:p1", kind="claude", real="s1", session="s1")
+    real_call = pane_driver.call
+    monkeypatch.setattr(
+        pane_driver, "call",
+        lambda *a, **k: {"error": {"code": "invalid_name"}} if a[:2] == ("agent", "rename")
+        else real_call(*a, **k),
+    )
+    with pytest.raises(hr.RestartError, match="沒接受"):
+        session_naming.rename_now("w1:p1", "s1", "proj-main")
+
+
+def test_another_conversation_is_not_renamed(fake: pane_fake.FakeHerdr) -> None:
+    fake.add("w1:p1", kind="claude", real="other", session="other")
+    with pytest.raises(hr.RestartError, match="不是要取名的那段"):
+        session_naming.rename_now("w1:p1", "s1", "proj-main")
+    assert fake.typed == []
+
+
+def test_the_detached_rename_failure_is_logged_and_shown(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import shared_hooks
+
+    def boom(pane, session, name):
+        raise hr.RestartError("輸入框有字")
+
+    monkeypatch.setattr(session_naming, "rename_now", boom)
+    monkeypatch.setattr(shared_hooks, "_log", lambda name, message: None)
+    assert session_naming.run_detached(["w1:p1", "s1", "proj-main"]) == 1
+    assert [pane_fake.BINARY, "notification", "show", "acg", "--body", "輸入框有字"] in fake.argv
+
+
+def test_rename_now_supports_codex_and_agy_panes(fake: pane_fake.FakeHerdr) -> None:
+    # Codex:先用 /status 確認是同一段對話,再打 /rename,並改 herdr 的名字
+    codex = fake.add("w1:p2", kind="codex", real=CODEX_ID, session="herdr-hint-ignored")
+    session_naming.rename_now("w1:p2", CODEX_ID, "worker-one")
+    assert fake.typed_lines("w1:p2") == ["/status", "/rename worker-one"]
+    assert codex.name == "worker-one"
+
+    # agy 沒有 /rename:不打字,只改 herdr 的名字
+    agy = fake.add("w1:p9", kind="agy", real="conv-3")
+    session_naming.rename_now("w1:p9", "conv-3", "reviewer")
+    assert fake.typed_lines("w1:p9") == []
+    assert agy.name == "reviewer"

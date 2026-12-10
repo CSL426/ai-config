@@ -14,7 +14,8 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import paths, review
+from . import herdr, paths, review
+from .categories import validate_category
 from .safety import is_reparse_point
 
 
@@ -133,6 +134,8 @@ class ApplyPlan:
     relevant_paths: list[Path]
     identity: str
     warnings: list[str]
+    include_herdr: bool = False
+    herdr_change: herdr.Apply | None = None
 
     def close(self):
         shutil.rmtree(self.temporary, ignore_errors=True)
@@ -143,7 +146,7 @@ class ApplyPlan:
         )
 
 
-def plan(tools: list[str], category: str) -> ApplyPlan:
+def plan(tools: list[str], category: str, *, include_herdr: bool = False) -> ApplyPlan:
     from .backup import managed_destinations
     from .commands.apply import _HEADERS, _TOOLS
     from .instructionblocks import prepare_instruction_blocks
@@ -151,15 +154,25 @@ def plan(tools: list[str], category: str) -> ApplyPlan:
     from .safety import assert_tool_destinations_safe
     from .staging import staged_projections
 
-    if not tools or any(tool not in paths.ALL_TOOLS for tool in tools):
+    validate_category(category)
+    if (not tools and not include_herdr) or any(tool not in paths.ALL_TOOLS for tool in tools):
         raise ValueError("Unknown tool")
-    if category not in ("settings", "skills", "all"):
-        raise ValueError("Unknown category")
     temporary = Path(tempfile.mkdtemp(prefix="acg-apply-review-"))
     shadow = temporary / "home"
     shadow.mkdir()
     try:
         sources = _sources(tools, category)
+        codex_hooks = []
+        if "codex" in tools and category in ("all", "settings"):
+            from .shared_hooks import preview_codex
+
+            codex_hooks, inputs = preview_codex()
+            sources.extend(inputs)
+        herdr_change = herdr.plan() if include_herdr else None
+        if herdr_change:
+            sources.extend((herdr_change.repo_config, herdr_change.repo_manifest))
+            if herdr_change.new_config is not None:
+                sources.append(herdr_change.herdr.config)
         source_identity = review.fingerprint(sources)
         with staged_projections(tools, _TOOLS, _HEADERS, category=category) as stages:
             assert_tool_destinations_safe(tools, stages, category=category)
@@ -195,7 +208,8 @@ def plan(tools: list[str], category: str) -> ApplyPlan:
                 target = temporary / "stages" / tool
                 shutil.copytree(stage, target, symlinks=True)
                 saved_stages[tool] = str(target)
-        if source_identity != review.fingerprint(sources):
+        if (source_identity != review.fingerprint(sources)
+                or (include_herdr and herdr.plan() != herdr_change)):
             raise StalePreview("來源在預覽時已有變動，請重試。")
         relevant = list(dict.fromkeys(sources + roots))
         identity = review.fingerprint(relevant, review.git_state(paths.SCRIPT_DIR))
@@ -225,18 +239,19 @@ def plan(tools: list[str], category: str) -> ApplyPlan:
         if not getattr(sys, "frozen", False):
             command += ["-m", "ai_config"]
         command += ["_apply-preview-worker", str(manifest)]
-        completed = subprocess.run(
-            command,
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=120,
-            check=False,
-        )
-        if completed.returncode:
-            raise RuntimeError(completed.stderr or completed.stdout)
+        if tools:
+            completed = subprocess.run(
+                command,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=120,
+                check=False,
+            )
+            if completed.returncode:
+                raise RuntimeError(completed.stderr or completed.stdout)
         after, files = {}, {}
         for root in roots:
             target = shadow / root.relative_to(paths.HOME)
@@ -310,6 +325,19 @@ def plan(tools: list[str], category: str) -> ApplyPlan:
                     "reason": "此檔案亦由 Claude 使用" if shared else "套用投影差異",
                 }
             )
+        warnings = []
+        changes.extend(
+            {
+                "category": "settings", "tool": "codex",
+                "operation": "modify" if path.exists() else "create",
+                "source": None, "destination": str(path), "physical_target": str(path),
+                "shared": False, "reason": "套用共用 hook 並驗證 Codex 信任",
+            }
+            for path in codex_hooks
+        )
+        if herdr_change:
+            warnings = list(herdr_change.notes)
+            _add_herdr_preview(herdr_change, temporary, before, after, files, changes)
         result = ApplyPlan(
             temporary,
             tools,
@@ -320,7 +348,9 @@ def plan(tools: list[str], category: str) -> ApplyPlan:
             changes,
             relevant,
             identity,
-            [],
+            warnings,
+            include_herdr,
+            herdr_change,
         )
         if result.current_identity() != identity:
             raise StalePreview("目的地在預覽時已有變動，請重試。")
@@ -328,6 +358,53 @@ def plan(tools: list[str], category: str) -> ApplyPlan:
     except BaseException:
         shutil.rmtree(temporary, ignore_errors=True)
         raise
+
+
+def _add_herdr_preview(change: herdr.Apply, temporary: Path, before: dict,
+                       after: dict, files: dict, changes: list[dict]) -> None:
+    if change.writes_config:
+        if change.herdr.config in (Path(name) for name in before.keys() | after.keys()):
+            raise ValueError("Herdr config path overlaps an AI tool destination")
+        target = str(change.herdr.config)
+        staged = temporary / "herdr-config.toml"
+        assert change.new_config is not None
+        staged.write_bytes(change.new_config)
+        staged.chmod(0o600)
+        before[target] = review.node(change.herdr.config)
+        after[target] = review.node(staged)
+        files[target] = staged
+        changes.append({
+            "category": "herdr", "tool": "herdr",
+            "operation": "create" if change.old_config is None else "modify",
+            "source": str(change.repo_config), "destination": target,
+            "physical_target": target, "shared": False, "reason": "套用 Herdr 設定檔",
+        })
+    for action in change.actions:
+        plugin = action.plugin
+        enabled = "啟用" if plugin.enabled else "停用"
+        source = plugin.source + (f"@{plugin.ref}" if plugin.ref else "")
+        changes.append({
+            "category": "herdr", "tool": "herdr",
+            "operation": "create" if action.install else "modify",
+            "source": source, "destination": f"herdr/plugins/{plugin.id}",
+            "physical_target": None, "shared": False,
+            "reason": f"安裝外掛並{enabled}" if action.install else f"{enabled}外掛",
+        })
+    for item in change.integrations:
+        updating = item.state == "outdated"
+        detail = f" ({item.version})" if item.version else ""
+        changes.append({
+            "category": "herdr", "tool": "herdr",
+            "operation": "modify" if updating else "create",
+            "source": f"herdr:integration:{item.target}",
+            "destination": f"herdr/integrations/{item.label}",
+            "physical_target": item.path or None, "shared": False,
+            "reason": (
+                f"更新 Herdr integration{detail}"
+                if updating
+                else "安裝 Herdr integration（重開機後自動接回對話）"
+            ),
+        })
 
 
 def _same_place(left: Path, right: Path) -> bool:
@@ -410,12 +487,17 @@ def execute(plan: ApplyPlan) -> Path | None:
     """Caller holds apply_lock; each leaf is checked again before mutation."""
     if plan.current_identity() != plan.identity:
         raise StalePreview("內容在預覽後已有變動，請重新預覽。")
+    if plan.include_herdr and herdr.plan() != plan.herdr_change:
+        raise StalePreview("Herdr 設定在預覽後已有變動，請重新預覽。")
     if not plan.changes:
+        return None
+    changed = [change["destination"] for change in plan.changes
+               if change["destination"] in plan.before or change["destination"] in plan.after]
+    if not changed:
         return None
     _plain_parents(paths.BACKUP_BASE / "entry")
     backup = paths.BACKUP_BASE / f"apply-review-{uuid.uuid4().hex}"
     backup.mkdir(parents=True)
-    changed = [change["destination"] for change in plan.changes]
     saved = {}
     for index, name in enumerate(changed):
         original = plan.before.get(name, {"kind": "missing"})

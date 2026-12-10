@@ -31,6 +31,11 @@ export async function boot(page: Page, replies: Record<string, Reply[]> = {}, co
         provider: "gdrive", repo: "/tmp/acg-test-data", remote_url: "",
         gdrive_space: "visible", gdrive_folder: "test-config",
         gdrive_folder_url: "https://example.invalid/folder", signed_in: true,
+        plugin_status: {
+          claude: { available: true, version: "1.0.0" },
+          codex: { available: true, version: "1.0.0", homes: { ".codex": "1.0.0" } },
+          agy: { available: true, version: "1.0.0" },
+        },
       },
       list_skills: { skills: entries },
       select_skill_directory: { ...success, cancelled: false, path: "/tmp/local skills/example" },
@@ -66,6 +71,7 @@ export async function boot(page: Page, replies: Record<string, Reply[]> = {}, co
       set_remember_host: success,
       set_autopush_slot: success,
       set_autoupdate: success,
+      set_restart_sessions: success,
       set_keepalive: success,
       memory_info: {
         ...success, data_root: "/tmp/data/memory", shared_path: "/tmp/shared-memory",

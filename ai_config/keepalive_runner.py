@@ -196,6 +196,7 @@ def _after_codex_call(
     if result.returncode == 0:
         steps = [
             lambda: _remember_codex_limits(home, prompt, before, started, tool),
+            lambda: _remember_codex_credits(home, tool),
             # 記不下額度不該讓已經醒來的帳號還留著一個待執行的喚醒
             lambda: _log_if(keepalive_scheduler.cancel_wake(home.name), tool),
         ]
@@ -232,6 +233,13 @@ def _remember_codex_limits(
         _append_log(f"{home.name}: limits not recorded: {rollout.name} reports no codex limits", tool)
         return
     keepalive_limits.remember(home.name, windows)
+
+
+def _remember_codex_credits(home: Path, tool: str) -> None:
+    """Keep the reset coupons the account holds, so status and the session start can say so."""
+    from . import keepalive_credits
+
+    _log_if(keepalive_credits.record(home) or "", tool)
 
 
 def _plan_codex_wake(home: Path, tool: str) -> None:

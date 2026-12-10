@@ -1,7 +1,7 @@
 name: Release maintenance
 
-# New versions are published as prereleases (the preview channel). Once a
-# week, the newest preview that has been out for PROMOTE_AFTER_DAYS without a
+# New versions are published as prereleases (the preview channel). Every
+# day, the newest preview that has been out for PROMOTE_AFTER_DAYS without a
 # newer one replacing it is promoted to latest (the stable channel, which is
 # what install.sh and `acg update` give by default), and releases beyond the
 # newest KEEP are deleted. Tags stay, so every version's source remains; only
@@ -9,7 +9,8 @@ name: Release maintenance
 
 on:
   schedule:
-    - cron: "41 2 * * 1"
+    # 每天跑:每週跑一次又只算整天數時，週一差幾小時滿 7 天的版本要再等一週
+    - cron: "41 2 * * *"
   workflow_dispatch:
 
 permissions: {}

@@ -1,10 +1,12 @@
 """Machine-local hooks restoring the journal's project entry after migration."""
 
+import contextlib
 import json
 import os
 import re
 import sys
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 
 from . import hooks, links, memory_journal, memory_paths, safety
@@ -221,7 +223,7 @@ def _announce_held_notes(value: dict) -> None:
     """Notes left out of the memory push stay here until someone looks at them."""
     if value.get("hook_event_name") != "SessionStart":
         return
-    from .autopush import HELD_NOTE_ADVICE, held_notes
+    from .autopush import HELD_NOTE_ADVICE, allow_command, held_notes
 
     held = held_notes()
     if not held:
@@ -232,8 +234,9 @@ def _announce_held_notes(value: dict) -> None:
         f"acg:共用記憶有筆記疑似含憑證,沒有上傳,其他筆記照常同步({paths}{more})。"
         "先自己讀那幾份,找出觸發的那一行。看得出是佔位值(例如 =unused、=foo)就把值改寫成"
         " <unused> 這種尖括號寫法再推,不需要放行;是說明文字或規則字面就跟使用者說明,"
-        "請使用者放行(放行要使用者自己同意,agent 不要自己帶 --yes);像真金鑰"
-        f"或讀不到時才請使用者確認:{HELD_NOTE_ADVICE}。處理後這則提醒就不會再出現。"
+        "請使用者原封不動貼上最後一行放行(放行是使用者的決定,agent 不要替他執行)。像真金鑰"
+        f"或讀不到時才請使用者確認:{HELD_NOTE_ADVICE}。處理後這則提醒就不會再出現。\n"
+        f"{allow_command(held)}"
     )
 
 
@@ -247,11 +250,33 @@ def _announce_failed_autoupdate(value: dict) -> None:
     if not failed:
         return
     names = ";".join(f"{step.name}:{step.note}" for step in failed)
-    what = "有工具失敗" if any(not step.ok for step in failed) else "有工具需要處理"
+    what = "有步驟失敗" if any(not step.ok for step in failed) else "有工具需要處理"
     print(
         f"acg:上次自動更新{what}({when[:16].replace('T', ' ')} UTC):{names}。"
-        "請告訴使用者;處理後執行 acg autoupdate run,全部成功就會清掉這筆紀錄。"
+        + ("請告訴使用者。封存將在下次夜間更新後再執行。" if any(step.name == "Codex 封存" for step in failed)
+           else "請告訴使用者;處理後執行 acg autoupdate run,全部成功就會清掉這筆紀錄。")
     )
+
+
+def _announce_reset_credits(value: dict, now: datetime | None = None) -> None:
+    """Say when a Codex reset coupon is about to expire or the weekly quota is nearly gone.
+
+    Reads only what keepalive last recorded: no network call at session start.
+    `now` is for tests: records built around a fixed date expire on the real clock.
+    """
+    if value.get("hook_event_name") != "SessionStart":
+        return
+    from . import keepalive_limits
+
+    now = now or datetime.now(UTC)
+    lines = []
+    for home, record in sorted(keepalive_limits.read_json(keepalive_limits.limits_path()).items()):
+        lines.extend(f"{home}:{alert}" for alert in keepalive_limits.reset_reminders(record, now)[1])
+    if lines:
+        print(
+            f"acg:Codex 重置券提醒({';'.join(lines)})。"
+            "請告訴使用者;兌換由使用者自己決定,agent 不要代為兌換。"
+        )
 
 
 def _session_name(value: dict) -> None:
@@ -284,11 +309,41 @@ def _announce_failed_repos(value: dict) -> None:
     )
 
 
+def _announce_failed_agent_restarts(value: dict) -> None:
+    """Tell a new session when a previous stale-agent restart failed."""
+    if value.get("hook_event_name") != "SessionStart":
+        return
+    from .agents_restart import failures
+
+    failed = failures()
+    if not failed:
+        return
+    summary = ";".join(
+        f"{pane}({info.get('kind', '')}):{info.get('reason', '')}"
+        for pane, info in sorted(failed.items())[:3]
+    )
+    print(
+        f"acg:上次自動重開舊版 agent 窗格有 {len(failed)} 個失敗({summary})。"
+        "請告訴使用者檢查該窗格;處理後執行 acg agents restart <窗格>,成功就會清掉這筆紀錄。"
+    )
+
+
+def _rc_autostart(value: dict, data_dir: Path) -> None:
+    """In a herdr pane without Remote Control, schedule `/remote-control` when enabled."""
+    if value.get("hook_event_name") != "SessionStart":
+        return
+    from . import rc_autostart
+
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
+        # 自動開 RC 只是輔助,失敗不能擋住日誌入口的修復
+        rc_autostart.maybe_schedule(value, data_dir=data_dir)
+
+
 def run(args: list[str]) -> int:
     """Hook entry point: no transcript reads or provider updates.
 
-    It prints only to report a failed nightly memory push, tool update or
-    repo sync at session start.
+    It prints only to report a failed nightly memory push, tool update,
+    agent restart, or repo sync at session start.
     """
     from .locking import apply_lock
 
@@ -304,8 +359,11 @@ def run(args: list[str]) -> int:
         _announce_failed_autopush(value)
         _announce_held_notes(value)
         _announce_failed_autoupdate(value)
+        _announce_failed_agent_restarts(value)
         _announce_failed_repos(value)
+        _announce_reset_credits(value)
         _session_name(value)
+        _rc_autostart(value, Path(args[0]))
         root = Path(value["cwd"])
         if not root.is_absolute() or not root.is_dir():
             return 0

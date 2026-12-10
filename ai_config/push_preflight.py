@@ -7,14 +7,16 @@ content: everything that decides whether a push may go ahead at all.
 import os
 import subprocess
 from dataclasses import dataclass
+from pathlib import Path
 
-from . import push_review
+from . import herdr, push_review
 from .commands.apply import _selected_tools
 from .commands.sync import (
     _git_failure,
     _hint_remote_access,
     _repository_operation,
     _run_repo_git,
+    fast_forward_to_upstream,
 )
 from .config import configured_remote_provider
 from .console import log_error, log_info, log_warn
@@ -24,8 +26,10 @@ from .paths import (
     EXCLUDED_FILES,
     MEMORY_DIR_NAME,
     SCRIPT_DIR,
+    WINDOWS_MODE,
 )
 from .safety import SECRET_PATTERN as _SECRET_PATTERN
+from .safety import is_reparse_point
 
 _ALLOW_SECRET_PATHS = False
 # 看過、確定是誤判的那幾份:只放行它們,同一次推送裡其他被判定的照樣處理
@@ -56,7 +60,7 @@ def _push_scopes(tool: str) -> list[str]:
         return [MEMORY_SCOPE]
     scopes = _selected_tools(tool)
     if tool == "all":
-        scopes.append(MEMORY_SCOPE)
+        scopes.extend(("herdr", MEMORY_SCOPE))
     return scopes
 
 
@@ -88,7 +92,9 @@ def _memory_root_available(selected: list[str], paths: list[str]) -> bool:
     return True
 
 
-def _push_preflight(selected: list[str]) -> "_PushPreflight | None":
+def _push_preflight(
+    selected: list[str], _caught_up: bool = False,
+) -> "_PushPreflight | None":
     operation = _repository_operation()
     if operation is not None:
         if operation != "<invalid>":
@@ -265,6 +271,16 @@ def _push_preflight(selected: list[str]) -> "_PushPreflight | None":
     except ValueError:
         log_error("Could not determine whether the data repository is synchronized.")
         return None
+    target = _upstream_commit() if behind and not ahead and selected == [MEMORY_SCOPE] else None
+    if target and not _caught_up and _incoming_only_memory(target):
+        # 筆記不經 apply,其他機器推了 commit 就讓這台先跟上;以前每次都要人先 pull
+        # 再推(2026-12-10 一則被放行的筆記推了四次)。重疊時 git 拒絕,照舊停下來
+        log_info(f"Data repository is {behind} behind its upstream; catching up before the memory push")
+        if not fast_forward_to_upstream(behind, target):
+            log_info(f"Resolve it with {ENTRYPOINT} pull, then push again")
+            return None
+        # 快轉可能把未追蹤的同內容檔挪走,工作區要重新看一次
+        return _push_preflight(selected, _caught_up=True)
     if behind:
         log_error(
             "Data repository is not synchronized with its upstream "
@@ -285,12 +301,35 @@ def _push_preflight(selected: list[str]) -> "_PushPreflight | None":
     return _PushPreflight(ahead=ahead, has_changes=has_changes)
 
 
+def _upstream_commit() -> "str | None":
+    resolved = _run_repo_git("rev-parse", "--verify", "@{upstream}")
+    return resolved.stdout.strip() or None if resolved.returncode == 0 else None
+
+
+def _incoming_only_memory(target: str) -> bool:
+    """Whether the commits waiting upstream change nothing outside the notebook.
+
+    A memory push catches up by itself only then: catching up on a tool's
+    settings moves the repository past what this machine has applied, which
+    is `pull`'s to do with someone watching.
+    """
+    # 判斷跟快轉用同一個 commit:中間有人 fetch,@{upstream} 可能已經帶進工具設定
+    incoming = _run_repo_git("diff", "-z", "--name-only", "--no-renames", "HEAD", target)
+    if incoming.returncode != 0:
+        return False
+    return all(
+        path.startswith(f"{MEMORY_SCOPE}/") for path in incoming.stdout.split("\0") if path
+    )
+
+
 def _paths_outside(paths: list[str], selected: list[str]) -> list[str]:
-    prefixes = tuple(f"{tool}/" for tool in selected)
+    prefixes = tuple(f"{tool}/" for tool in selected if tool != "herdr")
+    herdr_files = {f"herdr/{herdr.CONFIG}", f"herdr/{herdr.MANIFEST}"} if "herdr" in selected else set()
     return [
         path
         for path in paths
-        if not path.replace("\\", "/").startswith(prefixes)
+        if (relative := path.replace("\\", "/")) not in herdr_files
+        and not relative.startswith(prefixes)
     ]
 
 
@@ -497,7 +536,9 @@ def _ahead_changed_paths(commits: list[str]) -> "list[str] | None":
 
 
 def _ahead_secret_paths(commits: list[str]) -> "list[str] | None":
+    global _ALLOWED_SECRET_PATHS
     matches: set[str] = set()
+    stale: set[str] = set()
     for commit in commits:
         changed = _commit_paths(commit)
         present = _tree_paths(commit)
@@ -524,7 +565,35 @@ def _ahead_secret_paths(commits: list[str]) -> "list[str] | None":
                 return None
             if _SECRET_PATTERN.search(result.stdout):
                 matches.add(path)
+                if path in _ALLOWED_SECRET_PATHS and not _is_worktree_copy(path, commit, result.stdout):
+                    stale.add(path)
+    if stale:
+        # 放行的是讀過的那一版(工作區的檔案);還沒推出去的舊 commit 裡別的版本沒人看過
+        log_warn("A reviewed note has older, unreviewed versions in unpushed commits; not waived:")
+        for path in sorted(stale):
+            print(f"  {path}")
+        _ALLOWED_SECRET_PATHS = _ALLOWED_SECRET_PATHS - stale
     return sorted(matches)
+
+
+def _is_worktree_copy(path: str, commit: str, blob: bytes) -> bool:
+    """Whether the commit's version of path is the one in the worktree, the one that was read.
+
+    Either check means the user saw that content: the same bytes, or the
+    same blob as git would store the worktree file (a CRLF checkout under
+    core.autocrlf). hash-object alone misses a blob that itself holds CRLF.
+    """
+    try:
+        if (SCRIPT_DIR / path).read_bytes() == blob:
+            return True
+    except OSError:
+        return False
+    stored = _run_repo_git("hash-object", f"--path={path}", "--", path)
+    committed = _run_repo_git("rev-parse", "--verify", f"{commit}:{path}")
+    return (
+        stored.returncode == 0 and committed.returncode == 0
+        and stored.stdout.strip() == committed.stdout.strip()
+    )
 
 
 def _ahead_diff(snapshot: _PushSnapshot) -> "str | None":
@@ -813,6 +882,51 @@ def _validate_staged_push(
     return True
 
 
+def _place_reviewed(paths: "frozenset[str]") -> "frozenset[str] | None":
+    """Spell each --allow-secret-path as the check names notes: memory/... in the data repository.
+
+    The hint names notes that way, but people copy the path they can open,
+    ~/.claude/shared-memory/... or the real one; compared as typed it matched
+    nothing and the note stayed held with no word why (2026-12-10). The
+    waiver skips a credential check, so a path it cannot place stops the push.
+    """
+    repo = Path(os.path.realpath(SCRIPT_DIR))
+    placed: set[str] = set()
+    for raw in sorted(paths):
+        text = os.path.expanduser(raw)
+        if WINDOWS_MODE:
+            from .memory_hooks import _from_msys_path
+
+            text = _from_msys_path(text) or text
+        # 相對路徑和絕對路徑走同一套:都先解開連結,再看落在哪裡
+        candidate = Path(text) if os.path.isabs(text) else SCRIPT_DIR / text.replace("\\", "/")
+        try:
+            relative: str | None = Path(os.path.realpath(candidate)).relative_to(repo).as_posix()
+        except ValueError:
+            relative = None
+        if relative is None or not relative.startswith(f"{MEMORY_SCOPE}/"):
+            log_error(
+                f"--allow-secret-path {raw}: not a note in the data repository's "
+                f"{MEMORY_SCOPE}/; push cancelled."
+            )
+            log_info(
+                f"Name it as the notice does ({MEMORY_SCOPE}/projects/...), "
+                "or by its path under ~/.claude/shared-memory"
+            )
+            return None
+        # 放行要指向一份看得到、讀過的筆記:目錄、連結、還不存在的名字都不算
+        if candidate.is_symlink() or is_reparse_point(candidate) or not candidate.is_file():
+            log_error(f"--allow-secret-path {raw}: no such note (a regular file); push cancelled.")
+            return None
+        ignored = _run_repo_git("check-ignore", "-q", "--", relative)
+        if ignored.returncode != 1:
+            # 0 是被忽略(不會同步,不必放行);其他是 git 答不出來,寧可停下
+            log_error(f"--allow-secret-path {raw}: not a note that syncs; push cancelled.")
+            return None
+        placed.add(relative)
+    return frozenset(placed)
+
+
 def _without_reviewed(secret_paths: list[str]) -> list[str]:
     """Drop the paths someone read and named as false positives (--allow-secret-path).
 
@@ -874,11 +988,36 @@ def _hold_back_notes(selected: list[str], paths: list[str], held: "set[str]") ->
     held.update(paths)
     log_warn("These notes look like they carry a credential; left out of this push, the rest goes as usual:")
     push_review._print_capped(paths)
+    from .autopush import allow_line
+
     log_info(
         "Remove the value from the note (and replace the credential if it is real); "
-        f"a false positive goes with {ENTRYPOINT} memory push --allow-secrets"
+        "a note you read and found to be a false positive goes with:"
     )
+    waivable = [path for path in paths if os.path.lexists(SCRIPT_DIR / path)]
+    if not waivable:
+        pass  # 被擋的都只剩舊名(已搬走或刪掉):沒有一份可以放行
+    elif not any(_unsafe_in_a_command(path) for path in waivable):
+        print(f"  {allow_line(waivable)}")
+    else:
+        # 檔名有控制字元時印出來的指令貼回 shell 會變成另一個名字,不如請人先改名
+        log_info("A note's file name has control characters; rename it, then push again to get the line")
     return True
+
+
+def _unsafe_in_a_command(path: str) -> bool:
+    """Characters a pasted command would not carry back as typed: controls, format marks, raw bytes.
+
+    A full-width or no-break space is not printable to Python, but shlex
+    quotes it and it pastes back fine, so it does not count.
+    """
+    import unicodedata
+
+    # 反斜線會被放行時當成路徑分隔換成 /,貼回去就變成另一個名字
+    return "\\" in path or any(
+        unicodedata.category(char) in ("Cc", "Cf") or "\udc80" <= char <= "\udcff"
+        for char in path
+    )
 
 
 def _rename_sources(paths: list[str]) -> list[str]:

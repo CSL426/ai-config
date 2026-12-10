@@ -1,5 +1,7 @@
 """Shell completion generation for the standalone CLI."""
 
+from .categories import CATEGORIES
+
 COMMANDS = (
     "setup",
     "init",
@@ -18,6 +20,7 @@ COMMANDS = (
     "memory",
     "hooks",
     "msg",
+    "agents",
     "autoupdate",
     "repos",
     "gui",
@@ -42,6 +45,7 @@ TOOLS = (
     "antigravity_cli",
 )
 TOOL_COMMANDS = ("init", "apply", "project", "status", "pull", "push", "sync")
+CATEGORY_COMMANDS = ("apply", "init", "status")
 SETUP_OPTIONS = ("--data-dir", "--repo-url", "--remote-name", "--replace-remote")
 DEPLOY_OPTIONS = ("--profile", "--save-as", "--remove")
 HOOKS_COMMANDS = ("list", "enable", "disable", "share", "unshare")
@@ -56,6 +60,8 @@ def bash_completion() -> str:
     commands = " ".join(COMMANDS)
     tools = " ".join(TOOLS)
     tool_commands = "|".join(TOOL_COMMANDS)
+    category_commands = "|".join(CATEGORY_COMMANDS)
+    categories = " ".join(CATEGORIES)
     setup_options = " ".join(SETUP_OPTIONS)
     deploy_options = " ".join(DEPLOY_OPTIONS)
     memory_commands = " ".join(MEMORY_COMMANDS)
@@ -72,9 +78,13 @@ def bash_completion() -> str:
     command="${{COMP_WORDS[1]}}"
     previous="${{COMP_WORDS[COMP_CWORD-1]}}"
     case "$command" in
-        apply)
+        {category_commands})
             if [[ "$previous" == --category ]]; then
-                COMPREPLY=( $(compgen -W 'settings skills all' -- "$current") )
+                if [[ "$command" == apply ]]; then
+                    COMPREPLY=( $(compgen -W '{categories}' -- "$current") )
+                else
+                    COMPREPLY=( $(compgen -W 'herdr all' -- "$current") )
+                fi
             else
                 COMPREPLY=( $(compgen -W '{tools} --category' -- "$current") )
             fi
@@ -110,6 +120,25 @@ def bash_completion() -> str:
                 fi
             fi
             ;;
+        agents)
+            if (( COMP_CWORD == 2 )); then
+                COMPREPLY=( $(compgen -W 'list restart rc tidy' -- "$current") )
+            elif [[ "${{COMP_WORDS[2]}}" == restart ]]; then
+                COMPREPLY=( $(compgen -W '--stale --dry-run' -- "$current") )
+            elif (( COMP_CWORD == 3 )) && [[ "${{COMP_WORDS[2]}}" == rc ]]; then
+                COMPREPLY=( $(compgen -W 'status enable disable' -- "$current") )
+            elif [[ "${{COMP_WORDS[2]}}" == tidy ]]; then
+                COMPREPLY=( $(compgen -W '--dry-run --yes --older-than-hours --json' -- "$current") )
+            fi
+            ;;
+        autoupdate)
+            if (( COMP_CWORD == 2 )); then
+                COMPREPLY=( $(compgen -W 'status enable disable run restart-sessions tidy' -- "$current") )
+            elif (( COMP_CWORD == 3 )) &&
+                [[ "${{COMP_WORDS[2]}}" == restart-sessions || "${{COMP_WORDS[2]}}" == tidy ]]; then
+                COMPREPLY=( $(compgen -W 'status enable disable' -- "$current") )
+            fi
+            ;;
         completion)
             if (( COMP_CWORD == 2 )); then
                 COMPREPLY=( $(compgen -W '{shells}' -- "$current") )
@@ -125,6 +154,8 @@ def powershell_completion() -> str:
     commands = ", ".join(f"'{value}'" for value in COMMANDS)
     tools = ", ".join(f"'{value}'" for value in TOOLS)
     tool_commands = ", ".join(f"'{value}'" for value in TOOL_COMMANDS)
+    category_commands = ", ".join(f"'{value}'" for value in CATEGORY_COMMANDS)
+    categories = ", ".join(f"'{value}'" for value in CATEGORIES)
     setup_options = ", ".join(f"'{value}'" for value in SETUP_OPTIONS)
     deploy_options = ", ".join(f"'{value}'" for value in DEPLOY_OPTIONS)
     memory_commands = ", ".join(f"'{value}'" for value in MEMORY_COMMANDS)
@@ -135,6 +166,7 @@ def powershell_completion() -> str:
     $commands = @({commands})
     $tools = @({tools})
     $toolCommands = @({tool_commands})
+    $categoryCommands = @({category_commands})
     $setupOptions = @({setup_options})
     $deployOptions = @({deploy_options})
     $memoryCommands = @({memory_commands})
@@ -150,7 +182,7 @@ def powershell_completion() -> str:
     }}
     else {{
         $command = $arguments[0]
-        if ($command -eq 'apply') {{
+        if ($categoryCommands -contains $command) {{
             if ($arguments[-1] -eq $wordToComplete) {{
                 $previousArgument = $arguments[-2]
             }}
@@ -158,7 +190,8 @@ def powershell_completion() -> str:
                 $previousArgument = $arguments[-1]
             }}
             if ($previousArgument -eq '--category') {{
-                $candidates = @('settings', 'skills', 'all')
+                if ($command -eq 'apply') {{ $candidates = @({categories}) }}
+                else {{ $candidates = @('herdr', 'all') }}
             }}
             else {{
                 $candidates = $tools + @('--category')
@@ -221,6 +254,40 @@ def powershell_completion() -> str:
                     $candidates = @('status', 'enable', 'disable')
                 }}
                 else {{ $candidates = @() }}
+            }}
+            else {{
+                $candidates = @()
+            }}
+        }}
+        elseif ($command -eq 'agents') {{
+            if (
+                $arguments.Count -eq 1 -or
+                ($arguments.Count -eq 2 -and $arguments[-1] -eq $wordToComplete)
+            ) {{
+                $candidates = @('list', 'restart', 'rc', 'tidy')
+            }}
+            elseif ($arguments[1] -eq 'restart') {{
+                $candidates = @('--stale', '--dry-run')
+            }}
+            elseif ($arguments[1] -eq 'rc') {{
+                $candidates = @('status', 'enable', 'disable')
+            }}
+            elseif ($arguments[1] -eq 'tidy') {{
+                $candidates = @('--dry-run', '--yes', '--older-than-hours', '--json')
+            }}
+            else {{
+                $candidates = @()
+            }}
+        }}
+        elseif ($command -eq 'autoupdate') {{
+            if (
+                $arguments.Count -eq 1 -or
+                ($arguments.Count -eq 2 -and $arguments[-1] -eq $wordToComplete)
+            ) {{
+                $candidates = @('status', 'enable', 'disable', 'run', 'restart-sessions', 'tidy')
+            }}
+            elseif ($arguments[1] -in @('restart-sessions', 'tidy')) {{
+                $candidates = @('status', 'enable', 'disable')
             }}
             else {{
                 $candidates = @()

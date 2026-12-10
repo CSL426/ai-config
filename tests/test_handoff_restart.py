@@ -1,18 +1,27 @@
 """Clearing and picking up again after a handoff, typed in through herdr."""
 
+import subprocess
+
+import pane_fake
 import pytest
 
 from ai_config import handoff_restart as hr
-from ai_config import messaging
+from ai_config import pane_agents, pane_driver
+
+OLD = "019a0000-0000-7000-8000-000000000001"
 
 
 @pytest.fixture(autouse=True)
 def fast(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    from ai_config import autoupdate
+    from ai_config import autoupdate, shared_hooks
 
-    monkeypatch.setattr(hr, "POLL_SECONDS", 0.0)
-    monkeypatch.setattr(hr.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(autoupdate, "state_dir", lambda: tmp_path)
+    monkeypatch.setattr(shared_hooks, "_log", lambda *a, **k: None)
+
+
+@pytest.fixture
+def fake(monkeypatch: pytest.MonkeyPatch) -> pane_fake.FakeHerdr:
+    return pane_fake.install(monkeypatch)
 
 
 @pytest.fixture
@@ -20,9 +29,12 @@ def waiting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(hr, "_require_pending", lambda thread: None)
 
 
-def _agent(status: str, session: str = "s1", kind: str = "claude") -> dict:
-    return {"agent": kind, "agent_status": status,
-            "agent_session": {"kind": "id", "value": session}}
+@pytest.fixture
+def in_pane(monkeypatch: pytest.MonkeyPatch, fake: pane_fake.FakeHerdr) -> list:
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:p1")
+    started: list = []
+    monkeypatch.setattr(subprocess, "Popen", lambda command, **kwargs: started.append(command))
+    return started
 
 
 @pytest.mark.parametrize(("screen", "empty"), [
@@ -40,63 +52,40 @@ def test_only_an_empty_input_box_counts_as_empty(screen: str, empty: bool) -> No
     assert hr.input_empty(screen) is empty
 
 
-def _pane(monkeypatch: pytest.MonkeyPatch, states: list, screen: "str | list" = "❯\n") -> list:
-    typed: list = []
-    seq = iter(states)
-    last = {"agent": states[-1]}
-    screens = iter(screen) if isinstance(screen, list) else None
-
-    def agent(pane: str) -> dict:
-        last["agent"] = next(seq, last["agent"])
-        return last["agent"]
-
-    def run(*args):
-        if args[:2] == ("pane", "send-text"):
-            typed.append(args[3])
-        if args[:2] == ("pane", "send-keys"):
-            # 每個指令後面都要按 Enter,不然不會執行
-            assert typed and args[3] == "Enter"
-            typed[-1] += "⏎"
-        return 0, ""
-
-    monkeypatch.setattr(hr, "_agent", agent)
-    monkeypatch.setattr(hr, "_run", run)
+def test_it_waits_for_the_turn_to_settle(monkeypatch: pytest.MonkeyPatch) -> None:
+    seq = iter(["working", "idle", "working", "idle", "done"])
+    monkeypatch.setattr(hr, "POLL_SECONDS", 0.0)
     monkeypatch.setattr(
-        messaging, "_herdr_text", lambda *a: next(screens) if screens else screen,
+        pane_driver, "agent", lambda pane, **k: {"agent": "claude", "agent_status": next(seq)},
     )
-    return typed
+    # 要連續兩次停著才算這一輪結束
+    assert hr._wait_stopped("w1:p1", 60)["agent_status"] == "done"
+    assert next(seq, "used up") == "used up"
 
 
-def test_it_waits_for_the_turn_then_clears_and_picks_up(monkeypatch: pytest.MonkeyPatch, waiting) -> None:
-    typed = _pane(monkeypatch, [
-        # 這一輪結束:要連續兩次停著
-        _agent("working"), _agent("idle"), _agent("working"), _agent("idle"), _agent("done"),
-        _agent("done"),                          # 打 /clear 前再確認
-        _agent("done", "s2"),                    # 換成新對話
-        _agent("idle", "s2"), _agent("idle", "s2"),
-        _agent("idle", "s2"),                    # 打 pickup 前再確認
-    ])
+def test_it_clears_and_picks_up(fake: pane_fake.FakeHerdr, waiting) -> None:
+    fake.add("w1:p1", kind="claude", real="s1", session="s1")
 
     hr.restart("w1:p1", "s1", "")
 
-    assert typed == ["/clear⏎", "/acg:pickup⏎"]
+    assert fake.typed_lines("w1:p1") == ["/clear", "/acg:pickup"]
 
 
-def test_a_draft_in_the_input_box_stops_it_before_typing(monkeypatch: pytest.MonkeyPatch, waiting) -> None:
-    typed = _pane(monkeypatch, [_agent("idle")], screen="❯ something the user was typing\n")
+def test_a_draft_in_the_input_box_stops_it_before_typing(fake: pane_fake.FakeHerdr, waiting) -> None:
+    fake.add("w1:p1", kind="claude", real="s1", session="s1", draft="something the user was typing")
 
-    with pytest.raises(hr.RestartError, match="輸入框"):
+    with pytest.raises(hr.RestartError, match="草稿"):
         hr.restart("w1:p1", "s1", "")
-    assert typed == []
+    assert fake.submitted == []
 
 
-def test_no_pickup_when_clear_did_not_start_a_new_conversation(monkeypatch: pytest.MonkeyPatch, waiting) -> None:
-    typed = _pane(monkeypatch, [_agent("idle")])
-    monkeypatch.setattr(hr, "STEP_LIMIT", -1.0)
+def test_no_pickup_when_clear_did_not_start_a_new_conversation(fake: pane_fake.FakeHerdr, waiting) -> None:
+    fake.add("w1:p1", kind="claude", real="s1", session="s1")
+    fake.on_submit = lambda pane, line: line == "/clear"
 
     with pytest.raises(hr.RestartError, match="沒有接著 pickup"):
         hr.restart("w1:p1", "s1", "")
-    assert typed == ["/clear⏎"]
+    assert fake.typed_lines() == ["/clear"]
 
 
 def test_the_detached_half_types_only_a_pickup(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -106,109 +95,142 @@ def test_the_detached_half_types_only_a_pickup(monkeypatch: pytest.MonkeyPatch) 
     assert hr.pickup_command("x; rm -rf ~") == "/acg:pickup 'x; rm -rf ~'"
 
 
-def test_outside_herdr_it_says_to_clear_by_hand(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("HERDR_PANE_ID", raising=False)
+def test_outside_herdr_it_says_to_clear_by_hand(fake: pane_fake.FakeHerdr) -> None:
     with pytest.raises(hr.RestartError, match="不在 herdr"):
         hr.schedule()
 
 
-@pytest.fixture
-def in_pane(monkeypatch: pytest.MonkeyPatch) -> list:
-    monkeypatch.setenv("HERDR_PANE_ID", "w1:p1")
-    monkeypatch.setenv("HERDR_SOCKET_PATH", "/x.sock")
-    started: list = []
-    monkeypatch.setattr(hr.subprocess, "Popen", lambda command, **kwargs: started.append(command))
-    return started
+def test_unsupported_kind_or_nameless_codex_agy_restart_is_refused(
+    fake: pane_fake.FakeHerdr, in_pane: list, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pane = fake.add("w1:p1", kind="pi", real="x")
+    with pytest.raises(hr.RestartError, match="不是支援的 agent"):
+        hr.schedule("t")
 
-
-def test_only_a_claude_pane_is_restarted(monkeypatch: pytest.MonkeyPatch, in_pane: list) -> None:
-    monkeypatch.setattr(hr, "_agent", lambda pane: _agent("idle", kind="codex"))
-    with pytest.raises(hr.RestartError, match="不是 Claude"):
-        hr.schedule()
+    monkeypatch.setenv("CODEX_THREAD_ID", OLD)
+    monkeypatch.setattr(pane_agents, "resolve_codex_pane", lambda thread, fallback_pane="": "w1:p1")
+    for kind in ("codex", "agy"):
+        pane.kind = kind
+        with pytest.raises(hr.RestartError, match="交接線名稱"):
+            hr.schedule("")
     assert in_pane == []
 
 
-def test_without_a_handoff_left_nothing_is_started(monkeypatch: pytest.MonkeyPatch, in_pane: list) -> None:
+def test_codex_and_agy_schedule_with_their_own_ids(
+    fake: pane_fake.FakeHerdr, in_pane: list, waiting, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pane = fake.add("w1:p1", kind="codex", status="working", real=OLD)
+    monkeypatch.setattr(pane_agents, "resolve_codex_pane", lambda thread, fallback_pane="": "w1:p1")
+    monkeypatch.setenv("CODEX_THREAD_ID", OLD)
+    assert hr.schedule("fix-flow") == "w1:p1"
+    assert in_pane[-1][-3:] == ["w1:p1", OLD, "fix-flow"]
+
+    pane_driver.release_schedule("w1:p1")
+    monkeypatch.delenv("CODEX_THREAD_ID")
+    pane.kind, pane.real = "agy", "conv-agy-1"
+    pane.pid = fake._new_pid()
+    assert hr.schedule("agy-thread") == "w1:p1"
+    assert in_pane[-1][-3:] == ["w1:p1", "conv-agy-1", "agy-thread"]
+
+
+def test_without_a_handoff_left_nothing_is_started(
+    fake: pane_fake.FakeHerdr, in_pane: list, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from ai_config import handoff
 
-    monkeypatch.setattr(hr, "_agent", lambda pane: _agent("working"))
+    fake.add("w1:p1", kind="claude", status="working", real="s1", session="s1")
     monkeypatch.setattr(handoff, "own_threads", list)
     with pytest.raises(hr.RestartError, match="沒有待接"):
         hr.schedule()
     assert in_pane == []
 
 
-def test_a_named_thread_is_picked_up_by_name(monkeypatch: pytest.MonkeyPatch, in_pane: list) -> None:
-    monkeypatch.setattr(hr, "_agent", lambda pane: _agent("working"))
-    monkeypatch.setattr(hr, "_require_pending", lambda thread: None)
+def test_a_named_thread_is_picked_up_by_name(fake: pane_fake.FakeHerdr, in_pane: list, waiting) -> None:
+    fake.add("w1:p1", kind="claude", status="working", real="s1", session="s1")
 
     assert hr.schedule("GUI 改版") == "w1:p1"
     assert in_pane[0][-3:] == ["w1:p1", "s1", "GUI 改版"]
 
 
-def test_another_conversation_in_the_pane_is_not_cleared(monkeypatch: pytest.MonkeyPatch, waiting) -> None:
+def test_another_conversation_in_the_pane_is_not_cleared(fake: pane_fake.FakeHerdr, waiting) -> None:
     # 等的時候使用者 /exit 又 resume 了別段對話
-    typed = _pane(monkeypatch, [_agent("idle", "other")])
+    fake.add("w1:p1", kind="claude", real="other", session="other")
     with pytest.raises(hr.RestartError, match="不是寫交接的那段"):
         hr.restart("w1:p1", "s1", "")
-    assert typed == []
+    assert fake.typed == []
 
 
-def test_a_draft_typed_after_clearing_stops_the_pickup(monkeypatch: pytest.MonkeyPatch, waiting) -> None:
-    typed = _pane(
-        monkeypatch, [_agent("idle"), _agent("idle"), _agent("idle"), _agent("idle", "s2")],
-        screen=["❯\n", "❯ I was typing\n"],
-    )
-    with pytest.raises(hr.RestartError, match="打 /acg:pickup"):
+def test_a_draft_typed_after_clearing_stops_the_pickup(fake: pane_fake.FakeHerdr, waiting) -> None:
+    fake.add("w1:p1", kind="claude", real="s1", session="s1")
+
+    def submit(pane: pane_fake.Pane, line: str) -> bool:
+        if line == "/clear":
+            pane_fake.default_submit(fake, pane, line)
+            pane.draft = "I was typing"
+            return True
+        return False
+
+    fake.on_submit = submit
+    with pytest.raises(hr.RestartError, match="草稿"):
         hr.restart("w1:p1", "s1", "")
-    assert typed == ["/clear⏎"]
+    assert fake.typed_lines() == ["/clear"]
 
 
-def test_a_failed_read_is_not_taken_for_a_new_conversation(monkeypatch: pytest.MonkeyPatch, waiting) -> None:
-    typed = _pane(monkeypatch, [_agent("idle"), _agent("idle"), _agent("idle"), {}])
-    monkeypatch.setattr(hr, "STEP_LIMIT", -1.0)
+def test_a_failed_read_is_not_taken_for_a_new_conversation(fake: pane_fake.FakeHerdr, waiting) -> None:
+    fake.add("w1:p1", kind="claude", real="s1", session="s1")
+
+    def submit(pane: pane_fake.Pane, line: str) -> bool:
+        if line == "/clear":
+            fake.queries_down = True
+            return True
+        return False
+
+    fake.on_submit = submit
     with pytest.raises(hr.RestartError, match="沒有換新"):
         hr.restart("w1:p1", "s1", "")
-    assert typed == ["/clear⏎"]
+    assert fake.typed_lines() == ["/clear"]
 
 
 def _missing(name: str):
     raise ValueError("沒有這則交接")
 
 
-def test_a_named_thread_that_is_not_waiting_is_refused(monkeypatch: pytest.MonkeyPatch, in_pane: list) -> None:
+def test_a_named_thread_that_is_not_waiting_is_refused(
+    fake: pane_fake.FakeHerdr, in_pane: list, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from ai_config import handoff
 
-    monkeypatch.setattr(hr, "_agent", lambda pane: _agent("working"))
+    fake.add("w1:p1", kind="claude", status="working", real="s1", session="s1")
     monkeypatch.setattr(handoff, "_load_or_fail", _missing)
     with pytest.raises(hr.RestartError, match="沒有清空"):
         hr.schedule("no-such-thread")
     assert in_pane == []
 
 
-def test_a_frozen_build_gives_the_child_its_own_bundle(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_frozen_build_gives_the_child_its_own_bundle(
+    fake: pane_fake.FakeHerdr, waiting, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("HERDR_PANE_ID", "w1:p1")
-    monkeypatch.setenv("HERDR_SOCKET_PATH", "/x.sock")
-    monkeypatch.setattr(hr, "_agent", lambda pane: _agent("working"))
-    monkeypatch.setattr(hr, "_require_pending", lambda thread: None)
-    monkeypatch.setattr(hr.sys, "frozen", True, raising=False)
+    fake.add("w1:p1", kind="claude", status="working", real="s1", session="s1")
+    monkeypatch.setattr(pane_driver.sys, "frozen", True, raising=False)
     seen: list = []
-    monkeypatch.setattr(hr.subprocess, "Popen", lambda command, **kwargs: seen.append(kwargs["env"]))
+    monkeypatch.setattr(subprocess, "Popen", lambda command, **kwargs: seen.append(kwargs["env"]))
     hr.schedule("t")
     assert seen[0]["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
 
 
-def test_a_pane_takes_one_restart_at_a_time(monkeypatch: pytest.MonkeyPatch, in_pane: list) -> None:
-    monkeypatch.setattr(hr, "_agent", lambda pane: _agent("working"))
-    monkeypatch.setattr(hr, "_require_pending", lambda thread: None)
+def test_a_pane_takes_one_restart_at_a_time(fake: pane_fake.FakeHerdr, in_pane: list, waiting) -> None:
+    fake.add("w1:p1", kind="claude", status="working", real="s1", session="s1")
     hr.schedule("t")
     with pytest.raises(hr.RestartError, match="已經排了一次"):
         hr.schedule("t")
     assert len(in_pane) == 1
 
 
-def test_a_thread_taken_while_waiting_is_not_cleared(monkeypatch: pytest.MonkeyPatch) -> None:
-    typed = _pane(monkeypatch, [_agent("idle")])
+def test_a_thread_taken_while_waiting_is_not_cleared(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake.add("w1:p1", kind="claude", real="s1", session="s1")
 
     def taken(thread: str) -> None:
         raise hr.RestartError("已經結案或被接走了")
@@ -216,7 +238,7 @@ def test_a_thread_taken_while_waiting_is_not_cleared(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(hr, "_require_pending", taken)
     with pytest.raises(hr.RestartError, match="被接走"):
         hr.restart("w1:p1", "s1", "t")
-    assert typed == []
+    assert fake.typed == []
 
 
 def test_a_thread_name_must_match_exactly(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -228,29 +250,169 @@ def test_a_thread_name_must_match_exactly(monkeypatch: pytest.MonkeyPatch) -> No
         hr._require_pending("api-v2")
 
 
-def test_a_refused_send_stops_before_enter(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list = []
-
-    def refuse(*args):
-        calls.append(args[:2])
-        return 1, '{"error":{"code":"pane_not_found"}}'
-
-    monkeypatch.setattr(hr, "_run", refuse)
-    with pytest.raises(hr.RestartError, match="沒能送出"):
-        hr._type("w1:p1", "/clear")
-    assert calls == [("pane", "send-text")]
-
-
-def test_the_detached_half_runs_a_valid_request_and_frees_the_pane(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_detached_half_runs_a_valid_request_and_frees_the_pane(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     ran: list = []
     monkeypatch.setattr(hr, "restart", lambda pane, session, thread: ran.append((pane, session, thread)))
-    hr._lock_path("w1:p1").touch()
+    pane_driver.claim_schedule("w1:p1")
     assert hr.run_detached(["w1:p1", "s1", ""]) == 0
     assert ran == [("w1:p1", "s1", "")]
-    assert not hr._lock_path("w1:p1").exists()
+    assert not pane_driver._schedule_path("w1:p1").exists()
 
 
-def test_a_pane_that_started_working_again_gets_nothing_typed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(hr, "_agent", lambda pane: _agent("working"))
-    with pytest.raises(hr.RestartError, match="又開始跑"):
-        hr._still("w1:p1", "s1")
+def test_a_pane_that_started_working_again_gets_nothing_typed(fake: pane_fake.FakeHerdr, waiting) -> None:
+    fake.add("w1:p1", kind="claude", real="s1", session="s1")
+
+    def submit(pane: pane_fake.Pane, line: str) -> bool:
+        if line == "/clear":
+            pane_fake.default_submit(fake, pane, line)
+            pane.status = "working"
+            return True
+        return False
+
+    fake.on_submit = submit
+    with pytest.raises(hr.RestartError, match="還沒停下"):
+        hr.restart("w1:p1", "s1", "")
+    assert fake.typed_lines() == ["/clear"]
+
+
+def test_a_failed_detached_restart_is_logged_and_shown(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import shared_hooks
+
+    def boom(pane, session, thread):
+        raise hr.RestartError("輸入框有字")
+
+    logged: list = []
+    monkeypatch.setattr(hr, "restart", boom)
+    monkeypatch.setattr(shared_hooks, "_log", lambda name, message: logged.append((name, message)))
+    assert hr.run_detached(["w1:p1", "s1", ""]) == 1
+    assert logged == [(hr.COMMAND, "輸入框有字")]
+    assert [pane_fake.BINARY, "notification", "show", "acg", "--body", "輸入框有字"] in fake.argv
+
+
+def test_a_missing_herdr_does_not_break_the_failure_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pane_driver, "run", lambda *a, **k: (-1, "", "herdr not found"))
+    hr.report_failure(hr.COMMAND, "x")
+
+
+def _status_keys(fake: pane_fake.FakeHerdr, key: str) -> int:
+    return sum(1 for _pane, pressed in fake.keys if pressed == key)
+
+
+def test_codex_restart_probes_status_and_sends_new_and_claim_text(
+    fake: pane_fake.FakeHerdr, waiting,
+) -> None:
+    fake.add("w1:p2", kind="codex", real=OLD)
+
+    hr.restart("w1:p2", OLD, "codex-thread")
+
+    assert fake.typed_lines("w1:p2") == [
+        "/status", "/new", "/status", pane_agents.CODEX.pickup_text("codex-thread"),
+    ]
+    assert _status_keys(fake, "Right") == 4
+    assert _status_keys(fake, "Esc") == 2
+
+
+_PICKER = (
+    "  Where should the new conversation run?\n\n"
+    "› 1. Use current Git worktree  Keep using the current working directory\n"
+    "  2. Create new Git worktree   Create a separate checkout\n\n"
+    "  enter select · esc back\n"
+)
+
+
+def test_codex_restart_confirms_worktree_picker_on_current_worktree(
+    fake: pane_fake.FakeHerdr, waiting,
+) -> None:
+    fake.add("w1:p2", kind="codex", status="done", real=OLD)
+    confirmed: list = []
+
+    def submit(pane: pane_fake.Pane, line: str) -> bool:
+        if line == "/new":
+            pane.screen_override = lambda _p: _PICKER
+            return True
+        if line == "" and pane.screen_override is not None:
+            pane.screen_override = None
+            pane.real = pane_fake.next_id(pane.real)
+            confirmed.append(True)
+            return True
+        return False
+
+    fake.on_submit = submit
+    hr.restart("w1:p2", OLD, "codex-worktree")
+
+    assert confirmed == [True]
+    assert [line for line in fake.typed_lines("w1:p2") if line] == [
+        "/status", "/new", "/status", pane_agents.CODEX.pickup_text("codex-worktree"),
+    ]
+
+
+def test_codex_confirm_new_refuses_when_create_new_worktree_is_selected(fake: pane_fake.FakeHerdr) -> None:
+    pane = fake.add("w1:p2", kind="codex", real=OLD)
+    pane.screen_override = lambda _p: (
+        "  Where should the new conversation run?\n"
+        "  1. Use current Git worktree\n"
+        "› 2. Create new Git worktree\n"
+    )
+    with pytest.raises(hr.RestartError, match="沒停在目前 worktree"):
+        pane_driver.confirm_codex_new_picker("w1:p2", pane.pid)
+    assert fake.keys == []
+
+
+def test_codex_schedule_resolves_real_pane_from_codex_thread_id(
+    fake: pane_fake.FakeHerdr, in_pane: list, waiting, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HERDR_PANE_ID", "w4:p4")
+    monkeypatch.setenv("CODEX_THREAD_ID", OLD)
+    fake.add("w1:p1G", kind="codex", status="working", real=OLD)
+    monkeypatch.setattr(pane_agents, "resolve_codex_pane", lambda thread, fallback_pane="": "w1:p1G")
+
+    assert hr.schedule("e2e-thread") == "w1:p1G"
+    assert in_pane[-1][-3:] == ["w1:p1G", OLD, "e2e-thread"]
+
+    # 分不出是哪一格時拒絕,不去清 fallback 那一格
+    pane_driver.release_schedule("w1:p1G")
+    monkeypatch.setattr(pane_agents, "resolve_codex_pane", lambda thread, fallback_pane="": "")
+    with pytest.raises(hr.RestartError, match="無法確認目前 Codex 對話"):
+        hr.schedule("e2e-thread")
+
+
+def test_codex_restart_with_explicit_thread_id_verifies_status_before_new(
+    fake: pane_fake.FakeHerdr, waiting,
+) -> None:
+    fake.add("w1:p1G", kind="codex", status="done", real="019a0000-0000-7000-8000-000000000099")
+
+    with pytest.raises(hr.RestartError, match="不是寫交接的那段"):
+        hr.restart("w1:p1G", OLD, "e2e-thread")
+    assert fake.typed_lines() == ["/status"]
+
+
+def test_agy_restart_uses_live_presence_lock_even_when_herdr_agent_session_stays_stale(
+    fake: pane_fake.FakeHerdr, waiting,
+) -> None:
+    stale = "conv-old-stale"
+    fake.add("w1:p1H", kind="agy", status="done", real=stale, session=stale)
+
+    def submit(pane: pane_fake.Pane, line: str) -> bool:
+        if line == "/clear":
+            pane.real = "conv-new-live"   # herdr:antigravity_cli 的值留在舊的
+            return True
+        return False
+
+    fake.on_submit = submit
+    hr.restart("w1:p1H", stale, "agy-thread")
+
+    assert fake.typed_lines() == ["/clear", pane_agents.AGY.pickup_text("agy-thread")]
+
+
+def test_codex_new_picker_is_recognised_when_a_narrow_pane_wraps_it(fake: pane_fake.FakeHerdr) -> None:
+    pane = fake.add("w1:p2", kind="codex", real=OLD)
+    pane.screen_override = lambda _p: (
+        "  Where should the new\n  conversation run?\n"
+        "› 1. Use current Git\n     worktree\n  2. Create new Git worktree\n  enter select · esc back\n"
+    )
+    assert pane_driver.confirm_codex_new_picker("w1:p2", pane.pid) is True
+    assert fake.keys == [("w1:p2", "Enter")]

@@ -13,7 +13,7 @@ allowed-tools: Bash(acg hooks:*), Bash(ai-config hooks:*), Bash(acg apply:*), Ba
 - **本機 hook**(commit-style、command-guard、memory-entry、handoff-reminder):指向這台的
   執行檔,不同步。開關用 `acg hooks enable|disable <名稱>`。command-guard 的規則在資料庫
   `claude/command-guard.json`(`rules` 管 Bash 指令,`agent_rules` 管子代理要指定的
-  model),跟著同步;hook 本身每台各自開。
+  model,或用 `subagent_type`+`when_env` 在某個環境裡整個擋掉一種子代理,例如 herdr 裡的 `codex:`),跟著同步;hook 本身每台各自開。
 - **共用 hook**:在 Claude Code 寫一次,`apply` 時也寫進 Codex(每個 CODEX_HOME 的
   `hooks.json`)與 Antigravity(`~/.gemini/config/hooks.json` 的 `acg-<名稱>`)。列表會說
   哪個工具收不到、為什麼。
@@ -30,14 +30,14 @@ allowed-tools: Bash(acg hooks:*), Bash(ai-config hooks:*), Bash(acg apply:*), Ba
 PostToolUse、SessionStart、UserPromptSubmit。Antigravity 的 UserPromptSubmit 走 `PreInvocation`,
 一則訊息只跑一次,結果在每個模型步驟前注入。Codex 沒有 `Stop`。
 
-## Codex 要信任
+## Codex 的信任紀錄
 
-Codex 對新的或改過的 hook,要使用者在 Codex 裡打 `/hooks` 檢視並信任才會跑,每個
-CODEX_HOME(例如不同帳號)各一次。列表會指出哪個 home 還沒信任。**不要替使用者去改
-config.toml 的信任紀錄**,這是 Codex 的安全關卡,告訴使用者怎麼做就好。
+acg 部署後會逐一驗證各 CODEX_HOME 的共用 hook 與 Herdr 整合 hook，並用 Codex 回報的
+hash 記錄信任。自動信任無法完成時，請到對應的 Codex 輸入 `/hooks` 審查。`acg hooks list`
+會列出沒有共用 hook 信任紀錄的 home。其他 hook 由使用者在 Codex 審查。
 
 Windows 上 Codex 拿到的是 `acg __agy-hook --run <名稱> <hash>`,由 acg 用 Git Bash 跑。
-定義一改 hash 就變,一樣要重新 `/hooks` 信任。hook 沒反應時看
+定義變更時，acg 部署後會重新驗證並記錄信任。hook 沒反應時看
 `~/.local/state/acg/hook-errors.log`:失敗、逾時,或「snapshot changed since this
 tool was applied」(只 apply 了另一個工具)都記在那裡,後者重新 apply 那個工具就好。
 
@@ -46,4 +46,4 @@ tool was applied」(只 apply 了另一個工具)都記在那裡,後者重新 ap
 `acg hooks unshare <名稱>` 把它放回 Claude Code 自己的 settings.json,再 `acg apply`
 從另外兩個工具移除。
 
-引數:`$ARGUMENTS`
+引數:`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

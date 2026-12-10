@@ -25,9 +25,14 @@ def do_push(
                 # 2026-11-13:使用者的 push agy 停在 [y/N],agent 的 push 撞上它 stage 的檔
                 log_error("另一個 acg push 正在進行(可能正停在確認提示);等它結束再推")
                 return 1
-            return _do_push(
-                tool, allow_secrets, scheduled, overwrite_newer, allowed_secret_paths
-            )
+            try:
+                return _do_push(
+                    tool, allow_secrets, scheduled, overwrite_newer, allowed_secret_paths
+                )
+            finally:
+                # 放行只對這一次推送有效:GUI 這類同一個行程裡的下一次推送不能接著用
+                push_preflight._ALLOW_SECRET_PATHS = False
+                push_preflight._ALLOWED_SECRET_PATHS = frozenset()
     except (OSError, RuntimeError) as exc:
         log_error(f"Could not take the push lock: {exc}")
         return 1
@@ -40,7 +45,15 @@ def _do_push(
     # 憑證內容檢查的放行旗標:每次呼叫重設,只有 CLI 明示 --allow-secrets
     # 才會為 True(GUI 走不到,維持硬擋)。
     push_preflight._ALLOW_SECRET_PATHS = allow_secrets
-    push_preflight._ALLOWED_SECRET_PATHS = frozenset(allowed_secret_paths)
+    push_preflight._ALLOWED_SECRET_PATHS = frozenset()
+    try:
+        reviewed = push_preflight._place_reviewed(frozenset(allowed_secret_paths))
+    except FileNotFoundError:
+        log_error("git command not found. Please install git.")
+        return 1
+    if reviewed is None:
+        return 1
+    push_preflight._ALLOWED_SECRET_PATHS = reviewed
     log_header("Push local configuration")
     provider = configured_remote_provider()
     if provider == "git" and _remote_is_read_only():
@@ -77,7 +90,10 @@ def _do_push(
     if tool != push_preflight.MEMORY_SCOPE:
         # 既有的未提交改動也要看:那可能是 pull 之前收集、比資料庫舊的版本
         try:
-            kept = applied_state.keep_newer_repo_files(_selected_tools(tool), overwrite_newer)
+            kept = applied_state.keep_newer_repo_files(
+                [scope for scope in selected if scope != push_preflight.MEMORY_SCOPE],
+                overwrite_newer,
+            )
         except applied_state.UnknownBase as exc:
             log_error(str(exc))
             log_info(

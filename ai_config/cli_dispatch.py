@@ -83,6 +83,14 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
         from .session_naming import run_detached as rename_detached
 
         return rename_detached(args[1:])
+    if args and args[0] == "__agents-restart":
+        from .agents_restart import run_detached as agents_restart_detached
+
+        return agents_restart_detached(args[1:])
+    if args and args[0] == "__rc-autostart":
+        from .rc_autostart import run_detached as rc_autostart_detached
+
+        return rc_autostart_detached(args[1:])
     if args and args[0] == "__commit-style":
         from .commit_style import run_hook
 
@@ -170,9 +178,9 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
         return 0
     if cmd == "__refresh-hooks":
         # 隱藏命令:update 換完執行檔後,由新版來修 hook 與資料庫的綁定
-        from .hooks import refresh_all
+        from .commands.update import _refresh_after_update
 
-        refresh_all()
+        _refresh_after_update()
         _refresh_windows_schedules()
         return 0
     if cmd == "__nightly":
@@ -228,6 +236,11 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
         from .commands.info import run_config_info
 
         return run_config_info()
+
+    if cmd == "agents":
+        from .commands.agents import run_agents
+
+        return run_agents(args[1:])
 
     # gui 放在設定檢查之前:未設定時 GUI 內建首次設定表單
     if cmd in ("gui", "desktop"):
@@ -432,7 +445,7 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
         return 1
 
     category = "all"
-    if cmd == "apply":
+    if cmd in ("init", "apply", "status"):
         remaining = iter(args[1:])
         positional = []
         category_seen = False
@@ -445,16 +458,18 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
                 category = next(remaining, "")
                 try:
                     validate_category(category)
+                    if cmd != "apply" and category not in ("all", "herdr"):
+                        raise ValueError(f"Unknown {cmd} category: {category}")
                 except ValueError as exc:
                     log_error(str(exc))
                     return 1
             elif token.startswith("-"):
-                log_error(f"Unknown apply option: {token}")
+                log_error(f"Unknown {cmd} option: {token}")
                 return 1
             else:
                 positional.append(token)
         if len(positional) > 1:
-            log_error("Only one apply tool is accepted")
+            log_error(f"Only one {cmd} tool is accepted")
             return 1
         args = [cmd, *positional]
 
@@ -477,6 +492,15 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
 
         return do_push(MEMORY_SCOPE, allow_secrets=allow_secrets)
     tool = resolve_tool(tool)
+    if category == "herdr":
+        if tool != "all":
+            log_error("The herdr category requires the all scope")
+            return 1
+        if cmd == "init":
+            return 0 if _init_tools(tool, category=category) else 1
+        if cmd == "apply":
+            return 0 if apply_tools([], category=category, include_herdr=True) else 1
+        return 0 if show_status(tool, category=category) else 1
 
     if cmd == "init":
         if not _init_tools(tool):
@@ -485,7 +509,9 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
         log_success(f"Init complete. Review with: {CYAN}{ENTRYPOINT} status{NC}")
     elif cmd == "apply":
         selected = [t for t in ALL_TOOLS if tool in ("all", t)]
-        if not apply_tools(selected, category=category):
+        if not apply_tools(
+            selected, category=category, include_herdr=tool == category == "all",
+        ):
             return 1
         from .hooks import refresh_all
 
@@ -504,7 +530,8 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
         if code != 0:
             return code
     elif cmd == "status":
-        show_status(tool)
+        if show_status(tool) is False:
+            return 1
     elif cmd == "list":
         do_list()
     elif cmd == "reset":

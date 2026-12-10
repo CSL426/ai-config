@@ -17,9 +17,10 @@ CPython on Windows has no AF_UNIX, so acg talks through
 socket. acg's own Claude channel listens on a named pipe instead.
 
 herdr: an agent started in a herdr pane, of any tool, is reached by
-herdr typing the message into its terminal (`herdr agent prompt`). That
-is how an Antigravity conversation receives at all, and a Codex there
-needs no `--remote`.
+herdr typing the message into its terminal (`pane send-text`, 1.2 s pause,
+`pane send-keys Enter`) after confirming the input box holds no draft.
+Claude sessions inside herdr prefer herdr over the Claude channel; the
+channel is used only outside herdr.
 """
 
 import base64
@@ -410,23 +411,10 @@ def _lock_holder(path: Path) -> int:
 
 
 def _herdr_socket() -> str:
-    """The socket of the herdr session herdr's own CLI talks to.
+    """The socket of the herdr session herdr's own CLI talks to (see pane_driver.socket)."""
+    from . import pane_driver
 
-    HERDR_SOCKET_PATH wins over HERDR_SESSION, which wins over the default
-    session (checked against herdr 0.9.3). Empty when it cannot be told.
-    """
-    explicit = os.environ.get("HERDR_SOCKET_PATH", "").strip()
-    if explicit:
-        return explicit
-    wanted = os.environ.get("HERDR_SESSION", "").strip()
-    listed = _herdr("session", "list", "--json", timeout=5.0)
-    sessions = (listed or {}).get("sessions")
-    for session in sessions if isinstance(sessions, list) else []:
-        if not isinstance(session, dict):
-            continue
-        if (session.get("name") == wanted) if wanted else session.get("default"):
-            return str(session.get("socket_path") or "")
-    return ""
+    return pane_driver.socket()
 
 
 def _herdr_pane(pid: int, socket_path: str) -> str:
@@ -542,33 +530,18 @@ def _lock_held(path: Path) -> "bool | None":
         return None
 
 
-def _herdr(*args: str, timeout: float = 10.0, machine: str = "") -> "dict | None":
+def _herdr(
+    *args: str, timeout: float = 10.0, machine: str = "", socket_path: str = "",
+) -> "dict | None":
     """One herdr CLI call; None when herdr is missing or its server is not running.
 
     machine runs it against a saved SSH machine's server instead of this one.
+    socket_path selects a local server independently of the caller's session.
+    The executor itself lives in pane_driver; this keeps the lenient form for listings.
     """
-    binary = shutil.which("herdr")
-    if binary is None:
-        return None
-    target = ["--machine", machine] if machine else []
-    try:
-        done = subprocess.run(
-            # herdr 的輸出一律是 UTF-8;照系統語系解碼的話 Windows 上中文會亂掉
-            [binary, *target, *args], capture_output=True, text=True, encoding="utf-8",
-            # 遠端機器走 SSH:要問密碼或主機金鑰時不能卡在終端機上
-            stdin=subprocess.DEVNULL,
-            errors="replace", timeout=timeout, check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    for text in (done.stdout, done.stderr):
-        try:
-            value = json.loads(text)
-        except ValueError:
-            continue
-        if isinstance(value, dict):
-            return value
-    return None
+    from . import pane_driver
+
+    return pane_driver.call(*args, timeout=timeout, machine=machine, socket_path=socket_path)
 
 
 def herdr_peers(machine: str = "") -> list:
@@ -606,17 +579,12 @@ def _herdr_agents(machine: str = "") -> "list | None":
 
 def herdr_machines() -> list:
     """Labels of the enabled SSH machines saved in this herdr (`herdr machine add`)."""
-    binary = shutil.which("herdr")
-    if binary is None:
-        return []
+    from . import pane_driver
+
+    code, out, _err = pane_driver.run("machine", "list", "--json", timeout=10)
     try:
-        done = subprocess.run(
-            [binary, "machine", "list", "--json"], capture_output=True, text=True,
-            stdin=subprocess.DEVNULL,
-            encoding="utf-8", errors="replace", timeout=10, check=False,
-        )
-        saved = json.loads(done.stdout) if done.returncode == 0 else []
-    except (OSError, subprocess.SubprocessError, ValueError):
+        saved = json.loads(out) if code == 0 else []
+    except ValueError:
         return []
     return [
         str(entry["label"]) for entry in saved if isinstance(saved, list)
@@ -641,8 +609,10 @@ def list_peers() -> list:
 
     An agent in a herdr pane also shows up through its own tool: Claude by
     its session record, Antigravity by its presence lock, Codex by the
-    daemon thread its client started. The entry that can receive stays;
-    when both can, the tool's own channel does.
+    daemon thread its client started. When the local tool entry cannot
+    receive, the herdr entry stays (inheriting the local session name if the
+    pane has none); when both can, the merged entry keeps `pane` so sending
+    prefers herdr whenever the pane matches that exact session.
     """
     local = [*claude_peers(), *codex_peers(), *agy_peers()]
     herdr = {peer.id: peer for peer in herdr_peers()}
@@ -658,6 +628,9 @@ def list_peers() -> list:
         if pane not in herdr:
             kept.append(peer)
         elif peer.unreachable:
+            # 沒開 claude-msg 但在 herdr 裡跑的 Claude 仍保留 /rename 取的名字
+            if peer.name and not herdr[pane].name:
+                herdr[pane].name = peer.name
             continue
         else:
             # 在 herdr 取的名字和窗格編號仍然要能用來送
@@ -753,7 +726,11 @@ def compose(text: str, sender: str, reply_as: str = "") -> "tuple[str, str]":
 def _can_receive(name: str) -> bool:
     """Whether a reply addressed to this sender would reach anyone."""
     try:
-        return any(not peer.unreachable for peer in list_peers() if name in (peer.name, peer.id))
+        return any(
+            not peer.unreachable
+            for peer in list_peers()
+            if name in {peer.name, peer.id, peer.pane, peer.pane_name} - {""}
+        )
     except OSError:
         return False
 
@@ -921,68 +898,322 @@ _RULE = re.compile(r"^(?:[─━═-]{10,}|[─━═]{10,} .+ [─━═]+)$")
 _TURN_DONE = re.compile(r"^(?:✻ \S+ for \d+[smh](?: \d+s)? · |Worked for \d+[smh](?: \d+s)? • \d)")
 
 
-def send_herdr(peer: Peer, body: str, tag: str, wait: float) -> str:
-    """Have herdr type the message into the agent's pane; with wait, read its reply."""
-    remote = {"machine": peer.machine} if peer.machine else {}
-    if wait > 0:
-        # 列表的狀態可能已經舊了:送之前再問一次。打進忙碌中的終端機會排隊,
-        # herdr 的 --wait 卻可能把正在跑的那一輪當成回覆
+ENTER_DELAY = 1.2
+WAIT_POLL = 1.0
+QUIET_POLLS = 2
+_STOPPED = {"idle", "done"}
+_PROMPT_MARKERS: dict[str, tuple[str, ...]] = {
+    "claude": ("❯",),
+    "codex": ("›",),
+    "agy": (">",),
+}
+_ALL_MARKERS = ("❯", "›", ">")
+_OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_CSI = re.compile(r"\x1b\[([0-9:;<=>?]*)([ -/]*)([@-~])")
+_BOX_RULE = re.compile(r"^[─━═]{4,}(?:\s+.+\s+[─━═]+)?$")
+_CODEX_FOOTER = re.compile(r"(?:·.*\b\d+%\s*left\b|\?\s+for\s+shortcuts\b)", re.IGNORECASE)
+_CODEX_FOOTER_TAIL = re.compile(r"(?:\b\d+%\s*left\b|\?\s+for\s+shortcuts\b|←\s*for\s+agents\b)", re.IGNORECASE)
+
+
+def _apply_sgr(params: str, dim: bool, muted: bool) -> "tuple[bool, bool]":
+    """Update (dim, muted) flags from one ANSI SGR parameter list.
+
+    Extended color sequences (38/48/58 followed by 2;r;g;b or 5;n, or colon
+    subparameters) are consumed whole so the `2` in TrueColor RGB is never
+    mistaken for SGR dim (2). Only standalone 2 enables dim; 0 and 22 clear it.
+    Bright-black / dark-gray foreground (90 or 38;5;8) marks muted placeholder
+    text (used by Antigravity CLI) without affecting TrueColor drafts.
+    """
+    tokens = params.split(";") if params else ["0"]
+    i = 0
+    while i < len(tokens):
+        raw = tokens[i]
+        if ":" in raw:
+            sub = raw.split(":")
+            if sub[0] == "38":
+                muted = len(sub) >= 3 and sub[1] == "5" and sub[2] == "8"
+            i += 1
+            continue
+        if raw == "":
+            code = 0
+        elif raw.isdigit():
+            code = int(raw)
+        else:
+            i += 1
+            continue
+
+        if code == 0:
+            dim = False
+            muted = False
+        elif code == 2:
+            dim = True
+        elif code == 22:
+            dim = False
+        elif code == 90:
+            muted = True
+        elif code == 39 or 30 <= code <= 37 or 91 <= code <= 97:
+            muted = False
+        elif code in (38, 48, 58):
+            mode = tokens[i + 1] if i + 1 < len(tokens) else ""
+            if mode == "5":
+                if code == 38:
+                    muted = (tokens[i + 2] if i + 2 < len(tokens) else "") == "8"
+                i += 3
+                continue
+            if mode == "2":
+                if code == 38:
+                    muted = False
+                i += 5
+                continue
+        i += 1
+    return dim, muted
+
+
+def _strip_ansi(screen: str, *, drop_dim: bool = False, drop_muted: bool = False) -> str:
+    """Strip ANSI escapes while preserving line breaks; optionally drop dim/muted text."""
+    text = _OSC.sub("", screen).replace("\r", "")
+    out: list[str] = []
+    dim = False
+    muted = False
+    pos = 0
+    for match in _CSI.finditer(text):
+        chunk = text[pos:match.start()]
+        if chunk:
+            if (drop_dim and dim) or (drop_muted and muted):
+                out.append("\n" * chunk.count("\n"))
+            else:
+                out.append(chunk)
+        params, inter, final = match.groups()
+        if final == "m" and not inter and not any(ch in "<=>?" for ch in params):
+            dim, muted = _apply_sgr(params, dim, muted)
+        pos = match.end()
+    tail = text[pos:]
+    if tail:
+        if (drop_dim and dim) or (drop_muted and muted):
+            out.append("\n" * tail.count("\n"))
+        else:
+            out.append(tail)
+    return "".join(out)
+
+
+def _plain_screen(screen: str) -> str:
+    """The screen without dimmed text (placeholders/suggestions) and ANSI styling."""
+    return _strip_ansi(screen, drop_dim=True)
+
+
+def _region_prompt_state(
+    lines: list[str], markers: "tuple[str, ...]", *, require_first: bool = True,
+) -> "str | None":
+    """Classify a prompt region as 'empty', 'draft', or None if no prompt starts it."""
+    if require_first:
+        first = next((i for i, line in enumerate(lines) if line.strip()), None)
+        if first is None:
+            return None
+        prompt_line = lines[first].strip()
+        marker = next((m for m in markers if prompt_line.startswith(m)), None)
+        if marker is None:
+            return None
+    else:
+        first = next(
+            (i for i, line in enumerate(lines) if line.strip().startswith(markers)),
+            None,
+        )
+        if first is None:
+            return None
+        prompt_line = lines[first].strip()
+        marker = next(m for m in markers if prompt_line.startswith(m))
+    box = [prompt_line[len(marker):], *lines[first + 1:]]
+    return "draft" if any(part.strip() for part in box) else "empty"
+
+
+def _codex_input_state(
+    raw_lines: list[str], clean_lines: list[str], markers: "tuple[str, ...]",
+) -> str:
+    """Locate Codex's unruled composer (last top-level `›` down to the status footer)."""
+    col0 = [i for i, line in enumerate(clean_lines) if line.startswith(markers)]
+    if col0:
+        start = col0[-1]
+        while start > 0 and clean_lines[start - 1].startswith(markers):
+            start -= 1
+    else:
+        starts = [i for i, line in enumerate(clean_lines) if line.strip().startswith(markers)]
+        if not starts:
+            return "no_prompt"
+        min_indent = min(len(clean_lines[i]) - len(clean_lines[i].lstrip()) for i in starts)
+        top = [i for i in starts if len(clean_lines[i]) - len(clean_lines[i].lstrip()) == min_indent]
+        start = top[-1]
+        while start > 0 and (start - 1) in top:
+            start -= 1
+    prompt_line = clean_lines[start].strip()
+    marker = next(m for m in markers if prompt_line.startswith(m))
+    box = [prompt_line[len(marker):]]
+    for i in range(start + 1, len(clean_lines)):
+        if _codex_footer_starts(raw_lines, i):
+            break
+        box.append(clean_lines[i])
+    return "draft" if any(part.strip() for part in box) else "empty"
+
+
+def _codex_footer_starts(raw_lines: list[str], i: int) -> bool:
+    """Whether Codex's status footer begins at line i.
+
+    A narrow pane wraps the footer, so its first line may hold only
+    `<model> · Context` or `<model> · /some/pa`: a ` · ` line counts when
+    the footer proper (`% left` or `? for shortcuts`) follows without a
+    blank line in between (verified 2026-12-08). The composer always ends
+    in a blank padding line, so a draft line is never directly followed by it.
+    """
+    if _CODEX_FOOTER.search(raw_lines[i]):
+        return True
+    if " · " not in raw_lines[i]:
+        return False
+    for j in range(i + 1, min(i + 4, len(raw_lines))):
+        if not raw_lines[j].strip():
+            return False
+        if _CODEX_FOOTER_TAIL.search(raw_lines[j]):
+            return True
+    return False
+
+
+def _ruled_input_state(
+    raw_lines: list[str], clean_lines: list[str], markers: "tuple[str, ...]",
+) -> str:
+    """Locate Claude/Antigravity's input box between its last two horizontal dividers."""
+    rules = [i for i, line in enumerate(raw_lines) if _BOX_RULE.match(line.strip())]
+    if len(rules) >= 2:
+        state = _region_prompt_state(clean_lines[rules[-2] + 1:rules[-1]], markers)
+        if state is not None:
+            return state
+        tail = _region_prompt_state(clean_lines[rules[-1] + 1:], markers)
+        return tail if tail is not None else "no_prompt"
+    if len(rules) == 1:
+        after = _region_prompt_state(clean_lines[rules[0] + 1:], markers)
+        if after is not None:
+            return after
+        above = clean_lines[:rules[0]]
+        end = len(above)
+        while end > 0 and not above[end - 1].strip():
+            end -= 1
+        start = end
+        while start > 0 and above[start - 1].strip():
+            start -= 1
+        state = _region_prompt_state(above[start:end], markers, require_first=False)
+        return state if state is not None else "no_prompt"
+    end = len(clean_lines)
+    while end > 0 and not clean_lines[end - 1].strip():
+        end -= 1
+    start = end
+    while start > 0 and clean_lines[start - 1].strip():
+        start -= 1
+    state = _region_prompt_state(clean_lines[start:end], markers, require_first=False)
+    return state if state is not None else "no_prompt"
+
+
+def _input_state(screen: str, tool: str = "claude") -> str:
+    """Inspect the recipient's input box: 'empty', 'draft', or 'no_prompt'."""
+    markers = _PROMPT_MARKERS.get(tool, _ALL_MARKERS)
+    raw_lines = _strip_ansi(screen).splitlines()
+    clean_lines = _strip_ansi(screen, drop_dim=True, drop_muted=True).splitlines()
+    if tool == "codex":
+        return _codex_input_state(raw_lines, clean_lines, markers)
+    return _ruled_input_state(raw_lines, clean_lines, markers)
+
+
+def input_empty(screen: str, tool: str = "claude") -> bool:
+    """Whether the pane's input box holds no user draft (dimmed placeholders ignored)."""
+    return _input_state(screen, tool) == "empty"
+
+
+def _herdr_run(*args: str, timeout: float = 30.0, machine: str = "") -> "tuple[int, str]":
+    """Run one herdr CLI command; returns (-1, reason) on missing binary/timeout."""
+    from . import pane_driver
+
+    code, out, err = pane_driver.run(*args, timeout=timeout, machine=machine)
+    return code, (out + err).strip()
+
+
+def _herdr_error(output: str) -> str:
+    from . import pane_driver
+
+    return pane_driver.error_text(output)
+
+
+def _wait_herdr_reply(peer: Peer, body: str, tag: str, wait: float, remote: dict) -> str:
+    deadline = time.monotonic() + wait
+    saw_working = False
+    quiet = 0
+    while True:
         now = (_herdr("agent", "get", peer.id, timeout=10.0, **remote) or {}).get("result", {})
         agent = now.get("agent") if isinstance(now, dict) else None
-        if not isinstance(agent, dict):
-            raise MessagingError(f"讀不到 {peer.label} 現在的狀態;沒有送出")
-        status = agent.get("agent_status", "")
+        status = str(agent.get("agent_status", "")) if isinstance(agent, dict) else ""
         if status == "working":
-            raise MessagingError(f"{peer.label} 正在忙;等它停下再送,或不加 --wait")
-    args = ["agent", "prompt", peer.id, body]
-    if wait > 0:
-        args += ["--wait", "--timeout", str(int(wait * 1000))]
-    result = _herdr(*args, timeout=(wait + 30) if wait > 0 else 30, **remote)
-    if result is None:
-        where = f"{peer.machine} 的 herdr(或連過去的 SSH)" if peer.machine else "herdr(herdr status)"
-        # 逾時不代表沒送到:重送前先看對方畫面,免得同一件事做兩次
-        raise MessagingError(f"{where} 沒有回應;訊息可能已經送到,重送前先看對方畫面")
-    error = result.get("error")
-    if isinstance(error, dict):
-        raise MessagingError(f"herdr:{error.get('message') or error.get('code')}")
-    if wait <= 0:
-        return ""
+            saw_working = True
+            quiet = 0
+        elif status == "blocked":
+            raise MessagingError(f"{peer.label} 停在確認或問題畫面,先在 herdr 裡處理")
+        elif status in _STOPPED:
+            if saw_working:
+                quiet += 1
+                if quiet >= QUIET_POLLS:
+                    break
+            else:
+                read = _herdr_text(
+                    "agent", "read", peer.id, "--source", "recent-unwrapped",
+                    "--lines", "200", **remote,
+                )
+                reply = _after_tag(read, tag, body)
+                if reply:
+                    quiet += 1
+                    if quiet >= QUIET_POLLS:
+                        return reply
+        if time.monotonic() >= deadline:
+            where = f"{peer.machine} 的 herdr(或連過去的 SSH)" if peer.machine else "herdr(herdr status)"
+            raise MessagingError(f"{where} 等了 {int(wait)} 秒還沒回完;訊息可能已經送到,重送前先看對方畫面")
+        time.sleep(WAIT_POLL)
     read = _herdr_text(
         "agent", "read", peer.id, "--source", "recent-unwrapped", "--lines", "200", **remote,
     )
     return _after_tag(read, tag, body)
 
 
+def send_herdr(peer: Peer, body: str, tag: str, wait: float) -> str:
+    """Have herdr type the message into the agent's pane; with wait, read its reply."""
+    from . import pane_driver
+
+    remote = {"machine": peer.machine} if peer.machine else {}
+    try:
+        # 打字前在窗格鎖裡重新確認:agent 還在(回到 shell 後 ❯ / > 提示字元會像空輸入框)、
+        # 是同一種、沒停在確認畫面、輸入框是空的。沒加 --wait 的訊息可以排進忙碌中的 agent;
+        # 加了 --wait 就不行,否則會把正在跑的那一輪當成回覆
+        pane_driver.type_into_agent(
+            peer.id, peer.tool, "", body, allow_working=wait <= 0, machine=peer.machine,
+        )
+    except pane_driver.PaneError as exc:
+        raise MessagingError(f"{peer.label}:{exc}") from exc
+    if wait <= 0:
+        return ""
+    return _wait_herdr_reply(peer, body, tag, wait, remote)
+
+
 def _through_pane(peer: Peer, target: str, wait: float) -> bool:
     """Whether a peer its own tool also reaches should get this message through its herdr pane.
 
-    Codex's own channel delivers but cannot read a reply back (list_turns is
-    not open yet), so a Codex addressed by its pane goes through the pane. Its
-    pane is matched only by start time, and a /new in that pane leaves the old
-    thread matched to it: addressed by thread, it keeps its own channel. A
-    Claude's pane is read from its environment; its channel never answers, so
-    --wait goes through the pane.
+    Claude sessions inside a herdr pane always prefer herdr (with or without
+    --wait), since most Claude sessions are not started with claude-msg; the
+    channel is used only outside herdr. Codex's pane is matched only by start
+    time (a /new leaves the old thread matched to it), so Codex addressed by
+    pane or pane name goes through herdr while addressed by thread keeps its
+    own daemon channel.
     """
     if peer.tool == "codex":
         return target in {peer.pane, peer.pane_name} - {""}
-    return peer.tool == "claude" and wait > 0
+    return True
 
 
 def _herdr_text(*args: str, machine: str = "") -> str:
-    binary = shutil.which("herdr")
-    if binary is None:
-        return ""
-    target = ["--machine", machine] if machine else []
-    try:
-        done = subprocess.run(
-            [binary, *target, *args], capture_output=True, text=True, encoding="utf-8",
-            # 遠端機器走 SSH:要問密碼或主機金鑰時不能卡在終端機上
-            stdin=subprocess.DEVNULL,
-            errors="replace", timeout=30, check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return done.stdout if done.returncode == 0 else ""
+    from . import pane_driver
+
+    return pane_driver.text(*args, machine=machine)
 
 
 def send(

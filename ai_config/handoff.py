@@ -62,15 +62,45 @@ def _slug(text: str) -> str:
     return cleaned if cleaned and cleaned not in (".", "..") else "thread"
 
 
-def session_id() -> str:
-    """This session's own id, or "" when acg was not run from one."""
-    return os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
-
-
 def _sessions_dir() -> Path:
     from .paths import CLAUDE_HOME
 
     return CLAUDE_HOME / "sessions"
+
+
+def _session_record_from_ancestors() -> dict:
+    """Find an ancestor Claude Code process's sessions/<pid>.json record."""
+    from .processes import parent_pid
+
+    root = _sessions_dir()
+    if not root.is_dir():
+        return {}
+    pid = os.getppid()
+    for _ in range(6):
+        path = root / f"{pid}.json"
+        if path.is_file():
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return {}
+            return record if isinstance(record, dict) else {}
+        parent = parent_pid(pid)
+        if parent is None or parent <= 1 or parent == pid:
+            return {}
+        pid = parent
+    return {}
+
+
+def session_id() -> str:
+    """This session's own id, or "" when acg was not run from one.
+
+    Prefers CLAUDE_CODE_SESSION_ID when set; falls back to walking ancestor
+    PIDs against ~/.claude/sessions/<pid>.json when the variable is unset.
+    """
+    if "CLAUDE_CODE_SESSION_ID" in os.environ:
+        return os.environ["CLAUDE_CODE_SESSION_ID"].strip()
+    found = _session_record_from_ancestors().get("sessionId")
+    return found.strip() if isinstance(found, str) else ""
 
 
 def _session_record() -> dict:
@@ -459,6 +489,20 @@ def taker(note: "Handoff") -> str:
     if note.claimed_name:
         return note.claimed_name
     return short_id(note.claimed_by) if note.claimed_by else ""
+
+
+def written_by_this_session(
+    notes: list[Handoff], current: "str | None" = None,
+) -> bool:
+    """Whether any open thread here was written by the current conversation.
+
+    /clear starts a new session id while keeping the session name. A match on
+    author == current session id means pickup was run before clearing.
+    """
+    me = session_id() if current is None else current.strip()
+    if not me:
+        return False
+    return any(note.state != DONE and note.author == me for note in notes)
 
 
 def claim(name: str) -> Handoff:

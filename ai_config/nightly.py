@@ -21,6 +21,8 @@ from . import autopush, paths
 FEATURES = ("autopush", "autoupdate", "repos")
 _LABELS = {"autopush": "每天自動上傳記憶", "autoupdate": "每天自動更新", "repos": "每晚同步 git repo"}
 _PUSH_TIMEOUT = 900
+# 要比 agents_restart.RESTART_BUDGET 長:砍在 /exit 與接回之間會留下空 shell
+_RESTART_TIMEOUT = 1800
 _REPOS_TIMEOUT = 1800
 
 
@@ -87,7 +89,14 @@ def run(stale_hours: float) -> int:
     if enabled("autoupdate"):
         from . import autoupdate
 
-        code = autoupdate.run()
+        code = autoupdate.run(scheduled=True)
+        if autoupdate.restart_sessions_enabled():
+            code = max(
+                code,
+                _run_installed(
+                    ["agents", "restart", "--stale"], _RESTART_TIMEOUT, "重開舊版 agent 窗格",
+                ),
+            )
     if enabled("autopush"):
         code = max(code, _push_with_installed_acg(stale_hours))
     if enabled("repos"):

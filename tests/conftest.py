@@ -226,3 +226,73 @@ def _no_real_keepalive_wake(monkeypatch: pytest.MonkeyPatch) -> None:
         raise AssertionError(f"a test reached the real scheduler: {argv}")
 
     monkeypatch.setattr(keepalive_scheduler, "_wake_command", refuse)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_codex_app_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Asking for reset coupons starts the real codex and calls its backend.
+
+    Tests of the coupon recording replace this with their own reply.
+    """
+    from ai_config import keepalive_credits
+
+    monkeypatch.setattr(keepalive_credits, "read_result", lambda home, timeout=0: None)
+
+
+@pytest.fixture(autouse=True)
+def _plugin_stays_out_of_real_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep acg plugin discovery and status reads out of this machine's real home."""
+    from ai_config import claude_plugin
+
+    monkeypatch.setattr(claude_plugin, "HOME", tmp_path / "plugin-home-guard")
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+
+
+@pytest.fixture(scope="session")
+def _path_without_host_herdr(tmp_path_factory: pytest.TempPathFactory) -> "str | None":
+    """Compute a PATH with any host `herdr` hidden behind a symlink shadow directory."""
+    path_value = os.environ.get("PATH", "")
+    parts = path_value.split(os.pathsep) if path_value else []
+    replaced = False
+    base: Path | None = None
+    for index, entry in enumerate(parts):
+        if not entry:
+            continue
+        directory = Path(entry)
+        if not any((directory / name).is_file() for name in ("herdr", "herdr.exe")):
+            continue
+        if base is None:
+            base = tmp_path_factory.mktemp("no-herdr-bin")
+        shadow = base / str(index)
+        try:
+            shadow.mkdir(exist_ok=True)
+            for child in directory.iterdir():
+                if child.name.lower() in ("herdr", "herdr.exe"):
+                    continue
+                (shadow / child.name).symlink_to(child)
+            parts[index] = str(shadow)
+            replaced = True
+        except OSError:
+            if not any(
+                (directory / keep).exists()
+                for keep in ("git", "git.exe", "python", "python.exe", "python3", "sh")
+            ):
+                parts[index] = ""
+                replaced = True
+    return os.pathsep.join(part for part in parts if part) if replaced else None
+
+
+@pytest.fixture(autouse=True)
+def _no_inherited_herdr_pane(
+    _path_without_host_herdr: "str | None",
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Running pytest on a machine with herdr must not leak HERDR_* or host herdr into tests."""
+    import shutil
+
+    monkeypatch.delenv("HERDR_PANE_ID", raising=False)
+    monkeypatch.delenv("HERDR_SOCKET_PATH", raising=False)
+    monkeypatch.delenv("HERDR_BIN_PATH", raising=False)
+    if _path_without_host_herdr is not None:
+        monkeypatch.setenv("PATH", _path_without_host_herdr)
+    assert shutil.which("herdr") is None or os.name == "nt"

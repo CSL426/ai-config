@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable
 
-CATEGORIES = ("settings", "skills", "all")
+CATEGORIES = ("settings", "skills", "herdr", "all")
 
 
 def validate_category(category: str) -> str:

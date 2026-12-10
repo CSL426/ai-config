@@ -255,7 +255,7 @@ Things to leave alone:
   [two GitHub accounts](docs/multiple-github-accounts.md).
 
 Environment variables: `AI_CONFIG_REPO` overrides the data repository path;
-`AI_CONFIG_NO_PLUGIN=1` skips installing `/acg` into Claude Code;
+`AI_CONFIG_NO_PLUGIN=1` skips installing the `/acg` plugin into Claude Code, Codex, and Antigravity;
 `AI_CONFIG_NO_AUTOPUSH=1` stops the opportunistic memory save at the end of a
 command; `AI_CONFIG_NO_AUTO_ADOPT=1` stops the nightly run from syncing new
 project journals; `AI_CONFIG_NO_SHORTCUT=1` skips the Windows desktop
@@ -332,6 +332,10 @@ A command that stops because it never got its confirmation exits non-zero.
 - `init [tool]` — Gather local configs into the data repository.
 - `apply [tool]` — Deploy configuration from the data repository.
 - `status [tool]` — Preview repository-to-live differences.
+- `init|status|apply --category herdr` — Gather, compare, or apply Herdr alone.
+  The default all-tool scope includes Herdr when installed. acg syncs
+  `config.toml` and a GitHub plugin manifest. Herdr runtime state and saved
+  machines stay local.
 - `pull [tool]` — Fetch and fast-forward a clean data repository, then show
   status without applying. Pull refuses dirty, detached, upstream-less, ahead,
   diverged, or in-progress Git states instead of entering conflict resolution.
@@ -428,35 +432,50 @@ cross-surface `~/.agents/skills` directory used by Codex Desktop, CLI, and the
 IDE extension. Antigravity global Skills are deployed to
 `~/.gemini/config/skills`.
 
-## Claude Code plugin
+## acg plugin (Claude Code, Codex, Antigravity)
 
-The installer puts acg's Claude Code plugin in on the first install, and
-`acg update` installs it where it is missing and updates it where it is
-present, so `/acg` arrives with the CLI. Set `AI_CONFIG_NO_PLUGIN=1` to skip
-that, for example on a machine whose Claude Code belongs to someone else.
-To install it by hand, pin the marketplace to the version `acg --version` prints:
+The installer puts acg's plugin in on the first install, and `acg update`
+installs it where it is missing and updates it where it is present across
+Claude Code, Codex, and Antigravity (for whichever CLIs are installed), so
+`/acg` arrives with the CLI. Failures are reported per tool and never fail an
+update. Set `AI_CONFIG_NO_PLUGIN=1` to skip all three, for example on a
+machine whose tools belong to someone else. `acg status` shows the installed
+plugin version per tool.
+
+To install by hand, pin to the version `acg --version` prints:
 
 ```bash
+# Claude Code
 claude plugin marketplace add CSL426/ai-config#v1.0.106   # your acg version
 claude plugin install acg@acg
+
+# Codex (run once per distinct plugins/ directory across ~/.codex* homes)
+codex plugin marketplace add CSL426/ai-config --ref v1.0.106
+codex plugin add acg@acg
+
+# Antigravity (from a local plugin/ directory of that version)
+agy plugin install <path-to-plugin-dir>
 ```
 
-acg pins it the same way (`CSL426/ai-config#v<version>`) and moves the pin on every
-update, so the plugin and the CLI always move together. Without a pin the
-marketplace follows `main`, and Claude Code can refresh `/acg` ahead of the CLI.
+acg pins Claude Code and Codex the same way (`v<version>`) and moves the pin
+on every update, so the plugin and the CLI always move together. Without a pin
+the marketplace follows `main`, and a tool can refresh `/acg` ahead of the CLI.
 
-Each subcommand is its own entry in the / menu: `/acg:status`, `/acg:sync`,
-`/acg:save`, `/acg:share`, `/acg:memory`, `/acg:keepalive`, `/acg:autoupdate`,
-`/acg:msg`, and
-three for session handoff (`/acg:handoff` records where a work thread got to,
-`/acg:handoffs` lists waiting threads, and `/acg:pickup` claims the threads
-this session left, all of them at once, and reads their notes back). Typing `/acg <subcommand>` does the same.
+Each subcommand is its own entry (`/acg:status`, `/acg:sync`, `/acg:save`,
+`/acg:share`, `/acg:skills`, `/acg:hooks`, `/acg:memory`, `/acg:keepalive`,
+`/acg:autoupdate`, `/acg:repos`, `/acg:msg`, and three for session handoff:
+`/acg:handoff` records where a work thread got to, `/acg:handoffs` lists
+waiting threads, and `/acg:pickup` claims the threads this session left, all
+of them at once, and reads their notes back; Codex lists them as
+`acg:<subcommand>`). Typing `/acg <subcommand>` does the same.
 The journal answers what happened in a project; handoff answers where one thread
 got to, which matters when several sessions work on the same project at once.
 
-The menu entries are user-only, so their descriptions stay out of Claude's
-context until picked. A separate `acg` skill reads the same steps and fires
-when someone says "交接" or "接著做" without typing anything.
+The 14 subcommand entries are user-only (`disable-model-invocation: true` for
+Claude Code and `agents/openai.yaml` `allow_implicit_invocation: false` for
+Codex), so they stay out of implicit context until picked. A separate `acg`
+skill reads the same steps and fires when someone says "交接" or "接著做"
+without typing anything.
 
 ### Handoff reminders before context compaction
 
