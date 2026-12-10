@@ -164,9 +164,13 @@ def _agent_rule(entry: object, label: str) -> AgentRule:
     if kind is not None:
         if not isinstance(kind, str) or not kind:
             raise ValueError("subagent_type 要是非空字串")
+        # 兩種寫在一起會默默變成整個類型都擋:「codex 審查要用 opus」就連合規的也擋掉
+        if any(field in entry for field in ("description", "require_model", "allow_subagent_types")):
+            raise ValueError("subagent_type 不能跟 description、require_model 寫在同一條")
         return AgentRule(
             name=label, description=None, require_model=(), reason=reason,
-            allow_subagent_types=(), subagent_type=re.compile(kind), when_env=when_env,
+            allow_subagent_types=(), subagent_type=re.compile(kind, re.IGNORECASE),
+            when_env=when_env,
         )
     if not isinstance(description, str) or not description:
         raise ValueError("缺 description 或 subagent_type")
@@ -477,7 +481,8 @@ def _check_agent(payload: dict, data_dir: Path) -> int:
             file=sys.stderr,
         )
         print(f"  {rule.reason}", file=sys.stderr)
-    if all(rule.subagent_type is not None for rule in found):
+    # 類型被擋時換 model 也沒用,只給類型規則的指示
+    if any(rule.subagent_type is not None for rule in found):
         print("\n請照規則說的做法派工，不要換個子代理類型來繞過這個檢查。", file=sys.stderr)
     else:
         print("\n請加上 model 參數重新派出，不要改寫描述來繞過這個檢查。", file=sys.stderr)

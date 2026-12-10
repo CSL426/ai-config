@@ -470,3 +470,28 @@ def test_an_installed_hook_with_the_old_matcher_is_refreshed(home: Path) -> None
     assert hooks.refresh_detail() == {"command-guard": {"matcher"}}
     rows = json.loads(settings.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
     assert [row["matcher"] for row in rows] == ["Bash|Agent|Task"]
+
+
+def test_a_type_rule_cannot_carry_a_model_requirement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Review 2026-12-10: the model fields were dropped and every launch of the type refused."""
+    mixed = {"name": "mixed", "subagent_type": "^codex:", "require_model": ["opus"], "reason": "r"}
+    _write_rules(tmp_path, {"agent_rules": [mixed]})
+    payload = {"tool_name": "Agent", "cwd": str(tmp_path),
+               "tool_input": {"description": "review", "subagent_type": "codex:x", "model": "opus"}}
+
+    assert _run(monkeypatch, tmp_path, payload) == 0
+    assert "mixed" in json.loads(capsys.readouterr().out)["systemMessage"]
+
+
+def test_a_refused_type_is_not_told_to_change_its_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:p1")
+    _write_rules(tmp_path, {"agent_rules": [REVIEW, HERDR_FIRST]})
+    payload = {"tool_name": "Agent", "cwd": str(tmp_path),
+               "tool_input": {"description": "review it", "subagent_type": "Codex:rescue"}}
+
+    assert _run(monkeypatch, tmp_path, payload) == 2
+    assert "加上 model" not in capsys.readouterr().err

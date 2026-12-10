@@ -867,7 +867,9 @@ def _place_reviewed(paths: "frozenset[str]") -> "frozenset[str] | None":
         if not os.path.lexists(SCRIPT_DIR / relative) and not _run_repo_git(
             "ls-files", "--", f":(literal){relative}"
         ).stdout.strip():
-            log_warn(f"--allow-secret-path {raw}: no such note; it waives nothing")
+            # 放行要指向一份看得到、讀過的筆記;先放行一個還不存在的名字等於預先簽名
+            log_error(f"--allow-secret-path {raw}: no such note; push cancelled.")
+            return None
         placed.add(relative)
     return frozenset(placed)
 
