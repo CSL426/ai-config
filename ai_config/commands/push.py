@@ -41,7 +41,11 @@ def _do_push(
     # 才會為 True(GUI 走不到,維持硬擋)。
     push_preflight._ALLOW_SECRET_PATHS = allow_secrets
     push_preflight._ALLOWED_SECRET_PATHS = frozenset()
-    reviewed = push_preflight._place_reviewed(frozenset(allowed_secret_paths))
+    try:
+        reviewed = push_preflight._place_reviewed(frozenset(allowed_secret_paths))
+    except FileNotFoundError:
+        log_error("git command not found. Please install git.")
+        return 1
     if reviewed is None:
         return 1
     push_preflight._ALLOWED_SECRET_PATHS = reviewed

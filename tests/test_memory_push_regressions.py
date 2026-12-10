@@ -762,3 +762,59 @@ def test_a_longer_value_sharing_a_published_prefix_is_still_held(
     later.write_text(_token_line().strip() + "XYZ789\n", encoding="utf-8")
 
     assert autopush.held_notes() == ["memory/projects/o--r/journal/today-2026-10-20.md"]
+
+
+def test_the_catch_up_does_not_overwrite_an_ignored_local_file(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """Review 2026-12-10: git's fast-forward overwrites ignored files without a word."""
+    root = tracked_memory(data_repo)
+    journal = root / "projects/o--r/journal/today.md"
+    journal.parent.mkdir(parents=True)
+    journal.write_text("this machine's unsynced journal\n", encoding="utf-8")
+    (data_repo / ".git/info/exclude").write_text("journal/\n", encoding="utf-8")
+    _remote_commit(data_repo, tmp_path, "memory/projects/o--r/journal/today.md", "other machine\n")
+    (root / "MEMORY.md").write_text("# Notes\n- local\n", encoding="utf-8")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory") == 1
+
+    assert journal.read_text(encoding="utf-8") == "this machine's unsynced journal\n"
+    assert git(data_repo, "rev-list", "--count", "HEAD..origin/main") == "1"
+
+
+@pytest.mark.parametrize(("published", "fresh"), [
+    # 審查 2026-12-10:只比值的第一個詞,後面接著的新值就一起推出去
+    ("token=" + "none\n", "token=" + "none Zq81RealNewTokenValue\n"),
+    ("password: " + "correct\n", "password: " + "correct pony battery staple\n"),
+    ("api_key=" + "OLDKEY123\n", "api_key=" + "OLDKEY123`NEWKEY456`\n"),
+])
+def test_a_new_value_after_a_published_one_is_still_held(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, published: str, fresh: str,
+) -> None:
+    tracked_memory(data_repo)
+    old = data_repo / "memory/topics/old.md"
+    old.parent.mkdir(parents=True)
+    old.write_text(published, encoding="utf-8")
+    git(data_repo, "add", "memory")
+    git(data_repo, "commit", "-m", "old")
+    git(data_repo, "push")
+    _write_secret_note(data_repo, fresh)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert autopush.held_notes() == [SECRET_NOTE]
+    push.do_push("memory")
+    assert SECRET_NOTE not in git(data_repo, "ls-tree", "-r", "--name-only", "origin/main")
+
+
+def test_a_waiver_for_a_note_that_does_not_exist_stops_the_push(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A waiver must name a note that is there to review."""
+    tracked_memory(data_repo)
+    _write_secret_note(data_repo, _token_line())
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    waived = frozenset({"memory/projects/o--r/journal/later.md"})
+    assert push.do_push("memory", allowed_secret_paths=waived) == 1
+    assert "no such note" in capsys.readouterr().err

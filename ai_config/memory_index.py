@@ -159,10 +159,18 @@ def unpublished_secret(data: bytes, repo: Path) -> bool:
             value = _VALUE.match(data, match.end(), end)
             if value is None:
                 return True
-            units.add(data[match.start():value.end()])
+            # 值算到哪:在行內程式碼裡就到收尾的反引號,否則到行尾。只算第一個詞時,
+            # `token=none 真值` 的真值跟著已推出的 none 一起出去(審查 2026-12-10)
+            line_start = data.rfind(b"\n", 0, match.start()) + 1
+            if data.count(b"`", line_start, match.start()) % 2:
+                close = data.find(b"`", match.end(), end)
+                stop = end if close == -1 else close
+            else:
+                stop = end
+            units.add(data[match.start():stop].rstrip())
         else:
             units.add(matched)
-    return any(not _published(unit, repo) for unit in sorted(units))
+    return bool(units) and not _all_published(sorted(units), repo)
 
 
 # key 後面同一行的值:引號包著的整段,或到空白、反引號為止的一個詞
@@ -171,23 +179,34 @@ _VALUE = re.compile(rb"[ \t]*(?:\"[^\"\r\n]+\"|'[^'\r\n]+'|[^\s`\"'|>][^\s`]*)")
 _VALUE_GOES_ON = re.compile(rb"[A-Za-z0-9_+/=-]")
 
 
-def _published(unit: bytes, repo: Path) -> bool:
+def _all_published(units: "list[bytes]", repo: Path) -> bool:
+    """Whether the upstream holds every one of these units, each with nothing more after it."""
+    from .config import configured_remote_provider
+
+    # 只有推到 git 遠端時 @{upstream} 才是推送的目的地;Google Drive 另有自己的 head
+    if configured_remote_provider() != "git":
+        return False
     try:
-        # -F 照字面找,-h 只印內容行;:/ 從 repo 根目錄找,不只找所在的子目錄
+        # 一次問完所有候選值;-F 照字面找,-h 只印內容行;:/ 從 repo 根目錄找
         result = subprocess.run(
             ["git", "-C", str(repo), "grep", "-F", "-h", "-I", "--no-color",
              "-f", "-", "@{upstream}", "--", ":/"],
-            input=unit + b"\n",
+            input=b"\n".join(units) + b"\n",
             capture_output=True,
             check=False,
-            timeout=20,
+            timeout=60,
             env={**os.environ, "LC_ALL": "C"},
         )
     except (OSError, subprocess.SubprocessError):
         return False
     if result.returncode != 0:
         return False
-    for found in result.stdout.split(b"\n"):
+    found_lines = result.stdout.split(b"\n")
+    return all(_published_in(unit, found_lines) for unit in units)
+
+
+def _published_in(unit: bytes, lines: "list[bytes]") -> bool:
+    for found in lines:
         at = found.find(unit)
         while at != -1:
             if not _VALUE_GOES_ON.match(found, at + len(unit)):

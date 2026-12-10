@@ -336,7 +336,10 @@ for the whole push). A line the remote already holds, in any file, is not held
 again (a waived note gains a line, or the journal is consolidated), unless the
 value sits below it (a key header, `token: |`); `memory status` still lists every
 note with a credential-looking line. A value that is an inline command run with
-`npx`, `wrangler`, `cf`, `gh`, `op` or `vault` is not a credential. Obvious placeholder values (`unused`, `dummy`, `example`, `placeholder`,
+`wrangler secret put|delete|list|bulk`, `cf auth`, `gh auth token`, `op read` or
+`vault kv get`, followed only by `<placeholders>`, options and lowercase words,
+is not a credential; a fast-forward that would overwrite an ignored local file is
+refused. Obvious placeholder values (`unused`, `dummy`, `example`, `placeholder`,
 `redacted`; not `none`, `changeme` or `***`, which can be real) and
 `<short placeholders>` are not credentials; an agent that finds another
 placeholder rewrites it as `<...>` instead of asking for a waiver, and leaves
@@ -869,7 +872,8 @@ and `require_model` lists the models it must name, e.g. reviews on `opus`
 when the default subagent model is cheaper. `allow_subagent_types`
 (default `["fork"]`) lets through types that take no model. A rule with
 `subagent_type` (a regex over the launch's type) instead of `description`
-refuses that type outright, only where its `when_env` variable is set if it
+refuses that type outright (case-insensitive; it cannot be combined with
+`description` or `require_model`), only where its `when_env` variable is set if it
 names one, e.g. `codex:` subagents inside herdr (`HERDR_PANE_ID`), whose work
 goes to `acg agents` helper panes. When the user corrects something a command check could have
 caught, add a rule there rather than another sentence in CLAUDE.md. `memory-entry` and `handoff-reminder` are installed by their own

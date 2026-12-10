@@ -172,6 +172,13 @@ def test_a_shell_reference_is_not_a_credential(line: str) -> None:
     # 程式碼段裡有空白不代表是指令:通關片語、把密碼帶在參數裡的指令照樣抓
     "password: `correct horse " + "battery staple`",
     "password: `mysql -u root -p" + "hunter2 db`",
+    # 審查 2026-12-10:只看第一個詞的指令例外,前面加個 npx 就放行
+    "password: `npx mysql -u root -p" + "hunter2 db`",
+    "api_key: `npx some-cli --key " + "8f3kQ9zLx2RealKey77`",
+    "token: `cf --api-token " + "Zx81QwErTy99aa zones`",
+    "password: `op en " + "sesame 77`",
+    "stripe_secret_key: `pnpm stripe login sk_" + "live_" + "51HabcDEF123`",
+    "token: `wrangler secret put " + "Zx81QwErTy99aa`",
 ])
 def test_a_literal_value_is_still_a_credential(line: str) -> None:
     from ai_config.safety import looks_like_secret
