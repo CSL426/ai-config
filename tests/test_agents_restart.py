@@ -136,6 +136,8 @@ def test_self_pane_is_scheduled_in_background_not_exited_in_foreground(
     monkeypatch.setenv("HERDR_SOCKET_PATH", "/x.sock")
     spawned: list = []
     other_restarted: list = []
+    # 這台有沒有 /proc 不是這題要測的(沒有 /proc 的情況另有測試)
+    monkeypatch.setattr(agents_restart.pane_agents, "_is_proc_available", lambda root: True)
 
     monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kwargs: spawned.append(cmd))
 
