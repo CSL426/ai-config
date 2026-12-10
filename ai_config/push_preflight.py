@@ -995,7 +995,9 @@ def _hold_back_notes(selected: list[str], paths: list[str], held: "set[str]") ->
         "a note you read and found to be a false positive goes with:"
     )
     waivable = [path for path in paths if os.path.lexists(SCRIPT_DIR / path)]
-    if not any(_unsafe_in_a_command(path) for path in waivable):
+    if not waivable:
+        pass  # 被擋的都只剩舊名(已搬走或刪掉):沒有一份可以放行
+    elif not any(_unsafe_in_a_command(path) for path in waivable):
         print(f"  {allow_line(waivable)}")
     else:
         # 檔名有控制字元時印出來的指令貼回 shell 會變成另一個名字,不如請人先改名
@@ -1011,7 +1013,8 @@ def _unsafe_in_a_command(path: str) -> bool:
     """
     import unicodedata
 
-    return any(
+    # 反斜線會被放行時當成路徑分隔換成 /,貼回去就變成另一個名字
+    return "\\" in path or any(
         unicodedata.category(char) in ("Cc", "Cf") or "\udc80" <= char <= "\udcff"
         for char in path
     )
