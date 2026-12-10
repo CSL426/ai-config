@@ -92,10 +92,15 @@ def allow_command(paths: "list[str]") -> str:
     has no terminal to answer the commit prompt: without it the push is
     cancelled and the user has to run it twice.
     """
+    return f"! {allow_line(paths)}"
+
+
+def allow_line(paths: "list[str]") -> str:
+    """The waiver command itself, for a terminal where `!` means nothing."""
     import shlex
 
     waived = " ".join(f"--allow-secret-path {shlex.quote(p)}" for p in paths)
-    return f"! {ENTRYPOINT} memory push {waived} --yes"
+    return f"{ENTRYPOINT} memory push {waived} --yes"
 
 
 def held_notes() -> "list[str]":

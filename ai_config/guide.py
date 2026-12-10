@@ -329,7 +329,9 @@ a credential is left out and the rest of the notebook still goes; the left-out
 notes are listed by `memory autopush status` and told to a new Claude session
 until a memory push includes none of them (the value removed, or a false
 positive pushed with `memory push --allow-secret-path <path> --yes`, which waives the
-check for that reviewed note only, unlike `--allow-secrets`, which waives it
+check for that reviewed note only (`<path>` is `memory/...` as the notice
+names it, or the note's absolute path, the `~/.claude/shared-memory` link
+included; a path outside the notebook stops the push), unlike `--allow-secrets`, which waives it
 for the whole push). Obvious placeholder values (`unused`, `dummy`, `example`, `placeholder`,
 `redacted`; not `none`, `changeme` or `***`, which can be real) and
 `<short placeholders>` are not credentials; an agent that finds another
