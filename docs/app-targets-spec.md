@@ -22,15 +22,21 @@ about rollouts and plans are as documented then, not verified by hand.
 
 ## Decision
 
-One **read-only remote MCP server** is the common entry. Every app that takes a
-custom connector points at it; Muse keeps reading the repository directly
-through its GitHub connector. No app gets a copy of the notebook to keep in
-step: the server reads the data repository as it is.
+Phase 1 is **Muse only**, through the GitHub connector it already has: acg
+writes an entry file into the data repository and Muse reads the repository as
+it is. No server, no copy of the notebook. The Claude app is out of scope: the
+user works in Claude Code and reaches it from the phone through Remote Control,
+which already carries the rules and notebook (2026-12-11).
+
+Phase 2, only when an app without repository access is wanted (Gemini app,
+ChatGPT / Dots): one **read-only remote MCP server** as the common entry,
+described below. No app gets a copy of the notebook to keep in step: the
+server reads the data repository as it is.
 
 Nothing an app learns is written back in this version. Writing back (an app
 proposing a note) comes later as a reviewed change, never a direct commit.
 
-## The MCP server
+## The MCP server (phase 2)
 
 ### Tools
 
@@ -127,4 +133,4 @@ own memory first. Its persona is never replaced.
 ## Open questions
 
 - Which skills are portable: the user picks the first list.
-- Whether ChatGPT and Gemini are in scope now, or Claude and Muse first.
+- When phase 2 starts: the first app without repository access the user wants.
