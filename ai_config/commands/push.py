@@ -40,7 +40,11 @@ def _do_push(
     # 憑證內容檢查的放行旗標:每次呼叫重設,只有 CLI 明示 --allow-secrets
     # 才會為 True(GUI 走不到,維持硬擋)。
     push_preflight._ALLOW_SECRET_PATHS = allow_secrets
-    push_preflight._ALLOWED_SECRET_PATHS = frozenset(allowed_secret_paths)
+    push_preflight._ALLOWED_SECRET_PATHS = frozenset()
+    reviewed = push_preflight._place_reviewed(frozenset(allowed_secret_paths))
+    if reviewed is None:
+        return 1
+    push_preflight._ALLOWED_SECRET_PATHS = reviewed
     log_header("Push local configuration")
     provider = configured_remote_provider()
     if provider == "git" and _remote_is_read_only():

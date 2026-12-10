@@ -524,3 +524,131 @@ def test_memory_push_takes_reviewed_paths_on_the_command_line(
 
     assert seen["allowed_secret_paths"] == {"memory/handoff/a.md", "memory/topics/b.md"}
     assert seen["allow_secrets"] is False
+
+
+def _shared_memory_link(repo: Path) -> Path:
+    """~/.claude/shared-memory points at the data repository's memory directory."""
+    link = Path.home() / ".claude/shared-memory"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(repo / "memory", target_is_directory=True)
+    except OSError:
+        pytest.skip("this machine cannot create a symbolic link")
+    return link
+
+
+@pytest.mark.parametrize("spelling", ["link", "real"])
+def test_an_absolute_path_waives_the_note_it_names(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, spelling: str,
+) -> None:
+    """2026-12-10: the session hint was copied as an absolute path and silently matched nothing."""
+    tracked_memory(data_repo)
+    _write_secret_note(data_repo, _token_line())
+    relative = SECRET_NOTE.split("/", 1)[1]
+    base = _shared_memory_link(data_repo) if spelling == "link" else data_repo / "memory"
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory", allowed_secret_paths=frozenset({str(base / relative)})) == 0
+
+    assert SECRET_NOTE in git(data_repo, "ls-tree", "-r", "--name-only", "origin/main")
+
+
+def test_a_waived_renamed_note_takes_its_old_name_with_it(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Waiving the new name must not leave the old name held back on its own."""
+    tracked_memory(data_repo)
+    old = data_repo / SECRET_NOTE.replace(".done.md", ".md")
+    old.parent.mkdir(parents=True)
+    old.write_text("journal line\n", encoding="utf-8")
+    git(data_repo, "add", "memory")
+    git(data_repo, "commit", "-m", "journal")
+    git(data_repo, "push")
+    old.unlink()
+    _write_secret_note(data_repo, "journal line\n" + _token_line())
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE})) == 0
+
+    pushed = git(data_repo, "ls-tree", "-r", "--name-only", "origin/main")
+    assert SECRET_NOTE in pushed
+    assert SECRET_NOTE.replace(".done.md", ".md") not in pushed
+    assert git(data_repo, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("waived", ["claude/settings.json", "memory/../claude/settings.json", "outside"])
+def test_a_waiver_outside_the_notebook_is_refused(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str], waived: str,
+) -> None:
+    """The waiver skips a credential check: a path it cannot place is an error, not a no-op."""
+    tracked_memory(data_repo)
+    _write_secret_note(data_repo, _token_line())
+    if waived == "outside":
+        waived = str(tmp_path / "elsewhere.md")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory", allowed_secret_paths=frozenset({waived})) == 1
+
+    assert "--allow-secret-path" in capsys.readouterr().err
+    assert git(data_repo, "rev-list", "--count", "HEAD..origin/main") == "0"
+    assert SECRET_NOTE not in git(data_repo, "ls-tree", "-r", "--name-only", "origin/main")
+
+
+def _remote_commit(repo: Path, tmp_path: Path, path: str, text: str) -> None:
+    """Another machine pushes a commit the local repository has not fetched."""
+    other = tmp_path / "other"
+    subprocess.run(
+        ["git", "clone", "-q", git(repo, "remote", "get-url", "origin"), str(other)],
+        check=True,
+    )
+    git(other, "config", "user.name", "Other")
+    git(other, "config", "user.email", "other@example.com")
+    target = other / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    git(other, "add", path)
+    git(other, "commit", "-m", "from another machine")
+    git(other, "push")
+
+
+def test_a_memory_push_behind_the_remote_fast_forwards_first(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """Behind with nothing of its own committed, a memory push used to stop and ask for a pull."""
+    root = tracked_memory(data_repo)
+    _remote_commit(data_repo, tmp_path, "memory/topics/other.md", "from gb10\n")
+    (root / "MEMORY.md").write_text("# Notes\n- local\n", encoding="utf-8")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory") == 0
+
+    pushed = git(data_repo, "ls-tree", "-r", "--name-only", "origin/main")
+    assert "memory/topics/other.md" in pushed
+    assert git(data_repo, "show", "origin/main:memory/MEMORY.md") == "# Notes\n- local"
+
+
+def test_a_memory_push_behind_on_the_same_note_keeps_the_local_change(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    root = tracked_memory(data_repo)
+    _remote_commit(data_repo, tmp_path, "memory/MEMORY.md", "# Notes\n- remote\n")
+    (root / "MEMORY.md").write_text("# Notes\n- local\n", encoding="utf-8")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory") == 1
+
+    assert (root / "MEMORY.md").read_text(encoding="utf-8") == "# Notes\n- local\n"
+    assert git(data_repo, "rev-list", "--count", "HEAD..origin/main") == "1"
+
+
+def test_a_tool_push_behind_the_remote_still_asks_for_a_pull(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """A tool's settings are applied from the repository: catching up is the user's call."""
+    _remote_commit(data_repo, tmp_path, "claude/other.json", "{}\n")
+    (data_repo / "claude/settings.json").write_text('{"theme": "dark"}\n', encoding="utf-8")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("claude") == 1
+    assert git(data_repo, "rev-list", "--count", "HEAD..origin/main") == "1"

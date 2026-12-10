@@ -133,20 +133,8 @@ def do_sync(tool: str) -> int:
         return 1
 
     if behind:
-        # 同一個 commit 比對、也同一個 commit 合併:中途有人 fetch 也不會比錯對象
-        target = _run_repo_git("rev-parse", "--verify", "@{upstream}").stdout.strip()
-        aside = step_aside_identical(SCRIPT_DIR, target)
-        fast_forward = _run_repo_git("merge", "--ff-only", target)
-        if fast_forward.returncode != 0:
-            aside.undo()
-            if not explain_merge_refusal(fast_forward):
-                _git_failure("Fast-forwarding repository updates", fast_forward)
+        if not fast_forward_to_upstream(behind):
             return 1
-        report_stepped_aside(aside.paths)
-        log_success(
-            f"Data repository fast-forwarded by {behind} "
-            f"{'commit' if behind == 1 else 'commits'}"
-        )
     else:
         log_success("Data repository is already up to date")
 
@@ -156,6 +144,30 @@ def do_sync(tool: str) -> int:
     print()
     log_info(f"Run {ENTRYPOINT} apply to deploy")
     return 0
+
+
+def fast_forward_to_upstream(behind: int) -> bool:
+    """Fast-forward the data repository to its fetched upstream; False leaves it as it was.
+
+    git refuses when the incoming commits touch a file changed here, and the
+    local change stays untouched; untracked files identical to incoming ones
+    step aside first and come back if the merge is refused.
+    """
+    # 同一個 commit 比對、也同一個 commit 合併:中途有人 fetch 也不會比錯對象
+    target = _run_repo_git("rev-parse", "--verify", "@{upstream}").stdout.strip()
+    aside = step_aside_identical(SCRIPT_DIR, target)
+    fast_forward = _run_repo_git("merge", "--ff-only", target)
+    if fast_forward.returncode != 0:
+        aside.undo()
+        if not explain_merge_refusal(fast_forward):
+            _git_failure("Fast-forwarding repository updates", fast_forward)
+        return False
+    report_stepped_aside(aside.paths)
+    log_success(
+        f"Data repository fast-forwarded by {behind} "
+        f"{'commit' if behind == 1 else 'commits'}"
+    )
+    return True
 
 
 def _run_repo_git(

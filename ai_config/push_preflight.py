@@ -7,6 +7,7 @@ content: everything that decides whether a push may go ahead at all.
 import os
 import subprocess
 from dataclasses import dataclass
+from pathlib import Path
 
 from . import herdr, push_review
 from .commands.apply import _selected_tools
@@ -15,6 +16,7 @@ from .commands.sync import (
     _hint_remote_access,
     _repository_operation,
     _run_repo_git,
+    fast_forward_to_upstream,
 )
 from .config import configured_remote_provider
 from .console import log_error, log_info, log_warn
@@ -24,6 +26,7 @@ from .paths import (
     EXCLUDED_FILES,
     MEMORY_DIR_NAME,
     SCRIPT_DIR,
+    WINDOWS_MODE,
 )
 from .safety import SECRET_PATTERN as _SECRET_PATTERN
 
@@ -88,7 +91,9 @@ def _memory_root_available(selected: list[str], paths: list[str]) -> bool:
     return True
 
 
-def _push_preflight(selected: list[str]) -> "_PushPreflight | None":
+def _push_preflight(
+    selected: list[str], _caught_up: bool = False,
+) -> "_PushPreflight | None":
     operation = _repository_operation()
     if operation is not None:
         if operation != "<invalid>":
@@ -265,6 +270,15 @@ def _push_preflight(selected: list[str]) -> "_PushPreflight | None":
     except ValueError:
         log_error("Could not determine whether the data repository is synchronized.")
         return None
+    if behind and not ahead and selected == [MEMORY_SCOPE] and not _caught_up:
+        # 筆記不經 apply,其他機器推了 commit 就讓這台先跟上;以前每次都要人先 pull
+        # 再推(2026-12-10 一則被放行的筆記推了四次)。重疊時 git 拒絕,照舊停下來
+        log_info(f"Data repository is {behind} behind its upstream; catching up before the memory push")
+        if not fast_forward_to_upstream(behind):
+            log_info(f"Resolve it with {ENTRYPOINT} pull, then push again")
+            return None
+        # 快轉可能把未追蹤的同內容檔挪走,工作區要重新看一次
+        return _push_preflight(selected, _caught_up=True)
     if behind:
         log_error(
             "Data repository is not synchronized with its upstream "
@@ -815,6 +829,49 @@ def _validate_staged_push(
     return True
 
 
+def _place_reviewed(paths: "frozenset[str]") -> "frozenset[str] | None":
+    """Spell each --allow-secret-path as the check names notes: memory/... in the data repository.
+
+    The hint names notes that way, but people copy the path they can open,
+    ~/.claude/shared-memory/... or the real one; compared as typed it matched
+    nothing and the note stayed held with no word why (2026-12-10). The
+    waiver skips a credential check, so a path it cannot place stops the push.
+    """
+    repo = Path(os.path.realpath(SCRIPT_DIR))
+    placed: set[str] = set()
+    for raw in sorted(paths):
+        text = os.path.expanduser(raw)
+        if WINDOWS_MODE:
+            from .memory_hooks import _from_msys_path
+
+            text = _from_msys_path(text) or text
+        relative: str | None
+        if os.path.isabs(text):
+            try:
+                relative = Path(os.path.realpath(text)).relative_to(repo).as_posix()
+            except ValueError:
+                relative = None
+        else:
+            parts = [part for part in text.replace("\\", "/").split("/") if part not in ("", ".")]
+            relative = None if ".." in parts else "/".join(parts)
+        if relative is None or not relative.startswith(f"{MEMORY_SCOPE}/"):
+            log_error(
+                f"--allow-secret-path {raw}: not a note in the data repository's "
+                f"{MEMORY_SCOPE}/; push cancelled."
+            )
+            log_info(
+                f"Name it as the notice does ({MEMORY_SCOPE}/projects/...), "
+                "or by its path under ~/.claude/shared-memory"
+            )
+            return None
+        if not os.path.lexists(SCRIPT_DIR / relative) and not _run_repo_git(
+            "ls-files", "--", f":(literal){relative}"
+        ).stdout.strip():
+            log_warn(f"--allow-secret-path {raw}: no such note; it waives nothing")
+        placed.add(relative)
+    return frozenset(placed)
+
+
 def _without_reviewed(secret_paths: list[str]) -> list[str]:
     """Drop the paths someone read and named as false positives (--allow-secret-path).
 
@@ -876,10 +933,13 @@ def _hold_back_notes(selected: list[str], paths: list[str], held: "set[str]") ->
     held.update(paths)
     log_warn("These notes look like they carry a credential; left out of this push, the rest goes as usual:")
     push_review._print_capped(paths)
+    from .autopush import allow_line
+
     log_info(
         "Remove the value from the note (and replace the credential if it is real); "
-        f"a false positive goes with {ENTRYPOINT} memory push --allow-secrets"
+        "a note you read and found to be a false positive goes with:"
     )
+    print(f"  {allow_line([path for path in paths if os.path.lexists(SCRIPT_DIR / path)])}")
     return True
 
 
