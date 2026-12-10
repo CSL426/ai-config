@@ -119,9 +119,6 @@ def test_a_project_note_is_scanned(notebook: Path) -> None:
     # 行內程式碼包著的取得指令:2026-11-23 一份專案日誌每次 status 都被提一次
     "固定帳號推送 (token: `gh auth token -u some-user`)",
     "token: `$(gh auth token)`",
-    # 值是整段指令:2026-12-10 cf-cli 技能文件擋下整批 claude 設定的推送
-    "- A single secret: `npx wrangler secret put <SECRET_NAME> --name <WORKER_NAME>`. Or upload",
-    "api_key: `cf auth login --profile work`",
 ])
 def test_a_shell_reference_is_not_a_credential(line: str) -> None:
     """A handoff quoting a command blocked a night's autopush on 2026-09-30."""
@@ -179,8 +176,34 @@ def test_a_shell_reference_is_not_a_credential(line: str) -> None:
     "password: `op en " + "sesame 77`",
     "stripe_secret_key: `pnpm stripe login sk_" + "live_" + "51HabcDEF123`",
     "token: `wrangler secret put " + "Zx81QwErTy99aa`",
+    # 第三輪審查(agy, 2026-12-10)做出來推上遠端的寫法:指令例外已拿掉,這些要一直是憑證
+    "token: `wrangler secret put " + "ZxQwErTyAaBbCcDdEeFf`",
+    "api_key: `cf auth --token " + "AbCdEfGhIjKlMnOpQrStUvWxYz`",
+    "password: `op read " + "MySuperSecretPassphrase`",
+    "token: `vault kv get --field " + "SuperSecretValueXYZ`",
+    "token: `cf auth op://real_secret_" + "AbCd1234567890`",
+    "api_key: `wrangler secret put <AIzaSy" + "RealApiKey1234567890!@#>`",
+    "token: `wrangler secret put key`, " + "RealSecret8f3kQ9zLx2",
+    "api_key: `wrangler secret put key`（真實金鑰 " + "RealSecret8f3kQ9zLx2）",
+    "token: `cf auth`. " + "RealSecret8f3kQ9zLx2",
+    "-----begin " + "private key-----",
 ])
+
 def test_a_literal_value_is_still_a_credential(line: str) -> None:
+    from ai_config.safety import looks_like_secret
+
+    assert looks_like_secret(line)
+
+
+# 第三輪審查找到、今天以前就有的漏洞:行內程式碼包著 gh auth token 或 $VAR 時,
+# 後面整段都不看。先記成已知漏洞,另開分支處理
+@pytest.mark.xfail(strict=True, reason="known gap before 2026-12-10: tail after gh auth token / $VAR")
+@pytest.mark.parametrize("line", [
+    "token: `gh auth token --token " + "RealSecret8f3kQ9zLx2`",
+    "token: `$VAR " + "RealSecret8f3kQ9zLx2`",
+    "token: `gh auth token`, " + "RealSecret8f3kQ9zLx2",
+])
+def test_known_gaps_in_the_command_exemption(line: str) -> None:
     from ai_config.safety import looks_like_secret
 
     assert looks_like_secret(line)

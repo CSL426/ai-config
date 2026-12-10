@@ -242,15 +242,8 @@ _SECRET_KEYS = (
     # 值是行內程式碼包著的取得指令(token: `gh auth token -u X`)也不是:日誌記的是怎麼拿,
     # 不是拿到的值。只認這個指令與 shell 替換,`abc123` 這種反引號裡的真值照樣抓
     # 程式碼段要在值結束前收尾:`gh auth token` 後面再接一串字,那串字照樣當值檢查
-    # 程式碼段裡是管理憑證的指令也一樣:cf-cli 文件的
-    # A single secret: `npx wrangler secret put <SECRET_NAME>` 擋下整批設定(2026-12-10)。
-    # 只認這幾個取用、存放憑證的子指令,後面也只能接 <佔位符>、選項與全小寫的詞:
-    # 只看指令開頭時,`npx mysql -p密碼`、`cf --api-token 真值` 都被放行(審查 2026-12-10)
-    rb"(?!\s*`(?:gh\s+auth\s+token\b|\$[({A-Za-z_]|"
-    rb"(?:(?:npx[ \t]+)?wrangler[ \t]+secret[ \t]+(?:put|delete|list|bulk)|(?:npx[ \t]+)?cf[ \t]+auth|"
-    rb"op[ \t]+read|vault[ \t]+kv[ \t]+get)\b"
-    rb"(?:[ \t]+(?:<[^<>`\n]+>|--?[a-z][a-z-]*|[a-z][a-z-]*|op://[A-Za-z0-9_/.-]+))*[ \t]*(?=`))[^`\n]*`"
-    rb"(?=[ \t]*(?:\r?\n|$|[)\],;]|\.(?=\s|$)|[\x80-\xff])))"
+    rb"(?!\s*`(?:gh\s+auth\s+token\b|\$[({A-Za-z_])[^`\n]*`"
+    rb"(?=[ \t]*(?:\r?\n|$|[)\],;]|[\x80-\xff])))"
     rb"(?!\s*[\"']?(?:\$[({A-Za-z_]|<[^<>\s][^<>\n]{0,39}>|"
     rb"(?:unused|dummy|example|placeholder|redacted)"
     # 佔位詞後面要是值真的結束了(行尾、引號、右括號或中文);空白、逗號後面可能還接著

@@ -25,9 +25,14 @@ def do_push(
                 # 2026-11-13:使用者的 push agy 停在 [y/N],agent 的 push 撞上它 stage 的檔
                 log_error("另一個 acg push 正在進行(可能正停在確認提示);等它結束再推")
                 return 1
-            return _do_push(
-                tool, allow_secrets, scheduled, overwrite_newer, allowed_secret_paths
-            )
+            try:
+                return _do_push(
+                    tool, allow_secrets, scheduled, overwrite_newer, allowed_secret_paths
+                )
+            finally:
+                # 放行只對這一次推送有效:GUI 這類同一個行程裡的下一次推送不能接著用
+                push_preflight._ALLOW_SECRET_PATHS = False
+                push_preflight._ALLOWED_SECRET_PATHS = frozenset()
     except (OSError, RuntimeError) as exc:
         log_error(f"Could not take the push lock: {exc}")
         return 1

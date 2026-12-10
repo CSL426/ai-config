@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 from ..console import log_error, log_header, log_info, log_success
-from ..identical_incoming import printable, step_aside_identical
+from ..identical_incoming import ignored_files_overwritten, printable, step_aside_identical
 from ..paths import ENTRYPOINT, SCRIPT_DIR
 from .status import show_status
 
@@ -155,7 +155,7 @@ def fast_forward_to_upstream(behind: int) -> bool:
     """
     # 同一個 commit 比對、也同一個 commit 合併:中途有人 fetch 也不會比錯對象
     target = _run_repo_git("rev-parse", "--verify", "@{upstream}").stdout.strip()
-    clobbered = _ignored_files_overwritten(target)
+    clobbered = ignored_files_overwritten(SCRIPT_DIR, target)
     if clobbered is None or clobbered:
         if clobbered:
             log_error("Fast-forwarding would overwrite these ignored local files; cancelled:")
@@ -166,15 +166,18 @@ def fast_forward_to_upstream(behind: int) -> bool:
             log_error("Could not check ignored files against the incoming commits; cancelled.")
         return False
     aside = step_aside_identical(SCRIPT_DIR, target)
+    merged = False
     try:
         fast_forward = _run_repo_git("merge", "--ff-only", target)
+        merged = fast_forward.returncode == 0
     except (OSError, subprocess.SubprocessError) as exc:
-        # 逾時或啟動失敗也要把挪開的檔案放回去,不然只有 git 拒絕時才會還原
-        aside.undo()
         log_error(f"Fast-forwarding repository updates failed: {exc}")
         return False
-    if fast_forward.returncode != 0:
-        aside.undo()
+    finally:
+        # 沒合併成功就把挪開的檔案放回去:git 拒絕、逾時、Ctrl-C 都一樣
+        if not merged:
+            aside.undo()
+    if not merged:
         if not explain_merge_refusal(fast_forward):
             _git_failure("Fast-forwarding repository updates", fast_forward)
         return False
@@ -184,34 +187,6 @@ def fast_forward_to_upstream(behind: int) -> bool:
         f"{'commit' if behind == 1 else 'commits'}"
     )
     return True
-
-
-def _ignored_files_overwritten(target: str) -> "list[str] | None":
-    """Ignored local files the incoming commits would replace with other content.
-
-    git's fast-forward overwrites an ignored file without a word: a machine
-    that once ignored its journals locally would lose this machine's copy
-    the day another machine commits that path (review, 2026-12-10). A file
-    the incoming commit writes with the same bytes is not a loss.
-    """
-    ignored = _run_repo_git("ls-files", "-z", "--others", "--ignored", "--exclude-standard")
-    incoming = _run_repo_git("diff", "-z", "--name-only", "--no-renames", "HEAD", target)
-    if ignored.returncode != 0 or incoming.returncode != 0:
-        return None
-    changed = {path for path in incoming.stdout.split("\0") if path}
-    lost = []
-    for path in sorted(path for path in ignored.stdout.split("\0") if path in changed):
-        theirs = subprocess.run(
-            ["git", "-C", str(SCRIPT_DIR), "show", f"{target}:{path}"],
-            capture_output=True, check=False, timeout=60,
-        )
-        try:
-            same = theirs.returncode == 0 and (SCRIPT_DIR / path).read_bytes() == theirs.stdout
-        except OSError:
-            same = False
-        if not same:
-            lost.append(path)
-    return lost
 
 
 def _run_repo_git(
