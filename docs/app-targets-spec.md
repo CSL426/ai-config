@@ -52,11 +52,9 @@ proposing a note) comes later as a reviewed change, never a direct commit.
 Paths are validated against `memory/` and the portable skill list; anything
 else is refused. Handoffs are not served: claiming a line is a computer's job.
 
-### What is portable
+### What is served
 
-A skill is portable when it does not drive a local CLI, terminal multiplexer or
-git checkout. The data repository marks them in one list
-(`apps/portable-skills.txt`); acg never guesses. Rules are served as written,
+Every skill, as in phase 1 (the user's decision, 2026-12-11). Rules are served as written,
 with the acg-managed block (the shared-notebook instructions for CLI tools)
 replaced by one paragraph telling the app to call `notebook_index` first.
 
@@ -88,28 +86,30 @@ instructions, Muse's custom skill) carry one sentence: at the start of a
 conversation about existing work, call `rules()` and `notebook_index()`.
 `acg apps instructions <app>` prints that sentence for the user to paste.
 
-## Muse
+## Muse (phase 1, implemented)
 
-Muse reads the repository through its GitHub connector today. acg adds an entry
-file at the root of the data repository, `APPS.md`, written on every push:
+Muse reads the repository through its GitHub connector today. `acg apps setup
+muse` writes a guide into the notebook, `memory/APPS.md`, so it travels with
+every memory push (nightly included) and never trips the tool scopes:
 
-- what the repository is and which parts an app should read (`memory/`, the
-  portable skills, `claude/CLAUDE.md`);
-- what it must not read or repeat (anything acg holds back as a credential;
-  handoffs);
-- the date and commit it was written at.
+- what the repository is and which parts an app should read (`memory/`,
+  `claude/CLAUDE.md`, every skill under `claude/skills/`);
+- what it must not read or repeat (handoffs, anything that looks like a
+  credential) and that it never writes to the repository unless asked.
+
+All skills are offered: the user wants to see where an app's limits are, so
+the guide tells the app to say which step it cannot run instead of pretending.
 
 Muse applies it when asked ("套用 acg"), listing what it will take into its
 own memory first. Its persona is never replaced.
 
 ## acg surfaces
 
-- CLI: `acg apps status` (which apps are set up, the server URL, last deploy),
-  `acg apps deploy` (deploy or update the Worker), `acg apps instructions <app>`.
-- `APPS.md` and `apps/portable-skills.txt` live in the data repository; push
-  writes `APPS.md`.
-- `--help`, `guide.py`, the plugin skill `apps`, and the desktop app's status
-  page show whether the server is reachable.
+- Phase 1: `acg apps status`, `acg apps setup muse`, `acg apps instructions
+  muse`; `--help`, `guide.py`, shell completion and the plugin skill `apps`.
+  The desktop app has no part in it: setup is a one-time command, and acg
+  cannot see from here whether the app is set up.
+- Phase 2 adds `acg apps deploy` (the Worker) and its reachability in status.
 
 ## Risks
 
@@ -132,5 +132,4 @@ own memory first. Its persona is never replaced.
 
 ## Open questions
 
-- Which skills are portable: the user picks the first list.
 - When phase 2 starts: the first app without repository access the user wants.
