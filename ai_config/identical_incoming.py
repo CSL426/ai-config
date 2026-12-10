@@ -75,9 +75,16 @@ class StepAside:
                 if step.action == "remove":
                     if target.exists() or target.is_symlink():
                         continue
-                elif step.left is None or _current(target) != step.left:
-                    # 沒動過,或之後又被存過:都不是這次挪開留下的樣子
-                    continue
+                elif step.left is None:
+                    # 還沒記下 checkout 寫了什麼:檔案不見了(git 先刪再寫,寫到一半失敗),
+                    # 或內容已經是 HEAD 的(寫完就被打斷),都是這次動的手
+                    now = _current(target)
+                    if step.action == "restore-modified" and now is not None and (
+                        now == step.content or not _equals_head(self.root, step.path)
+                    ):
+                        continue
+                elif _current(target) != step.left:
+                    continue  # 之後又被存過:比挪開的版本新
                 if step.action == "restore-deleted":
                     target.unlink(missing_ok=True)
                 else:
@@ -87,6 +94,13 @@ class StepAside:
             except OSError:
                 continue
         self.steps = []
+
+
+def _equals_head(root: Path, path: str) -> bool:
+    """Whether the worktree file is HEAD's version as git stores it (a checkout that was not recorded)."""
+    stored = _git(root, "hash-object", f"--path={path}", "--", path)
+    committed = _git(root, "rev-parse", "--verify", f"HEAD:{path}")
+    return _ok(stored) and _ok(committed) and stored.stdout.strip() == committed.stdout.strip()
 
 
 def _current(target: Path) -> "bytes | None":

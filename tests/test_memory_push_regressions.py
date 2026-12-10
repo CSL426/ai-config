@@ -1195,3 +1195,79 @@ def test_a_name_with_a_full_width_space_still_gets_the_waiver_line(
     push.do_push("memory")
 
     assert "--allow-secret-path" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("failure", ["interrupted-after-checkout", "checkout-removed-then-failed"])
+def test_undo_restores_an_edit_the_checkout_touched_before_it_was_recorded(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str,
+) -> None:
+    """Round-5 review (Claude): the step had no record of the checkout, so undo skipped it."""
+    from ai_config import identical_incoming
+
+    root = tracked_memory(data_repo)
+    note = root / "n.md"
+    note.write_text("a\n", encoding="utf-8")
+    git(data_repo, "add", "memory")
+    git(data_repo, "commit", "-m", "note")
+    git(data_repo, "push")
+    other = _other_clone(tmp_path)
+    (other / "memory/n.md").write_text("a\nb\n", encoding="utf-8")
+    git(other, "commit", "-am", "same edit")
+    git(other, "push")
+    git(data_repo, "fetch", "-q")
+    note.write_text("a\nb\n", encoding="utf-8")
+    real_git = identical_incoming._git
+
+    def checkout_goes_wrong(root_dir: Path, *args: str):
+        if args[:1] != ("checkout",):
+            return real_git(root_dir, *args)
+        if failure == "interrupted-after-checkout":
+            real_git(root_dir, *args)
+            raise KeyboardInterrupt
+        note.unlink()
+        return subprocess.CompletedProcess(args, 1, b"", b"smudge failed")
+
+    monkeypatch.setattr(identical_incoming, "_git", checkout_goes_wrong)
+    target = git(data_repo, "rev-parse", "origin/main")
+    if failure == "interrupted-after-checkout":
+        with pytest.raises(KeyboardInterrupt):
+            identical_incoming.step_aside_identical(data_repo, target)
+    else:
+        identical_incoming.step_aside_identical(data_repo, target)
+
+    assert note.read_text(encoding="utf-8") == "a\nb\n"
+
+
+@pytest.mark.parametrize("name", ["a\\b.md", None])
+def test_the_hint_prints_no_waiver_line_that_cannot_work(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    name: "str | None",
+) -> None:
+    """Round-5 review (Claude): a backslash turned into /, and only old names gave an empty line."""
+    import os
+
+    root = tracked_memory(data_repo)
+    if name is None:
+        moved = root / "topics/old.md"
+        moved.parent.mkdir()
+        moved.write_text("deploy notes\n" * 8, encoding="utf-8")
+        git(data_repo, "add", "memory")
+        git(data_repo, "commit", "-m", "note")
+        git(data_repo, "push")
+        archived = root / "archive/old.md"
+        archived.parent.mkdir()
+        moved.rename(archived)
+        archived.write_text("deploy notes\n" * 8 + _token_line(), encoding="utf-8")
+        # 新名也不見(例如又被清掉):被擋的只剩舊名
+        monkeypatch.setattr(os.path, "lexists", lambda path: False)
+    else:
+        if os.name == "nt":
+            pytest.skip("Windows file names cannot hold a backslash")
+        (root / name).write_text(_token_line(), encoding="utf-8")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    push.do_push("memory")
+
+    out = capsys.readouterr().out
+    assert "--allow-secret-path" not in out
+    assert "memory push  --yes" not in out
