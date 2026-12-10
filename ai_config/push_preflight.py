@@ -20,6 +20,7 @@ from .commands.sync import (
 )
 from .config import configured_remote_provider
 from .console import log_error, log_info, log_warn
+from .identical_incoming import printable
 from .memory_paths import INDEX_NAME
 from .paths import (
     ENTRYPOINT,
@@ -271,11 +272,12 @@ def _push_preflight(
     except ValueError:
         log_error("Could not determine whether the data repository is synchronized.")
         return None
-    if behind and not ahead and selected == [MEMORY_SCOPE] and not _caught_up and _incoming_only_memory():
+    target = _upstream_commit() if behind and not ahead and selected == [MEMORY_SCOPE] else None
+    if target and not _caught_up and _incoming_only_memory(target):
         # 筆記不經 apply,其他機器推了 commit 就讓這台先跟上;以前每次都要人先 pull
         # 再推(2026-12-10 一則被放行的筆記推了四次)。重疊時 git 拒絕,照舊停下來
         log_info(f"Data repository is {behind} behind its upstream; catching up before the memory push")
-        if not fast_forward_to_upstream(behind):
+        if not fast_forward_to_upstream(behind, target):
             log_info(f"Resolve it with {ENTRYPOINT} pull, then push again")
             return None
         # 快轉可能把未追蹤的同內容檔挪走,工作區要重新看一次
@@ -300,14 +302,20 @@ def _push_preflight(
     return _PushPreflight(ahead=ahead, has_changes=has_changes)
 
 
-def _incoming_only_memory() -> bool:
+def _upstream_commit() -> "str | None":
+    resolved = _run_repo_git("rev-parse", "--verify", "@{upstream}")
+    return resolved.stdout.strip() or None if resolved.returncode == 0 else None
+
+
+def _incoming_only_memory(target: str) -> bool:
     """Whether the commits waiting upstream change nothing outside the notebook.
 
     A memory push catches up by itself only then: catching up on a tool's
     settings moves the repository past what this machine has applied, which
     is `pull`'s to do with someone watching.
     """
-    incoming = _run_repo_git("diff", "-z", "--name-only", "--no-renames", "HEAD", "@{upstream}")
+    # 判斷跟快轉用同一個 commit:中間有人 fetch,@{upstream} 可能已經帶進工具設定
+    incoming = _run_repo_git("diff", "-z", "--name-only", "--no-renames", "HEAD", target)
     if incoming.returncode != 0:
         return False
     return all(
@@ -529,7 +537,9 @@ def _ahead_changed_paths(commits: list[str]) -> "list[str] | None":
 
 
 def _ahead_secret_paths(commits: list[str]) -> "list[str] | None":
+    global _ALLOWED_SECRET_PATHS
     matches: set[str] = set()
+    stale: set[str] = set()
     for commit in commits:
         changed = _commit_paths(commit)
         present = _tree_paths(commit)
@@ -556,7 +566,22 @@ def _ahead_secret_paths(commits: list[str]) -> "list[str] | None":
                 return None
             if _SECRET_PATTERN.search(result.stdout):
                 matches.add(path)
+                if path in _ALLOWED_SECRET_PATHS and not _is_worktree_copy(path, result.stdout):
+                    stale.add(path)
+    if stale:
+        # 放行的是讀過的那一版(工作區的檔案);還沒推出去的舊 commit 裡別的版本沒人看過
+        log_warn("A reviewed note has older, unreviewed versions in unpushed commits; not waived:")
+        for path in sorted(stale):
+            print(f"  {path}")
+        _ALLOWED_SECRET_PATHS = _ALLOWED_SECRET_PATHS - stale
     return sorted(matches)
+
+
+def _is_worktree_copy(path: str, blob: bytes) -> bool:
+    try:
+        return (SCRIPT_DIR / path).read_bytes() == blob
+    except OSError:
+        return False
 
 
 def _ahead_diff(snapshot: _PushSnapshot) -> "str | None":
@@ -957,7 +982,7 @@ def _hold_back_notes(selected: list[str], paths: list[str], held: "set[str]") ->
         "Remove the value from the note (and replace the credential if it is real); "
         "a note you read and found to be a false positive goes with:"
     )
-    print(f"  {allow_line([path for path in paths if os.path.lexists(SCRIPT_DIR / path)])}")
+    print(f"  {printable(allow_line([path for path in paths if os.path.lexists(SCRIPT_DIR / path)]))}")
     return True
 
 
