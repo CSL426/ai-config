@@ -46,6 +46,8 @@ class _Step:
     path: str
     content: bytes = b""
     mode: int = 0
+    # checkout 實際寫出的內容;None 表示還沒動手(或動手前就被打斷)
+    left: "bytes | None" = None
 
 
 @dataclass
@@ -62,9 +64,10 @@ class StepAside:
     def undo(self) -> None:
         """The merge failed after all: leave the worktree as it was found.
 
-        Only a path still in the state the move left is put back: a note
-        saved there since (or one interrupted before its move) is newer than
-        what was set aside and stays as it is (review, 2026-12-10).
+        Only a path still in the state the move left is put back, compared
+        byte for byte with what the move wrote: a note saved there since (or
+        one interrupted before its move) is newer than what was set aside and
+        stays as it is (review, 2026-12-10).
         """
         for step in reversed(self.steps):
             target = self.root / step.path
@@ -72,7 +75,8 @@ class StepAside:
                 if step.action == "remove":
                     if target.exists() or target.is_symlink():
                         continue
-                elif not _equals_head(self.root, step.path, target):
+                elif step.left is None or _current(target) != step.left:
+                    # 沒動過,或之後又被存過:都不是這次挪開留下的樣子
                     continue
                 if step.action == "restore-deleted":
                     target.unlink(missing_ok=True)
@@ -85,13 +89,13 @@ class StepAside:
         self.steps = []
 
 
-def _equals_head(root: Path, path: str, target: Path) -> bool:
-    """Whether the file is HEAD's version, as a checkout made it."""
+def _current(target: Path) -> "bytes | None":
     if target.is_symlink() or not target.is_file():
-        return False
-    stored = _git(root, "hash-object", f"--path={path}", "--", path)
-    committed = _git(root, "rev-parse", "--verify", f"HEAD:{path}")
-    return _ok(stored) and _ok(committed) and stored.stdout.strip() == committed.stdout.strip()
+        return None
+    try:
+        return target.read_bytes()
+    except OSError:
+        return None
 
 
 def _incoming_entry(root: Path, upstream: str, path: str) -> "tuple[int, bytes] | None":
@@ -192,6 +196,9 @@ def step_aside_identical(root: Path, upstream: str) -> StepAside:
             elif not _ok(_git(root, "checkout", "--", step.path)):
                 done.undo()
                 return done
+            else:
+                # 記下 checkout 寫出的位元組:git 的換行規則會讓雜湊比對失準,直接比內容
+                step.left = _current(target)
     except OSError:
         done.undo()
         return done

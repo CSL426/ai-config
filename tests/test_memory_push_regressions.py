@@ -1128,3 +1128,70 @@ def test_a_hint_for_a_name_with_control_characters_is_not_a_broken_command(
     out = capsys.readouterr()
     assert "--allow-secret-path" not in out.out
     assert "rename it" in out.out + out.err
+
+
+def _crlf_blob_on_an_autocrlf_checkout(repo: Path, path: str, text: bytes) -> Path:
+    """A note committed with CRLF inside the blob, checked out where core.autocrlf is on."""
+    target = repo / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(text)
+    git(repo, "add", path)
+    git(repo, "commit", "-m", "crlf note")
+    git(repo, "push")
+    git(repo, "config", "core.autocrlf", "true")
+    target.unlink()
+    git(repo, "checkout", "--", path)
+    assert git(repo, "status", "--porcelain") == ""
+    return target
+
+
+def test_undo_restores_an_edit_to_a_note_whose_blob_has_crlf(
+    data_repo: Path, tmp_path: Path,
+) -> None:
+    """Last delta review (Claude): hashing the checkout misjudged a CRLF blob and dropped the edit."""
+    from ai_config import identical_incoming
+
+    tracked_memory(data_repo)
+    note = _crlf_blob_on_an_autocrlf_checkout(data_repo, "memory/n.md", b"a\r\n")
+    other = _other_clone(tmp_path)
+    (other / "memory/n.md").write_bytes(b"a\r\nx\r\n")
+    git(other, "commit", "-am", "same edit")
+    git(other, "push")
+    git(data_repo, "fetch", "-q")
+    note.write_bytes(b"a\r\nx\r\n")
+
+    aside = identical_incoming.step_aside_identical(data_repo, git(data_repo, "rev-parse", "origin/main"))
+    assert aside.paths == ["memory/n.md"]
+    aside.undo()
+
+    assert note.read_bytes() == b"a\r\nx\r\n"
+
+
+def test_a_waiver_covers_a_note_whose_blob_has_crlf(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tracked_memory(data_repo)
+    git(data_repo, "config", "core.autocrlf", "false")
+    note = root / "topics/n.md"
+    note.parent.mkdir()
+    note.write_bytes(("the rule flags " + _token_line()).replace("\n", "\r\n").encode())
+    git(data_repo, "add", "memory")
+    git(data_repo, "commit", "-m", "false positive")
+    git(data_repo, "config", "core.autocrlf", "true")
+    note.unlink()
+    git(data_repo, "checkout", "--", "memory/topics/n.md")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory", allowed_secret_paths=frozenset({"memory/topics/n.md"})) == 0
+
+
+def test_a_name_with_a_full_width_space_still_gets_the_waiver_line(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = tracked_memory(data_repo)
+    (root / "會議　筆記.md").write_text(_token_line(), encoding="utf-8")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    push.do_push("memory")
+
+    assert "--allow-secret-path" in capsys.readouterr().out
