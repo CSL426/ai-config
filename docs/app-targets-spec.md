@@ -1,0 +1,130 @@
+# App targets (phones and cloud agents) — spec
+
+Status: Draft (2026-12-11)
+
+## Goal
+
+A phone or cloud AI app is one more machine: it should see the same rules,
+skills and shared notebook as a computer that runs acg. The difference is
+that it cannot run acg, so nothing can be pushed into it. It has to pull.
+
+Targets, in order of how well they can pull today:
+
+| App | Can reach outside data | Can be written to from outside |
+|---|---|---|
+| Claude (web, iOS, Android) | custom connector = remote MCP server, added once on the web, synced to the phone apps; one connector on the free plan | no API for Projects, Skills or memory in a claude.ai account |
+| Meta Muse | GitHub connector reads a repository the user granted; Muse Code (CLI) supports MCP and `SKILL.md` | no public write API; the consumer app's support for a private MCP URL is not documented |
+| ChatGPT / Dots | custom MCP server on the web (paid plans); mobile support for custom MCP is unreliable | no API for memory, Projects or custom instructions |
+| Gemini app | Connected Apps > Custom Apps (remote MCP) for personal accounts, rolling out by region; a Gem can read a Drive file at its latest version | no API for Gems or saved info |
+
+Source: research on 2026-12-11, links kept with the evaluation. Product claims
+about rollouts and plans are as documented then, not verified by hand.
+
+## Decision
+
+One **read-only remote MCP server** is the common entry. Every app that takes a
+custom connector points at it; Muse keeps reading the repository directly
+through its GitHub connector. No app gets a copy of the notebook to keep in
+step: the server reads the data repository as it is.
+
+Nothing an app learns is written back in this version. Writing back (an app
+proposing a note) comes later as a reviewed change, never a direct commit.
+
+## The MCP server
+
+### Tools
+
+| Tool | Returns |
+|---|---|
+| `rules()` | the global instructions (`claude/CLAUDE.md`), with the acg-managed blocks and machine-only parts left out |
+| `notebook_index(project?)` | `memory/MEMORY.md`, or a project's index when a project key is given |
+| `read_note(path)` | one note under `memory/` (topics, project notes, recent journal) |
+| `search_notes(query)` | matching lines with their paths, across synced notes |
+| `skills()` | name and description of each portable skill |
+| `read_skill(name)` | a portable skill's `SKILL.md` |
+
+Paths are validated against `memory/` and the portable skill list; anything
+else is refused. Handoffs are not served: claiming a line is a computer's job.
+
+### What is portable
+
+A skill is portable when it does not drive a local CLI, terminal multiplexer or
+git checkout. The data repository marks them in one list
+(`apps/portable-skills.txt`); acg never guesses. Rules are served as written,
+with the acg-managed block (the shared-notebook instructions for CLI tools)
+replaced by one paragraph telling the app to call `notebook_index` first.
+
+### Where it runs
+
+| Option | For | Against |
+|---|---|---|
+| Cloudflare Workers reading the private data repository through the GitHub API (fine-grained token, read-only, one repository) | always on, no machine has to be awake; free tier fits | the token lives in Cloudflare |
+| Cloudflare Tunnel from a machine that already has `data/` checked out | no token outside; reads the same checkout acg updates | the app sees nothing while that machine is off |
+
+Recommended: Workers. The server is stateless; the token is read-only and
+scoped to the data repository.
+
+### Authentication
+
+The notebook is private, so the endpoint never runs without authentication.
+OAuth 2.1 with GitHub sign-in and an allow-list of one account works for
+Claude, ChatGPT and Gemini alike; a static bearer token is accepted only as a
+first step for Claude. Every response is checked by the same credential
+pattern acg's push uses (`safety.SECRET_PATTERN`); a match is withheld, not
+redacted, so a waived false positive in the repository still never leaves
+through the server.
+
+### Making the app use it
+
+A connector is pulled by the model, not loaded into every turn like a CLI's
+`CLAUDE.md`. Each app's own instructions (Claude profile preferences, a Gem's
+instructions, Muse's custom skill) carry one sentence: at the start of a
+conversation about existing work, call `rules()` and `notebook_index()`.
+`acg apps instructions <app>` prints that sentence for the user to paste.
+
+## Muse
+
+Muse reads the repository through its GitHub connector today. acg adds an entry
+file at the root of the data repository, `APPS.md`, written on every push:
+
+- what the repository is and which parts an app should read (`memory/`, the
+  portable skills, `claude/CLAUDE.md`);
+- what it must not read or repeat (anything acg holds back as a credential;
+  handoffs);
+- the date and commit it was written at.
+
+Muse applies it when asked ("套用 acg"), listing what it will take into its
+own memory first. Its persona is never replaced.
+
+## acg surfaces
+
+- CLI: `acg apps status` (which apps are set up, the server URL, last deploy),
+  `acg apps deploy` (deploy or update the Worker), `acg apps instructions <app>`.
+- `APPS.md` and `apps/portable-skills.txt` live in the data repository; push
+  writes `APPS.md`.
+- `--help`, `guide.py`, the plugin skill `apps`, and the desktop app's status
+  page show whether the server is reachable.
+
+## Risks
+
+- The notebook leaves the user's machines for a third-party cloud (Meta for
+  Muse; Anthropic, OpenAI or Google for connectors). The user chose this on
+  2026-12-11, treating these apps as one more machine.
+- A connector URL plus a leaked token reads the whole notebook. OAuth with an
+  allow-list, a read-only scoped GitHub token, and response scanning limit it.
+- Apps quote what they read. Sensitive journal content (incident notes,
+  internal hosts) can surface in an app's reply; the server serves journals
+  only from `recent.md`, not the daily files.
+
+## Not in this version
+
+- Writing back from an app.
+- Automatic Gemini Gem / Drive mirroring (only if Custom Apps is not
+  available on the user's account).
+- Muse Code (CLI): it can run on a computer with acg and takes `SKILL.md` and
+  MCP like the other CLIs; a separate change.
+
+## Open questions
+
+- Which skills are portable: the user picks the first list.
+- Whether ChatGPT and Gemini are in scope now, or Claude and Muse first.
