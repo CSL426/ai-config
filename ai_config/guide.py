@@ -332,7 +332,11 @@ positive pushed with `memory push --allow-secret-path <path> --yes`, which waive
 check for that reviewed note only (`<path>` is `memory/...` as the notice
 names it, or the note's absolute path, the `~/.claude/shared-memory` link
 included; a path outside the notebook stops the push), unlike `--allow-secrets`, which waives it
-for the whole push). Obvious placeholder values (`unused`, `dummy`, `example`, `placeholder`,
+for the whole push). A line the remote already holds, in any file, is not held
+again (a waived note gains a line, or the journal is consolidated), unless the
+value sits below it (a key header, `token: |`); `memory status` still lists every
+note with a credential-looking line. A value that is an inline command run with
+`npx`, `wrangler`, `cf`, `gh`, `op` or `vault` is not a credential. Obvious placeholder values (`unused`, `dummy`, `example`, `placeholder`,
 `redacted`; not `none`, `changeme` or `***`, which can be real) and
 `<short placeholders>` are not credentials; an agent that finds another
 placeholder rewrites it as `<...>` instead of asking for a waiver, and leaves

@@ -119,6 +119,9 @@ def test_a_project_note_is_scanned(notebook: Path) -> None:
     # 行內程式碼包著的取得指令:2026-11-23 一份專案日誌每次 status 都被提一次
     "固定帳號推送 (token: `gh auth token -u some-user`)",
     "token: `$(gh auth token)`",
+    # 值是整段指令:2026-12-10 cf-cli 技能文件擋下整批 claude 設定的推送
+    "- A single secret: `npx wrangler secret put <SECRET_NAME> --name <WORKER_NAME>`. Or upload",
+    "api_key: `cf auth login --profile work`",
 ])
 def test_a_shell_reference_is_not_a_credential(line: str) -> None:
     """A handoff quoting a command blocked a night's autopush on 2026-09-30."""
@@ -164,6 +167,11 @@ def test_a_shell_reference_is_not_a_credential(line: str) -> None:
     "token: `ghauth" + "abc123`",
     "token: `gh auth token` " + "abc123",
     "token: `$(cat key)`" + "abc123",
+    "password: `" + "hunter2 `",
+    "secret: `a b`" + "abc123",
+    # 程式碼段裡有空白不代表是指令:通關片語、把密碼帶在參數裡的指令照樣抓
+    "password: `correct horse " + "battery staple`",
+    "password: `mysql -u root -p" + "hunter2 db`",
 ])
 def test_a_literal_value_is_still_a_credential(line: str) -> None:
     from ai_config.safety import looks_like_secret

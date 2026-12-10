@@ -652,3 +652,113 @@ def test_a_tool_push_behind_the_remote_still_asks_for_a_pull(
 
     assert push.do_push("claude") == 1
     assert git(data_repo, "rev-list", "--count", "HEAD..origin/main") == "1"
+
+
+def _published_secret_note(repo: Path) -> Path:
+    """A note whose token line already went out (a waiver pushed it earlier)."""
+    tracked_memory(repo)
+    note = _write_secret_note(repo, "journal\n" + _token_line())
+    git(repo, "add", "memory")
+    git(repo, "commit", "-m", "waived")
+    git(repo, "push")
+    return note
+
+
+def test_a_line_already_on_the_remote_does_not_hold_the_note_again(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-10: a waived journal kept getting held each time a line was added to it."""
+    note = _published_secret_note(data_repo)
+    with note.open("a", encoding="utf-8") as handle:
+        handle.write("another plain line\n")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert autopush.held_notes() == []
+    assert push.do_push("memory") == 0
+    assert "another plain line" in git(data_repo, "show", f"origin/main:{SECRET_NOTE}")
+
+
+def test_a_published_line_copied_into_another_note_does_not_hold_it(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Journal consolidation copies lines into recent.md and archive.md."""
+    _published_secret_note(data_repo)
+    recent = data_repo / "memory/projects/o--r/journal/recent.md"
+    recent.write_text("# Recent\n" + _token_line(), encoding="utf-8")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory") == 0
+    assert "memory/projects/o--r/journal/recent.md" in git(
+        data_repo, "ls-tree", "-r", "--name-only", "origin/main"
+    )
+
+
+def test_a_new_token_line_in_a_published_note_is_still_held(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    note = _published_secret_note(data_repo)
+    with note.open("a", encoding="utf-8") as handle:
+        handle.write("OTHER_TOKEN=" + "zz9" * 6 + "\n")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert autopush.held_notes() == [SECRET_NOTE]
+    push.do_push("memory")
+    assert "OTHER_TOKEN" not in git(data_repo, "show", f"origin/main:{SECRET_NOTE}")
+
+
+@pytest.mark.parametrize(("published", "fresh"), [
+    # 比對到的那行只有開頭,值在下面幾行:那行早就在遠端,不代表新的值也是
+    ("-----BEGIN " + "PRIVATE KEY-----\nold\n", "-----BEGIN " + "PRIVATE KEY-----\nMIIfresh" + "Q" * 20 + "\n"),
+    ("token: |\n  old\n", "token: |\n  " + "fresh" + "9" * 12 + "\n"),
+    ('"token":\n  "old"\n', '"token":\n  "' + "fresh" + "9" * 12 + '"\n'),
+])
+def test_a_published_header_does_not_let_a_new_value_through(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, published: str, fresh: str,
+) -> None:
+    tracked_memory(data_repo)
+    old = data_repo / "memory/topics/old.md"
+    old.parent.mkdir(parents=True)
+    old.write_text(published, encoding="utf-8")
+    git(data_repo, "add", "memory")
+    git(data_repo, "commit", "-m", "old")
+    git(data_repo, "push")
+    _write_secret_note(data_repo, fresh)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert autopush.held_notes() == [SECRET_NOTE]
+    push.do_push("memory")
+    assert SECRET_NOTE not in git(data_repo, "ls-tree", "-r", "--name-only", "origin/main")
+
+
+def test_status_still_reports_a_credential_already_on_the_remote(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Holding back skips published lines; the audit in memory status does not."""
+    from ai_config import memory_index, memory_paths
+
+    _published_secret_note(data_repo)
+    monkeypatch.setattr(memory_paths, "SCRIPT_DIR", data_repo)
+
+    assert SECRET_NOTE.split("/", 1)[1] in memory_index.secret_notes()
+
+
+def test_a_published_value_restated_in_a_new_sentence_is_not_held(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-10: the next day's journal quoted the waived value in its own words and was held again."""
+    _published_secret_note(data_repo)
+    later = data_repo / "memory/projects/o--r/journal/today-2026-10-20.md"
+    later.write_text("昨天的誤判 (`" + _token_line().strip() + "`) 已放行\n", encoding="utf-8")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert autopush.held_notes() == []
+
+
+def test_a_longer_value_sharing_a_published_prefix_is_still_held(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _published_secret_note(data_repo)
+    later = data_repo / "memory/projects/o--r/journal/today-2026-10-20.md"
+    later.write_text(_token_line().strip() + "XYZ789\n", encoding="utf-8")
+
+    assert autopush.held_notes() == ["memory/projects/o--r/journal/today-2026-10-20.md"]
