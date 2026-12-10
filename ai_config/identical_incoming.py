@@ -175,6 +175,32 @@ def step_aside_identical(root: Path, upstream: str) -> StepAside:
     return done
 
 
+def ignored_files_overwritten(root: Path, upstream: str) -> "list[str] | None":
+    """Ignored local files a fast-forward to `upstream` would replace or delete.
+
+    git's fast-forward overwrites an ignored file without a word, and also
+    removes one where the incoming commit puts a directory, or the files
+    under an ignored directory where it puts a file (review, 2026-12-10).
+    A plain file the incoming commit writes with the same bytes and mode is
+    not a loss; a symlink on either side always is. None: git could not say.
+    """
+    ignored = _git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
+    incoming = _git(root, "diff", "-z", "--name-only", "--no-renames", "HEAD", upstream)
+    if not _ok(ignored) or not _ok(incoming):
+        return None
+    changed = {_text(path) for path in incoming.stdout.split(b"\0") if path}
+    # 遠端要放檔案的位置的上層目錄:本機在那裡有被忽略的檔案,目錄會被換成檔案或反過來
+    parents = {"/".join(path.split("/")[:depth]) for path in changed for depth in range(1, path.count("/") + 1)}
+    lost = []
+    for path in sorted(_text(item) for item in ignored.stdout.split(b"\0") if item):
+        ancestors = {"/".join(path.split("/")[:depth]) for depth in range(1, path.count("/") + 1)}
+        collides = path in parents or bool(ancestors & changed)
+        replaced = path in changed and _matches(root, path, _incoming_entry(root, upstream, path)) is None
+        if collides or replaced:
+            lost.append(path)
+    return lost
+
+
 def printable(path: str) -> str:
     """A path safe to print: control characters from a remote name are escaped."""
     return "".join(char if char.isprintable() else repr(char)[1:-1] for char in path)

@@ -161,6 +161,11 @@ def _agent_rule(entry: object, label: str) -> AgentRule:
         raise ValueError("缺 reason")
     if not isinstance(when_env, str):
         raise TypeError("when_env 要是字串")
+    # 空白或不合法的變數名永遠讀不到,規則會默默失效
+    if when_env and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", when_env):
+        raise ValueError(f"when_env 不是合法的環境變數名:{when_env!r}")
+    if when_env and kind is None:
+        raise ValueError("when_env 只能用在 subagent_type 規則")
     if kind is not None:
         if not isinstance(kind, str) or not kind:
             raise ValueError("subagent_type 要是非空字串")

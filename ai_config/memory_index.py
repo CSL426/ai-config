@@ -83,8 +83,7 @@ def secret_notes() -> list[str]:
             if path.relative_to(root).parts[0]
             not in (memory_paths.JOURNAL_DIR_NAME, ".git")
         ]
-    # 這裡是稽核:已經推上去的真金鑰也要報,所以看整份,不扣掉遠端已有的行
-    return sorted(path for path in synced if _file_has_secret(root / path))
+    return sorted(path for path in synced if carries_secret(root / path))
 
 
 def _synced_files(root: Path) -> "list[str] | None":
@@ -120,99 +119,9 @@ def carries_secret(path: Path) -> bool:
     if is_reparse_point(path) or not path.is_file():
         return False
     try:
-        data = path.read_bytes()
-    except OSError:
-        return False
-    # 用筆記所在的 repo 問,不靠全域的資料庫路徑
-    return unpublished_secret(data, path.parent)
-
-
-def _file_has_secret(path: Path) -> bool:
-    if is_reparse_point(path) or not path.is_file():
-        return False
-    try:
         return bool(SECRET_PATTERN.search(path.read_bytes()))
     except OSError:
         return False
-
-
-def unpublished_secret(data: bytes, repo: Path) -> bool:
-    """Whether data carries a credential-looking value the remote does not hold yet.
-
-    A key and value the upstream already has, in any file, was reviewed
-    and pushed once (a waiver, or a check from before): sending it again
-    exposes nothing new. Checked whole, a waived journal was held again
-    every time a line was added, again in recent.md and archive.md once
-    the journal was consolidated, and again when the next day's journal
-    quoted the same value in its own words (2026-12-10). The value must sit
-    on the matched line: a key header, `token: |` with the value below it,
-    a match that spans lines, or a repository git cannot search, is new.
-    """
-    units: set[bytes] = set()
-    for match in SECRET_PATTERN.finditer(data):
-        end = data.find(b"\n", match.start())
-        end = len(data) if end == -1 else end
-        matched = match.group(0)
-        if match.end() > end or matched.startswith(b"-----BEGIN"):
-            return True
-        if matched.rstrip()[-1:] in (b":", b"="):
-            value = _VALUE.match(data, match.end(), end)
-            if value is None:
-                return True
-            # 值算到哪:在行內程式碼裡就到收尾的反引號,否則到行尾。只算第一個詞時,
-            # `token=none 真值` 的真值跟著已推出的 none 一起出去(審查 2026-12-10)
-            line_start = data.rfind(b"\n", 0, match.start()) + 1
-            if data.count(b"`", line_start, match.start()) % 2:
-                close = data.find(b"`", match.end(), end)
-                stop = end if close == -1 else close
-            else:
-                stop = end
-            units.add(data[match.start():stop].rstrip())
-        else:
-            units.add(matched)
-    return bool(units) and not _all_published(sorted(units), repo)
-
-
-# key 後面同一行的值:引號包著的整段,或到空白、反引號為止的一個詞
-_VALUE = re.compile(rb"[ \t]*(?:\"[^\"\r\n]+\"|'[^'\r\n]+'|[^\s`\"'|>][^\s`]*)")
-# 值後面接著這些字元就表示值還沒完:已推出的 abc 不代表 abc123 也推出過
-_VALUE_GOES_ON = re.compile(rb"[A-Za-z0-9_+/=-]")
-
-
-def _all_published(units: "list[bytes]", repo: Path) -> bool:
-    """Whether the upstream holds every one of these units, each with nothing more after it."""
-    from .config import configured_remote_provider
-
-    # 只有推到 git 遠端時 @{upstream} 才是推送的目的地;Google Drive 另有自己的 head
-    if configured_remote_provider() != "git":
-        return False
-    try:
-        # 一次問完所有候選值;-F 照字面找,-h 只印內容行;:/ 從 repo 根目錄找
-        result = subprocess.run(
-            ["git", "-C", str(repo), "grep", "-F", "-h", "-I", "--no-color",
-             "-f", "-", "@{upstream}", "--", ":/"],
-            input=b"\n".join(units) + b"\n",
-            capture_output=True,
-            check=False,
-            timeout=60,
-            env={**os.environ, "LC_ALL": "C"},
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    if result.returncode != 0:
-        return False
-    found_lines = result.stdout.split(b"\n")
-    return all(_published_in(unit, found_lines) for unit in units)
-
-
-def _published_in(unit: bytes, lines: "list[bytes]") -> bool:
-    for found in lines:
-        at = found.find(unit)
-        while at != -1:
-            if not _VALUE_GOES_ON.match(found, at + len(unit)):
-                return True
-            at = found.find(unit, at + 1)
-    return False
 
 
 def git_changes() -> "list[str] | None":

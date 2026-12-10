@@ -20,7 +20,6 @@ from .commands.sync import (
 )
 from .config import configured_remote_provider
 from .console import log_error, log_info, log_warn
-from .memory_index import unpublished_secret
 from .memory_paths import INDEX_NAME
 from .paths import (
     ENTRYPOINT,
@@ -29,6 +28,8 @@ from .paths import (
     SCRIPT_DIR,
     WINDOWS_MODE,
 )
+from .safety import SECRET_PATTERN as _SECRET_PATTERN
+from .safety import is_reparse_point
 
 _ALLOW_SECRET_PATHS = False
 # 看過、確定是誤判的那幾份:只放行它們,同一次推送裡其他被判定的照樣處理
@@ -270,7 +271,7 @@ def _push_preflight(
     except ValueError:
         log_error("Could not determine whether the data repository is synchronized.")
         return None
-    if behind and not ahead and selected == [MEMORY_SCOPE] and not _caught_up:
+    if behind and not ahead and selected == [MEMORY_SCOPE] and not _caught_up and _incoming_only_memory():
         # 筆記不經 apply,其他機器推了 commit 就讓這台先跟上;以前每次都要人先 pull
         # 再推(2026-12-10 一則被放行的筆記推了四次)。重疊時 git 拒絕,照舊停下來
         log_info(f"Data repository is {behind} behind its upstream; catching up before the memory push")
@@ -297,6 +298,21 @@ def _push_preflight(
         log_info("Publish or resolve the existing commits before retrying")
         return None
     return _PushPreflight(ahead=ahead, has_changes=has_changes)
+
+
+def _incoming_only_memory() -> bool:
+    """Whether the commits waiting upstream change nothing outside the notebook.
+
+    A memory push catches up by itself only then: catching up on a tool's
+    settings moves the repository past what this machine has applied, which
+    is `pull`'s to do with someone watching.
+    """
+    incoming = _run_repo_git("diff", "-z", "--name-only", "--no-renames", "HEAD", "@{upstream}")
+    if incoming.returncode != 0:
+        return False
+    return all(
+        path.startswith(f"{MEMORY_SCOPE}/") for path in incoming.stdout.split("\0") if path
+    )
 
 
 def _paths_outside(paths: list[str], selected: list[str]) -> list[str]:
@@ -432,7 +448,7 @@ def _staged_secret_paths() -> "list[str] | None":
             )
             _git_failure("Scanning staged content", text_result)
             return None
-        if unpublished_secret(result.stdout, SCRIPT_DIR):
+        if _SECRET_PATTERN.search(result.stdout):
             matches.append(path)
     return matches
 
@@ -538,7 +554,7 @@ def _ahead_secret_paths(commits: list[str]) -> "list[str] | None":
                 )
                 _git_failure(f"Scanning local commit {commit[:12]}", text_result)
                 return None
-            if unpublished_secret(result.stdout, SCRIPT_DIR):
+            if _SECRET_PATTERN.search(result.stdout):
                 matches.add(path)
     return sorted(matches)
 
@@ -845,15 +861,12 @@ def _place_reviewed(paths: "frozenset[str]") -> "frozenset[str] | None":
             from .memory_hooks import _from_msys_path
 
             text = _from_msys_path(text) or text
-        relative: str | None
-        if os.path.isabs(text):
-            try:
-                relative = Path(os.path.realpath(text)).relative_to(repo).as_posix()
-            except ValueError:
-                relative = None
-        else:
-            parts = [part for part in text.replace("\\", "/").split("/") if part not in ("", ".")]
-            relative = None if ".." in parts else "/".join(parts)
+        # 相對路徑和絕對路徑走同一套:都先解開連結,再看落在哪裡
+        candidate = Path(text) if os.path.isabs(text) else SCRIPT_DIR / text.replace("\\", "/")
+        try:
+            relative: str | None = Path(os.path.realpath(candidate)).relative_to(repo).as_posix()
+        except ValueError:
+            relative = None
         if relative is None or not relative.startswith(f"{MEMORY_SCOPE}/"):
             log_error(
                 f"--allow-secret-path {raw}: not a note in the data repository's "
@@ -864,11 +877,14 @@ def _place_reviewed(paths: "frozenset[str]") -> "frozenset[str] | None":
                 "or by its path under ~/.claude/shared-memory"
             )
             return None
-        if not os.path.lexists(SCRIPT_DIR / relative) and not _run_repo_git(
-            "ls-files", "--", f":(literal){relative}"
-        ).stdout.strip():
-            # 放行要指向一份看得到、讀過的筆記;先放行一個還不存在的名字等於預先簽名
-            log_error(f"--allow-secret-path {raw}: no such note; push cancelled.")
+        # 放行要指向一份看得到、讀過的筆記:目錄、連結、還不存在的名字都不算
+        if candidate.is_symlink() or is_reparse_point(candidate) or not candidate.is_file():
+            log_error(f"--allow-secret-path {raw}: no such note (a regular file); push cancelled.")
+            return None
+        ignored = _run_repo_git("check-ignore", "-q", "--", relative)
+        if ignored.returncode != 1:
+            # 0 是被忽略(不會同步,不必放行);其他是 git 答不出來,寧可停下
+            log_error(f"--allow-secret-path {raw}: not a note that syncs; push cancelled.")
             return None
         placed.add(relative)
     return frozenset(placed)

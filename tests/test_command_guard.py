@@ -495,3 +495,19 @@ def test_a_refused_type_is_not_told_to_change_its_model(
 
     assert _run(monkeypatch, tmp_path, payload) == 2
     assert "加上 model" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("rule", [
+    {"name": "bad-env", "subagent_type": "^codex:", "when_env": "   ", "reason": "r"},
+    {"name": "desc-env", "description": "review", "require_model": ["opus"], "when_env": "X", "reason": "r"},
+])
+def test_when_env_is_validated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], rule: dict,
+) -> None:
+    """Third review round: a blank when_env disabled the rule, one on a description rule was dropped."""
+    _write_rules(tmp_path, {"agent_rules": [rule]})
+    payload = {"tool_name": "Agent", "cwd": str(tmp_path),
+               "tool_input": {"description": "review", "subagent_type": "codex:x"}}
+
+    assert _run(monkeypatch, tmp_path, payload) == 0
+    assert rule["name"] in json.loads(capsys.readouterr().out)["systemMessage"]
