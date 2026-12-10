@@ -499,6 +499,7 @@ def test_a_refused_type_is_not_told_to_change_its_model(
 
 @pytest.mark.parametrize("rule", [
     {"name": "bad-env", "subagent_type": "^codex:", "when_env": "   ", "reason": "r"},
+    {"name": "empty-env", "subagent_type": "^codex:", "when_env": "", "reason": "r"},
     {"name": "desc-env", "description": "review", "require_model": ["opus"], "when_env": "X", "reason": "r"},
 ])
 def test_when_env_is_validated(

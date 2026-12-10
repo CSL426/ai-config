@@ -146,15 +146,21 @@ def do_sync(tool: str) -> int:
     return 0
 
 
-def fast_forward_to_upstream(behind: int) -> bool:
+def fast_forward_to_upstream(behind: int, target: "str | None" = None) -> bool:
     """Fast-forward the data repository to its fetched upstream; False leaves it as it was.
 
     git refuses when the incoming commits touch a file changed here, and the
     local change stays untouched; untracked files identical to incoming ones
     step aside first and come back if the merge is refused.
     """
-    # 同一個 commit 比對、也同一個 commit 合併:中途有人 fetch 也不會比錯對象
-    target = _run_repo_git("rev-parse", "--verify", "@{upstream}").stdout.strip()
+    # 同一個 commit 比對、也同一個 commit 合併:中途有人 fetch 也不會比錯對象。
+    # 呼叫端已經對某個 commit 做過判斷,就傳那個進來
+    if target is None:
+        resolved = _run_repo_git("rev-parse", "--verify", "@{upstream}")
+        if resolved.returncode != 0 or not resolved.stdout.strip():
+            _git_failure("Reading the upstream commit", resolved)
+            return False
+        target = resolved.stdout.strip()
     clobbered = ignored_files_overwritten(SCRIPT_DIR, target)
     if clobbered is None or clobbered:
         if clobbered:
@@ -168,7 +174,8 @@ def fast_forward_to_upstream(behind: int) -> bool:
     aside = step_aside_identical(SCRIPT_DIR, target)
     merged = False
     try:
-        fast_forward = _run_repo_git("merge", "--ff-only", target)
+        # 最後一道由 git 自己守:被忽略的檔案一律不覆寫,上面的清單只是先講清楚是哪些
+        fast_forward = _run_repo_git("merge", "--ff-only", "--no-overwrite-ignore", target)
         merged = fast_forward.returncode == 0
     except (OSError, subprocess.SubprocessError) as exc:
         log_error(f"Fast-forwarding repository updates failed: {exc}")
