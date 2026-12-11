@@ -465,3 +465,37 @@ def test_herdr_is_never_installed(tools) -> None:
 
     assert [s.name for s in autoupdate.last_run()["steps"]] == ["acg"]
     assert not any(call[0] == "herdr" for call in fake.calls)
+
+
+def test_herdr_update_refreshes_integrations_when_upgraded(
+    tools, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import herdr
+
+    refreshed: list[str] = []
+    monkeypatch.setattr(
+        herdr, "refresh_integrations",
+        lambda binary=None: (refreshed.append(str(binary)), (2, True))[1],
+    )
+
+    tools({"herdr": ["0.9.3", "0.9.4"], "acg": ["1.0.122"]})
+    assert autoupdate.run() == 0
+    assert refreshed == ["/opt/herdr/bin/herdr"]
+    step = autoupdate.last_run()["steps"][0]
+    assert step.ok and not step.warn
+    assert "0.9.3 → 0.9.4" in step.line()
+    assert "2" in step.line()
+
+    # Already up to date -> no refresh
+    refreshed.clear()
+    tools({"herdr": ["0.9.4"], "acg": ["1.0.122"]})
+    assert autoupdate.run() == 0
+    assert refreshed == []
+
+    # Integration refresh failure -> marked as warning (needs attention)
+    monkeypatch.setattr(herdr, "refresh_integrations", lambda binary=None: (1, False))
+    tools({"herdr": ["0.9.4", "0.9.5"], "acg": ["1.0.122"]})
+    assert autoupdate.run() == 0
+    step = autoupdate.last_run()["steps"][0]
+    assert step.ok and step.warn
+    assert step in autoupdate.failures()[1]

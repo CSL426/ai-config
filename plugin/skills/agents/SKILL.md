@@ -39,7 +39,7 @@ acg agents restart <窗格>
 - 重試前若窗格裡的 agent 停在確認畫面、正在忙或還在啟動，就不再打字；herdr 沒回應不算 agent 已離開。
 - 從確認身分到接回驗證都握著這一格的鎖，這段期間對同一格的 `acg msg`、`agents send`、交接清空、換帳號都會被拒絕。
 - 每晚的 `--stale` 只在剩下的時間夠一格最壞情況時才開始重開下一格，不會在 `/exit` 與接回之間被砍掉。
-- 沒有 `/proc` 的系統（原生 Windows）不重開：確認不了行程、帳號與遠端控制。
+- 沒有 `/proc` 的系統（macOS、原生 Windows）不重開：確認不了行程、帳號與遠端控制；`--stale` 會警告並回非 0 結束碼，不會誤報「沒有需要重開」。
 - 若要在每晚自動更新後自動重開舊版窗格，使用者可開啟 `acg autoupdate restart-sessions enable`（預設關閉）。
 
 ## herdr 裡的 Claude 自動開 Remote Control
@@ -86,7 +86,7 @@ acg agents rc disable
 1. 自己先開好 worktree：修改給 `git worktree add -b <分支> .worktree/<名稱> <base>`，審查給唯讀副本
    `git worktree add --detach .worktree/<名稱> <base>`。不要讓小弟改共用分支的 worktree。
 2. 在老大的 herdr 窗格內執行 `acg agents spawn <codex|agy|claude> --name "<任務名稱>" --cwd .worktree/<名稱> --brief <交辦檔>`。
-   簡短任務也可以用 `--prompt <文字>`。同分頁有閒置且沒有待辦的小弟時，CLI 會先列出來讓你選沿用。每頁約 4～6 格，
+   簡短任務也可以用 `--prompt <文字>`。同分頁有閒置、非舊版且沒有待辦的小弟時，CLI 會先列出來讓你選沿用。每頁約 4～6 格，
    已有 5 格時會在同 workspace 開新分頁。任務標籤最多 12 字；省略 `--name` 時 `--brief` 取交辦檔檔名。啟動失敗會關閉剛建立的窗格。
 3. 沿用的小弟用 `acg msg send <窗格> "讀交辦檔 <路徑> 照做，做完用 acg msg send <老大窗格> 回報"`。直接在空白輸入框送字用
    `acg agents send <窗格> "<文字>"`。遇到 Codex 的 Hooks need review 請使用者審查，不要代按。
@@ -141,6 +141,6 @@ acg agents tidy --dry-run
 acg agents tidy --yes
 ```
 
-前兩個指令只預覽。若只想處理最近 N 小時沒有寫入的對話，加 `--older-than-hours N`。加 `--yes` 才會跨本機 Codex home 封存從暫存目錄或已移除的 `.worktree/<名稱>` 啟動的對話。正在使用的 thread 會略過，每個 ID 最多封存一次。需要 Codex 0.174 以上，可用原封存帳號的 `codex unarchive <id>` 還原。
+前兩個指令只預覽。若只想處理最近 N 小時沒有寫入的對話，加 `--older-than-hours N`。加 `--yes` 才會跨本機 Codex home 封存從暫存目錄或已移除的 `.worktree/<名稱>` 啟動的對話。正在使用的 thread 會略過，每個 ID 最多封存一次。需要 `/proc`（沒有 `/proc` 的平台會在每晚排程自動略過）與 Codex 0.174 以上，可用原封存帳號的 `codex unarchive <id>` 還原。
 
 引數：`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

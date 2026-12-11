@@ -108,8 +108,11 @@ class Apply:
         return self.new_config is not None and self.old_config != self.new_config
 
 
-def discover() -> Herdr | None:
-    executable = shutil.which("herdr")
+def discover(executable: "str | None" = None) -> Herdr | None:
+    if executable is None:
+        executable = shutil.which("herdr")
+    elif not Path(executable).is_file():
+        executable = shutil.which(executable)
     if executable is None:
         return None
     executable = os.path.abspath(executable)
@@ -590,9 +593,16 @@ def finish(change: Apply) -> bool:
             else:
                 log_info("Herdr plugin enable/disable requires a running Herdr server")
                 ok = False
-    all_codex_homes = _codex_homes() if any(item.tool == "codex" for item in change.integrations) else []
+    if not _apply_integrations(change.herdr, change.integrations):
+        ok = False
+    return ok
+
+
+def _apply_integrations(herdr: Herdr, integrations: tuple[IntegrationStatus, ...]) -> bool:
+    ok = True
+    all_codex_homes = _codex_homes() if any(item.tool == "codex" for item in integrations) else []
     codex_updated: list[Path] = []
-    for item in change.integrations:
+    for item in integrations:
         try:
             _preflight_integration(item, all_codex_homes)
         except (OSError, RuntimeError, ValueError) as exc:
@@ -601,7 +611,7 @@ def finish(change: Apply) -> bool:
             continue
         env = _integration_env(item.codex_home)
         if _run_action(
-            change.herdr, f"integration {item.label} install",
+            herdr, f"integration {item.label} install",
             "integration", "install", item.target, timeout=60, env=env,
         ):
             verb = "Updated" if item.state == "outdated" else "Installed"
@@ -611,5 +621,24 @@ def finish(change: Apply) -> bool:
         else:
             ok = False
     if codex_updated:
-        _approve_codex_integrations(change.herdr, codex_updated)
+        _approve_codex_integrations(herdr, codex_updated)
     return ok
+
+
+def refresh_integrations(binary: "str | None" = None) -> tuple[int, bool]:
+    """Install or update outdated Herdr agent integrations for installed tools.
+
+    Returns `(count, ok)` where `count` is how many pending integrations were
+    attempted. Touches only agent integrations, never `config.toml` or plugins.
+    """
+    try:
+        herdr = discover(binary)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        log_warn(f"Herdr integration refresh skipped: {exc}")
+        return 0, False
+    if herdr is None:
+        return 0, True
+    pending = tuple(item for item in integration_statuses(herdr) if item.needs_install)
+    if not pending:
+        return 0, True
+    return len(pending), _apply_integrations(herdr, pending)

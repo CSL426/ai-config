@@ -564,7 +564,8 @@ def test_codex_handoff_and_rename_are_not_scheduled_without_proc(
 
     with pytest.raises(pane_driver.PaneError):
         handoff_restart.schedule("t")
-    assert session_naming.schedule("worker") == ""
+    with pytest.raises(pane_driver.PaneError, match="/proc"):
+        session_naming.schedule("worker")
 
 
 def test_rename_renames_the_pane_under_the_lock(
