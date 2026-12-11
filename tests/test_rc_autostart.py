@@ -201,6 +201,25 @@ def test_maybe_schedule_skips_non_claude_pane_and_busy_schedule(
         pane_driver.release_schedule("w1:p3")
 
 
+def test_rc_attempt_key_changes_after_herdr_restore_without_pid(isolated, fake, monkeypatch):
+    rc_autostart.set_enabled(True, isolated)
+    pane = fake.add("w1:p5", kind="claude", real="sess-1", session="sess-1")
+    monkeypatch.setenv("HERDR_PANE_ID", pane.id)
+    monkeypatch.setattr(rc_autostart.pane_agents, "pane_pid", lambda *args: None)
+    monkeypatch.setattr(rc_autostart.pane_agents, "_is_proc_available", lambda root: False)
+    monkeypatch.setattr(rc_autostart.session_naming, "record_of", lambda session: {})
+    monkeypatch.setattr(pane_driver, "spawn_detached", lambda args, target: target)
+    payload = {"session_id": pane.real}
+
+    assert rc_autostart.maybe_schedule(payload, data_dir=isolated) == pane.id
+    pane_driver.release_schedule(pane.id)
+    assert rc_autostart.maybe_schedule(payload, data_dir=isolated) == ""
+
+    pane.terminal = "restored-terminal"
+    assert rc_autostart.maybe_schedule(payload, data_dir=isolated) == pane.id
+    pane_driver.release_schedule(pane.id)
+
+
 def test_memory_hooks_triggers_rc_autostart_only_on_session_start(
     isolated: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

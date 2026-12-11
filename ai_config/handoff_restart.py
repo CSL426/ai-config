@@ -85,10 +85,15 @@ def schedule(thread: str = "") -> str:
         # Codex 的對話只認 CODEX_THREAD_ID:herdr 的值可能是別格的,背景程序之後讀到的也可能已換過
         if not codex_thread:
             raise RestartError(f"讀不到窗格 {pane} 這段 Codex 對話的 id;請自己 /new 再接手")
-        # 背景程序要用 /status 確認對話,那需要窗格裡的 Codex 行程:沒有 /proc 就現在拒絕
+        # 背景程序要用 /status 確認對話,那需要窗格裡的 Codex 行程
         if pane_agents.pane_pid(pane, kind) is None:
-            raise RestartError(f"找不到窗格 {pane} 的 Codex 行程(沒有 /proc 的系統不支援);請自己 /new 再接手")
+            raise RestartError(f"找不到窗格 {pane} 的 Codex 行程;請自己 /new 再接手")
         session = codex_thread.lower()
+    elif kind == pane_agents.AGY and not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+        raise RestartError(
+            f"沒有 /proc 無法讀取窗格 {pane} 的 Antigravity 即時對話鎖（presence lock），"
+            f"清空後無法確認新對話；請自己 {kind.new_command} 再接手"
+        )
     else:
         session = _session(agent, pane)
     if not session:
@@ -158,8 +163,14 @@ def report_failure(command: str, message: str, notify: bool = True) -> None:
 def identity(pane: str, agent: dict, kind: pane_agents.Kind) -> "tuple[str, int | None]":
     """(conversation, pid) the pane holds now; Codex is read with `/status`, which types.
 
-    Without /proc, Claude and agy fall back to herdr's value; Codex is refused.
+    Without /proc, Claude uses its session record / herdr value and Codex uses
+    herdr's foreground pid + `/status`; Antigravity requires `/proc` for its
+    live presence lock.
     """
+    if kind == pane_agents.AGY and not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+        raise RestartError(
+            f"沒有 /proc 無法讀取窗格 {pane} 的 Antigravity 即時對話鎖（presence lock），無法確認新對話"
+        )
     pid = pane_agents.pane_pid(pane, kind)
     if kind == pane_agents.CODEX:
         if pid is None:

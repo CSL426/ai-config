@@ -160,7 +160,20 @@ def maybe_schedule(value: dict, *, data_dir: "Path | None" = None) -> str:
         return ""
     if agent is None or agent.get("agent") != pane_agents.CLAUDE.name:
         return ""
-    instance = f"pid:{pid}" if pid is not None else f"session:{session_id}"
+    if pid is not None:
+        instance = f"pid:{pid}"
+    else:
+        terminal = str(agent.get("terminal_id") or "").strip()
+        if not terminal:
+            with contextlib.suppress(pane_driver.PaneError):
+                terminal = str(pane_driver.pane_info(pane).get("terminal_id") or "").strip()
+        source = str(value.get("source") or "").strip()
+        if terminal:
+            instance = f"terminal:{terminal}:session:{session_id}"
+        elif source:
+            instance = f"session:{session_id}:source:{source}"
+        else:
+            instance = f"session:{session_id}"
     if _already_attempted(pane, instance):
         return ""
     try:

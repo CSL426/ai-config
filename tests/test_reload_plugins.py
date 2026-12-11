@@ -322,7 +322,9 @@ def test_reload_plugins_without_proc_reloads_claude_and_skips_codex_and_agy(
     by_pane = {o.pane: o for o in outcomes}
     assert by_pane["w1:p1"].status == "reloaded"
     assert fake.typed_lines("w1:p1") == ["/reload-plugins"]
-    assert by_pane["w1:p2"].status == "skipped" and "/proc" in by_pane["w1:p2"].detail
+    # 跨平台行程資訊之後，沒有 /proc 時會說缺的是哪一樣(Codex 的帳號環境、agy 的 presence lock)
+    assert by_pane["w1:p2"].status == "skipped"
+    assert "CODEX_HOME" in by_pane["w1:p2"].detail or "/proc" in by_pane["w1:p2"].detail
     assert by_pane["w1:p2"].kind == "codex"
     assert by_pane["w1:p3"].status == "skipped" and "/proc" in by_pane["w1:p3"].detail
     assert by_pane["w1:p3"].kind == "agy"

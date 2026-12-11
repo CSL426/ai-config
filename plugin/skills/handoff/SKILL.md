@@ -98,7 +98,7 @@ acg memory handoff write "<名稱>" "<內容>"
 acg memory handoff restart "<名稱>"
 ```
 
-Claude Code 若 session 已有名稱可省略線名（`acg memory handoff restart`）；Codex 與 Antigravity 必須指定工作線名稱。它會在這一輪結束後
+Claude Code 若 session 已有名稱可省略線名（`acg memory handoff restart`）；Codex 與 Antigravity 必須指定工作線名稱（Antigravity 在沒有 `/proc` 的 macOS／原生 Windows 上讀不到即時 presence lock，排程時會直接拒絕並請使用者自行 `/clear`）。它會在這一輪結束後
 自己送清空指令（Claude／Antigravity 用 `/clear`，Codex 用 `/new`；窗格跑的是舊版時改成結束舊程式、用新版開全新的對話。`claude --resume` 只換程式不清 context，不能拿來代替清空），等新對話開啟後再接手（Claude 打 `/acg:pickup`，Codex／Antigravity 送出 `acg memory handoff claim "<名稱>"` 的指示）；接手的那一輪照 pickup 的規則先跟使用者確認接手點才動工。
 告訴使用者這一輪結束後會自動清空並接手；輸入框有他打到一半的字就不會動作。
 不要執行 restart 的情況：使用者要把這條線交給**別的** session 或別台機器(清空後這格會把線搶回來);

@@ -219,6 +219,16 @@ def test_close_rejects_an_unowned_or_recreated_terminal(herdr):
     assert not any(call[:2] == ("pane", "close") for call in herdr.calls)
 
 
+def test_close_accepts_restored_terminal_with_original_managed_name(herdr):
+    helpers.spawn("claude", prompt="task")
+    start = next(call for call in herdr.calls if call[:2] == ("agent", "start"))
+    row = herdr.rows[HELPER]
+    row.update(terminal_id="restored-terminal", name=start[2])
+
+    assert helpers.close(HELPER) == f"已關閉 {HELPER}"
+    assert not helpers._state_path(HELPER).exists()
+
+
 @pytest.mark.parametrize("running_elsewhere", [False, True])
 def test_close_archives_verified_codex_only_after_pane_closes(herdr, tmp_path, monkeypatch, running_elsewhere):
     helpers.spawn("codex", prompt="task")

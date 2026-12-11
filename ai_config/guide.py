@@ -485,9 +485,14 @@ the verified resume, so `acg msg`, `agents send`, a handoff restart or an
 account switch for that pane is refused meanwhile. `--stale` starts a pane
 only while the rest of the run's time budget covers its worst case, so the
 nightly timeout never stops a restart between `/exit` and the resume.
-Without `/proc` (macOS, native Windows) panes are not restarted: the process, its
-account and its remote-control state cannot be confirmed, and `--stale` warns
-and exits non-zero instead of claiming nothing is stale.
+Without `/proc` (macOS and native Windows), staleness still uses herdr's
+foreground process info plus native executable paths (`QueryFullProcessImageNameW`
+on Windows, `/bin/ps` on macOS). Claude panes can still restart in place when
+herdr confirms the foreground process and a separate shell and
+`~/.claude/sessions/<pid>.json` is readable; Codex (missing
+`CODEX_HOME`/`CODEX_SQLITE_HOME`) and Antigravity (missing live presence lock)
+are skipped with the specific missing reason rather than refusing the whole
+platform.
 
 `{entrypoint} agents rc [status|enable|disable]` controls automatic Remote
 Control for Claude Code inside herdr panes (off by default). The preference is
@@ -612,10 +617,11 @@ was on or `agents rc` is enabled; Codex on the same `CODEX_HOME`), restores
 the pane name and, for a thread-less Claude pickup, the session name with
 `/rename`, then picks up; if the new binary does not come up it resumes the old
 conversation and reports, leaving the thread unclaimed. `claude --resume`
-applies an update but keeps the context, so it never replaces this. It refuses
-outside herdr, for unsupported agents, when Codex/Antigravity omits a thread
-name, when Codex's own thread id (`CODEX_THREAD_ID`) or its process (no
-`/proc`, native Windows) cannot be found, and when no thread is waiting; a Codex pane is confirmed with `/status` to still hold that
+applies an update but keeps the context, so it never replaces this. It refuses outside herdr, for unsupported agents, when Codex/Antigravity omits
+a thread name, when Codex's own thread id (`CODEX_THREAD_ID`) or foreground
+process cannot be found, when Antigravity runs without `/proc` (macOS and
+native Windows, where its live presence lock cannot be read), and when no
+thread is waiting; a Codex pane is confirmed with `/status` to still hold that
 thread before `/new`. When it cannot go on it types nothing
 more and leaves a line in acg's hook log. One restart runs per pane at a time,
 the thread is checked again right before clearing, and each command waits
@@ -798,7 +804,9 @@ only when no herdr pane's cwd is inside it; remove helper worktrees this way,
 not with a bare `git worktree remove` (a pane left in a deleted directory
 breaks its hooks and cannot be restored after a reboot).
 
-`{entrypoint} agents close <pane>` closes an acg-created helper pane. It uses
+`{entrypoint} agents close <pane>` closes an acg-created helper pane (matching
+either the recorded `terminal_id` or, after a herdr restore, the helper's
+managed `helper-<hash>` agent name). It uses
 the rollout header and pane working directory to verify the Codex thread
 before archiving with the helper's Codex home and SQLite settings.
 Wait for its work to finish before closing it, and check pane working
@@ -812,7 +820,8 @@ an account with quota in the keepalive records. It reads the thread with
 old Codex to exit, preserves the SQLite home, and checks the resumed session
 ID. If anything fails after the old Codex has exited and the pane is back at
 a bare shell, it resumes the same thread under the original account. Without
-`/proc` (native Windows) it refuses.
+`/proc` (macOS and native Windows), it refuses because the running Codex
+process's `CODEX_HOME` and `CODEX_SQLITE_HOME` cannot be read.
 
 ### Archiving disposable Codex threads
 

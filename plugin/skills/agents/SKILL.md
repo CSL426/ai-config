@@ -42,7 +42,7 @@ acg agents restart <窗格>
 - 重試前若窗格裡的 agent 停在確認畫面、正在忙或還在啟動，就不再打字；herdr 沒回應不算 agent 已離開。
 - 從確認身分到接回驗證都握著這一格的鎖，這段期間對同一格的 `acg msg`、`agents send`、交接清空、換帳號都會被拒絕。
 - 每晚的 `--stale` 只在剩下的時間夠一格最壞情況時才開始重開下一格，不會在 `/exit` 與接回之間被砍掉。
-- 沒有 `/proc` 的系統（macOS、原生 Windows）不重開：確認不了行程、帳號與遠端控制；`--stale` 會警告並回非 0 結束碼，不會誤報「沒有需要重開」。
+- 沒有 `/proc` 的系統（macOS、原生 Windows）改由 herdr 前景行程資訊與原生執行檔查詢判斷舊版；Claude 只要 herdr 能確認前景行程與獨立 shell、且讀得到 `~/.claude/sessions/<pid>.json`，仍可安全重開；Codex（讀不到 `CODEX_HOME`／`CODEX_SQLITE_HOME`）與 Antigravity（讀不到即時 presence lock）則會明確說明缺的資訊並略過。
 - 若要在每晚自動更新後自動重開舊版窗格，使用者可開啟 `acg autoupdate restart-sessions enable`（預設關閉）。
 
 ## 重新載入閒置窗格的 plugin
@@ -111,7 +111,7 @@ acg agents rc disable
 3. 沿用的小弟用 `acg msg send <窗格> "讀交辦檔 <路徑> 照做，做完用 acg msg send <老大窗格> 回報"`。直接在空白輸入框送字用
    `acg agents send <窗格> "<文字>"`。遇到 Codex 的 Hooks need review 請使用者審查，不要代按。
 4. 跟使用者說交給誰、交辦在哪、預計回來什麼，然後繼續別的事。不要輪詢；小弟會用 `acg msg send` 回報到你的窗格。
-5. 做完用 `acg agents close <窗格>` 關掉 acg 開的窗格（可驗證的 Codex thread 會一併封存），用
+5. 做完用 `acg agents close <窗格>` 關掉 acg 開的窗格（herdr 重開恢復後若 `terminal_id` 變動，會改用幫手專屬的 `helper-<hash>` 名稱確認擁有權；可驗證的 Codex thread 會一併封存），用
    `acg agents remove-worktree <worktree>` 刪 worktree（它會先確認沒有窗格停在裡面；不要直接 `git worktree remove`）。
 
 ### 交辦檔怎麼寫
@@ -151,7 +151,7 @@ acg agents rc disable
 - 不在 herdr 裡時，在副本或 worktree 目錄跑 `agy -p "$(cat <交辦檔>)" --print-timeout 900s > <回報檔> 2>&1`。
 - agy 也能選 Claude 模型，但額度很少；需要多一位審查者時才用。
 
-Codex 顯示額度用完且本機有另一個帳號時，用 `acg agents switch-account <窗格>`。它依 keepalive 的用量紀錄選帳號，`/exit` 前先用 `/status` 確認 thread，等舊的 Codex 離開並比對它印出的 id，在同一窗格接回原 thread，再確認 ID。舊的 Codex 離開後任何一步失敗、窗格又回到空 shell 時，會用原帳號把同一段對話接回。沒有 `/proc` 的系統不換帳號。
+Codex 顯示額度用完且本機有另一個帳號時，用 `acg agents switch-account <窗格>`。它依 keepalive 的用量紀錄選帳號，`/exit` 前先用 `/status` 確認 thread，等舊的 Codex 離開並比對它印出的 id，在同一窗格接回原 thread，再確認 ID。舊的 Codex 離開後任何一步失敗、窗格又回到空 shell 時，會用原帳號把同一段對話接回。沒有 `/proc` 的系統（macOS、原生 Windows）讀不到 Codex 行程的 `CODEX_HOME`／`CODEX_SQLITE_HOME`，不換帳號。
 
 ## 封存拋棄式 Codex 對話
 
