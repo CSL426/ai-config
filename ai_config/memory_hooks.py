@@ -328,6 +328,25 @@ def _announce_failed_agent_restarts(value: dict) -> None:
     )
 
 
+def _announce_stale_agent(value: dict) -> None:
+    """Tell a session in a herdr pane that its own Claude is not the installed one.
+
+    A fresh process is never old; this speaks after `/clear`, a compact or a
+    resume in a process that outlived an update.
+    """
+    if value.get("hook_event_name") != "SessionStart":
+        return
+    from . import pane_agents, session_notices
+
+    try:
+        line = session_notices.stale_line(pane_agents.CLAUDE)
+    except (OSError, RuntimeError, ValueError):
+        # 只是提醒,失敗不能擋住日誌入口的修復
+        return
+    if line:
+        print(line)
+
+
 def _rc_autostart(value: dict, data_dir: Path) -> None:
     """In a herdr pane without Remote Control, schedule `/remote-control` when enabled."""
     if value.get("hook_event_name") != "SessionStart":
@@ -339,11 +358,23 @@ def _rc_autostart(value: dict, data_dir: Path) -> None:
         rc_autostart.maybe_schedule(value, data_dir=data_dir)
 
 
+# 跟工具無關的開場提醒:Claude 的 hook 跑這份,Codex 與 Antigravity 經 __agent-notices 跑同一份
+SESSION_NOTICES = (
+    _announce_failed_autopush,
+    _announce_held_notes,
+    _announce_failed_autoupdate,
+    _announce_failed_agent_restarts,
+    _announce_failed_repos,
+    _announce_reset_credits,
+)
+
+
 def run(args: list[str]) -> int:
     """Hook entry point: no transcript reads or provider updates.
 
     It prints only to report a failed nightly memory push, tool update,
-    agent restart, or repo sync at session start.
+    agent restart, or repo sync at session start, or that this session's
+    own pane runs a binary other than the installed one.
     """
     from .locking import apply_lock
 
@@ -356,12 +387,9 @@ def run(args: list[str]) -> int:
         value = json.loads(payload)
         if not isinstance(value, dict) or not isinstance(value.get("cwd"), str):
             return 0
-        _announce_failed_autopush(value)
-        _announce_held_notes(value)
-        _announce_failed_autoupdate(value)
-        _announce_failed_agent_restarts(value)
-        _announce_failed_repos(value)
-        _announce_reset_credits(value)
+        for notice in SESSION_NOTICES:
+            notice(value)
+        _announce_stale_agent(value)
         _session_name(value)
         _rc_autostart(value, Path(args[0]))
         root = Path(value["cwd"])

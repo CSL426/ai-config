@@ -34,6 +34,8 @@ onSync(({ managementBlocked }) => {
   // 這一步跟著每晚的更新跑:沒排更新時勾了也不會發生
   $<HTMLInputElement>("#restart-sessions-toggle").disabled = managementBlocked || state.memoryLoading
     || !state.memoryInfo?.autoupdate?.installed;
+  $<HTMLInputElement>("#remote-control-toggle").disabled = managementBlocked || state.memoryLoading
+    || !state.memoryInfo?.remote_control;
   $<HTMLButtonElement>("#automation-open").disabled = managementBlocked;
   $<HTMLButtonElement>("#automation-refresh").disabled = managementBlocked || state.memoryLoading;
 });
@@ -223,6 +225,17 @@ function autoupdateLine(step: AutoupdateStep): string {
     + (kept ? `（${kept} 個舊執行檔使用中，下次再清）` : "");
 }
 
+const REMOTE_CONTROL_HINT = "herdr 重開機恢復的 Claude 窗格不會帶 --rc，手機 app 就看不到；開了之後新窗格會自動送 /remote-control，重開窗格時也帶 --rc。設定存在資料庫，上傳後其他機器也一樣。";
+
+function renderRemoteControl(info: MemoryInfo): void {
+  const rc = info.remote_control;
+  $<HTMLInputElement>("#remote-control-toggle").checked = rc?.enabled === true;
+  // 送 /remote-control 的是 SessionStart hook;這台沒裝,開了也只有重開窗格時帶 --rc
+  $("#remote-control-hint").textContent = rc?.enabled && !rc.hook
+    ? "這台還沒裝 Claude 的 SessionStart hook（啟用記憶就會裝），新開的窗格不會自動送 /remote-control；重開窗格時照樣帶 --rc。"
+    : REMOTE_CONTROL_HINT;
+}
+
 function renderAutoupdate(info: MemoryInfo): void {
   const state = info.autoupdate ?? { installed: false, time: "", last_run: "", steps: [] };
   $<HTMLInputElement>("#autoupdate-toggle").checked = state.installed;
@@ -311,6 +324,27 @@ async function configureRestartSessions(wanted: boolean): Promise<void> {
 
 $<HTMLInputElement>("#restart-sessions-toggle").addEventListener("change", (event) => {
   void configureRestartSessions((event.currentTarget as HTMLInputElement).checked);
+});
+
+async function configureRemoteControl(wanted: boolean): Promise<void> {
+  const bridge = api();
+  const toggle = $<HTMLInputElement>("#remote-control-toggle");
+  const previous = state.memoryInfo?.remote_control?.enabled === true;
+  if (!bridge || state.running || state.pendingPreview) {
+    toggle.checked = previous;
+    return;
+  }
+  const result = await perform(wanted ? "自動開 Remote Control" : "不自動開 Remote Control", async () => {
+    const response = await bridge.set_remote_control(wanted);
+    if (response.code === 0) await refreshMemory();
+    return response;
+  }, false);
+  if (!result || result.code !== 0) toggle.checked = previous;
+  if (result) feedback(notice, result.output, result.code !== 0);
+}
+
+$<HTMLInputElement>("#remote-control-toggle").addEventListener("change", (event) => {
+  void configureRemoteControl((event.currentTarget as HTMLInputElement).checked);
 });
 
 async function configureHandoffReminder(enabled: boolean): Promise<void> {
@@ -445,6 +479,7 @@ $<HTMLButtonElement>("#autopush-slot-save").addEventListener("click", async () =
 onMemoryInfo((info) => {
   renderAutopush(info);
   renderAutoupdate(info);
+  renderRemoteControl(info);
   renderKeepalive(info);
   renderHandoffReminder(info);
   renderRememberHosts(info);

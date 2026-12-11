@@ -72,6 +72,7 @@ export async function boot(page: Page, replies: Record<string, Reply[]> = {}, co
       set_autopush_slot: success,
       set_autoupdate: success,
       set_restart_sessions: success,
+      set_remote_control: success,
       set_keepalive: success,
       memory_info: {
         ...success, data_root: "/tmp/data/memory", shared_path: "/tmp/shared-memory",

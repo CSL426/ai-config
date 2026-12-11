@@ -19,6 +19,9 @@ acg agents list
 唯讀，不對任何窗格打字。會列出每個支援窗格的：窗格 id、窗格名稱（pane label）、種類、
 session id（讀不到顯示 `-`）、執行中版本、已安裝版本、是否舊版（`yes`／`no`／`?`）與狀態。
 
+窗格裡的 session 自己也會知道:Linux 上每次 SessionStart(`/clear`、壓縮、resume)若這格跑的不是裝好的那版,
+hook 會說一行,建議 `acg agents restart <窗格>` 或交接後重開;判斷不了就不說。收到時轉告使用者,不要自己重開。
+
 ## 安全重開舊版或指定窗格
 
 先用 `--dry-run` 確認會動哪些窗格與重開指令，獲得使用者確認後再實際執行：
@@ -50,7 +53,7 @@ acg agents rc enable
 acg agents rc disable
 ```
 
-預設關閉；設定存在資料 repo 的 `claude/remote-control.json`（`remote_control: always`，不改動 Claude 執行中的 `~/.claude.json`），可用 `acg push claude` 同步到其他機器。開啟後：
+預設關閉；設定存在資料 repo 的 `claude/remote-control.json`（`remote_control: always`，不改動 Claude 執行中的 `~/.claude.json`），可用 `acg push claude` 同步到其他機器。桌面 app 的自動化頁也有同一個開關。開啟後：
 
 - Claude 在 herdr 窗格啟動或被 herdr 重開機接回時，若 `~/.claude/sessions/<pid>.json` 沒有 `bridgeSessionId`，`SessionStart` hook（需已裝 `memory-entry` hook）會用背景排程等這一輪結束、輸入框空白後對自己窗格送 `/remote-control`（每個窗格實例最多排一次），並確認畫面出現 `remote-control is active`，沒出現則寫入 hook log 與送出 herdr 通知。
 - `acg agents restart` 重開 Claude 窗格時一律帶 `--rc`（不只原本已有 `bridgeSessionId` 的窗格）。

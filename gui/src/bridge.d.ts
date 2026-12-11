@@ -86,6 +86,8 @@ export interface MemoryInfo extends RunResult {
     installed: boolean; time: string; last_run: string; tidy?: boolean; restart_sessions?: boolean;
     steps: { name: string; before: string; after: string; ok: boolean; note: string; freed?: number; kept?: number; warn?: boolean }[];
   };
+  /** `agents rc`:herdr 裡的 Claude 自動開 Remote Control;hook 是這台有沒有裝 SessionStart hook。 */
+  remote_control?: { enabled: boolean; hook: boolean };
   keepalive: {
     installed: boolean; times: string[]; model: string;
     ccs: string; recent: string[];
@@ -252,6 +254,7 @@ interface AcgApi {
   set_autopush_slot(clock: string): Promise<OperationResult>;
   set_autoupdate(wanted: boolean): Promise<OperationResult>;
   set_restart_sessions(wanted: boolean): Promise<OperationResult>;
+  set_remote_control(wanted: boolean): Promise<OperationResult>;
   set_keepalive(wanted: boolean, times?: string[], tool?: string): Promise<OperationResult>;
   open_memory_location(locationToken: string): Promise<OperationResult>;
   preview_memory(action: MemoryAction, projectToken?: string): Promise<ChangePreview>;

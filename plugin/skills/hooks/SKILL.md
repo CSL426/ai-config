@@ -17,6 +17,9 @@ allowed-tools: Bash(acg hooks:*), Bash(ai-config hooks:*), Bash(acg apply:*), Ba
 - **共用 hook**:在 Claude Code 寫一次,`apply` 時也寫進 Codex(每個 CODEX_HOME 的
   `hooks.json`)與 Antigravity(`~/.gemini/config/hooks.json` 的 `acg-<名稱>`)。列表會說
   哪個工具收不到、為什麼。
+- 記憶開著(有 memory-entry)時,`apply` 另外替 Codex 與 Antigravity 裝 acg 自己的開場提醒
+  (`acg-notices-codex`、`acg-notices-agy`,不在列表裡,定義也不能取這兩個名字):Claude 開場聽到的
+  夜間失敗提醒與「這格跑的是舊版」,它們也聽得到。窗格改名同步與 context 提醒仍只在 Claude。
 
 ## 分享
 
