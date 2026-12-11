@@ -189,9 +189,15 @@ def _idle_helpers(panes: list[dict], caller: dict, kind: str) -> list[dict]:
         agent = _record(_result("agent", "get", pane_id), "agent")
         if agent.get("agent") != kind or agent.get("agent_status") != "idle":
             continue
-        session = pane_agents.session_id(agent, pane_agents.pane_pid(pane_id, kind))
-        name = agent.get("name")
-        if any(note.author == session or note.session_name == name for note in open_notes):
+        pid = pane_agents.pane_pid(pane_id, kind)
+        if pane_agents.pane_stale(kind, pid) is True:
+            continue
+        session = pane_agents.session_id(agent, pid)
+        name = str(agent.get("name") or "").strip()
+        if any(
+            (session and note.author == session) or (name and note.session_name == name)
+            for note in open_notes
+        ):
             continue
         if pane_agents.input_empty(_screen(pane_id, ansi=True), kind):
             available.append(pane)

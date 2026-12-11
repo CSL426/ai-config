@@ -25,7 +25,7 @@ acg 跟的是哪個管道由 `acg update channel` 決定(每台各自設定):預
 升成正式版的版本;`preview` 每個新版一發就拿。新版一律先以預覽版(prerelease)發布，每天由
 GitHub 的排程把放了一週的那版升成正式版，並刪掉最新 20 版以外的 release(標籤保留)。
 
-有裝 herdr 的機器也會更新 herdr(acg 從不安裝它)。但 `herdr update` 會重開 server、中斷窗格裡的
+有裝 herdr 的機器也會更新 herdr(acg 從不安裝它)，成功升版後會自動重整已安裝工具的 herdr integration。但 `herdr update` 會重開 server、中斷窗格裡的
 agent,所以只要有 herdr session 在跑就不更新;這時若真的有新版,會標 ⚠ 請使用者方便時自己跑
 `herdr update`。用 Homebrew、mise、Nix 裝的 herdr 交給那些套件管理員。每台機器各自設定,只影響這台。
 
@@ -54,9 +54,9 @@ Codex 自己不清舊版:獨立安裝版與 app-server daemon 每升一版就在
 
 若使用者希望每晚更新工具後自動重開本機 herdr 裡跑著舊版的 idle 窗格，可透過
 `acg autoupdate restart-sessions enable|disable|status` 開關（預設關閉；開啟時會在每晚
-`autoupdate` 完成後接著跑 `acg agents restart --stale`，細節見 `/acg:agents`）。一樣不要替使用者自行開啟。
+`autoupdate` 完成後接著跑 `acg agents restart --stale`，細節見 `/acg:agents`；在沒有 `/proc` 的 macOS／原生 Windows 上無法判斷舊版，會警告並在排程結果裡記為 ⚠ 需要注意）。一樣不要替使用者自行開啟。
 
-夜間自動更新後，預設會封存最後活動超過 24 小時的拋棄式 Codex thread；在用的 thread 會略過。
+夜間自動更新後，預設會封存最後活動超過 24 小時的拋棄式 Codex thread；在用的 thread 會略過（沒有 `/proc` 的 macOS／原生 Windows 會記成「這個平台不支援」並自動略過，不算失敗）。
 筆數顯示在 `acg autoupdate status`。用 `acg autoupdate tidy disable` 關閉、
 `acg autoupdate tidy enable` 恢復，或 `acg autoupdate tidy status` 查詢。手動 `autoupdate run` 只更新工具。
 

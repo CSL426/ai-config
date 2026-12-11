@@ -213,3 +213,22 @@ def test_rename_now_supports_codex_and_agy_panes(fake: pane_fake.FakeHerdr) -> N
     session_naming.rename_now("w1:p9", "conv-3", "reviewer")
     assert fake.typed_lines("w1:p9") == []
     assert agy.name == "reviewer"
+
+
+def test_codex_handoff_name_without_proc_reports_proc_reason(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ai_config import pane_agents
+    from ai_config.commands import memory_handoff
+
+    fake.add("w1:p2", kind="codex", status="working", real=CODEX_ID)
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:p2")
+    monkeypatch.setenv("CODEX_THREAD_ID", CODEX_ID)
+    monkeypatch.setattr(pane_agents, "resolve_codex_pane", lambda thread, fallback_pane="": "w1:p2")
+    monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: False)
+    monkeypatch.setattr(pane_agents, "pane_pid", lambda *a, **k: None)
+
+    assert memory_handoff._handoff(["name", "worker"]) == 1
+    captured = capsys.readouterr()
+    assert "/proc" in captured.err
+    assert "不在 herdr 窗格裡" not in captured.out + captured.err

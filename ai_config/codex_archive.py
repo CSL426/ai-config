@@ -261,7 +261,7 @@ def _panes() -> Iterator[dict]:
 
 
 def _processes() -> Iterator[Path]:
-    if not pane_agents.PROC_ROOT.is_dir():
+    if not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
         return
     for proc in _proc_entries():
         comm, args = _proc_identity(proc)
@@ -277,7 +277,7 @@ def _processes() -> Iterator[Path]:
 
 
 def _require_process_inventory() -> None:
-    if not pane_agents.PROC_ROOT.is_dir():
+    if not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
         raise RuntimeError("無法讀取 /proc，無法確認哪些 Codex thread 正在使用")
 
 

@@ -91,18 +91,37 @@ def run(stale_hours: float) -> int:
 
         code = autoupdate.run(scheduled=True)
         if autoupdate.restart_sessions_enabled():
-            code = max(
-                code,
-                _run_installed(
-                    ["agents", "restart", "--stale"], _RESTART_TIMEOUT, "重開舊版 agent 窗格",
-                ),
-            )
+            code = max(code, _run_restart_sessions())
     if enabled("autopush"):
         code = max(code, _push_with_installed_acg(stale_hours))
     if enabled("repos"):
         # 放最後:遠端卡住也拖不到記憶上傳
         code = max(code, _run_installed(["repos", "sync"], _REPOS_TIMEOUT, "repo 同步"))
     return code
+
+
+def _run_restart_sessions() -> int:
+    from . import autoupdate
+
+    label = "重開舊版 agent 窗格"
+    code = _run_installed(["agents", "restart", "--stale"], _RESTART_TIMEOUT, label)
+    if code == 2:
+        autoupdate.record_step(autoupdate.Step(
+            label, ok=True, warn=True,
+            note=(
+                "這個平台無法判斷窗格是否為舊版，未自動重開"
+                f"（可用 {paths.ENTRYPOINT} autoupdate restart-sessions disable 關閉）"
+            ),
+        ))
+        return 0
+    if code != 0:
+        autoupdate.record_step(autoupdate.Step(
+            label, ok=False,
+            note=f"自動重開舊版窗格失敗（結束碼 {code}）",
+        ))
+        return code
+    autoupdate.record_step(autoupdate.Step(label, ok=True, note="已完成"))
+    return 0
 
 
 def _push_with_installed_acg(stale_hours: float) -> int:

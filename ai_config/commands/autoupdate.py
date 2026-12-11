@@ -67,8 +67,12 @@ def _run_restart_sessions(args: list) -> int:
         log_error(_RESTART_SESSIONS_USAGE.format(entry=ENTRYPOINT))
         return 1
     if sub == "enable":
+        from .. import pane_agents
+
         autoupdate.set_restart_sessions(True)
         log_success("已啟用：每晚自動更新完成後會執行 acg agents restart --stale")
+        if not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+            log_warn("提醒：這個平台沒有 /proc，每晚排程無法判斷窗格是否為舊版或自動重開")
         if not autoupdate.status()["installed"]:
             log_info(f"提醒：目前尚未啟用每晚自動更新（{ENTRYPOINT} autoupdate enable [時]）")
         return 0
@@ -99,6 +103,11 @@ def _run_tidy(args: list) -> int:
         return 0
     if args in (["enable"], ["disable"]):
         autoupdate.set_tidy(args[0] == "enable")
+        if args == ["enable"]:
+            from .. import pane_agents
+
+            if not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+                log_warn("提醒：這個平台沒有 /proc，夜間 Codex 封存執行時會自動略過")
     elif args not in ([], ["status"]):
         log_error(usage)
         return 1

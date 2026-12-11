@@ -189,10 +189,12 @@ def test_the_opportunistic_push_still_covers_a_machine_without_autopush(
 def test_night_runs_tidy_after_update_before_push_and_records_partial_success(
     machine: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
 ) -> None:
+    from ai_config import pane_agents
     from ai_config.commands.autoupdate import run_autoupdate
 
     autopush.enable(4)
     autoupdate.enable()
+    monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: True)
     monkeypatch.setattr(locking, "BACKUP_BASE", machine / "backup")
     order = []
     binary = machine / "bin" / "codex"
@@ -235,3 +237,24 @@ def test_night_runs_tidy_after_update_before_push_and_records_partial_success(
     order.clear()
     assert run_autoupdate(["run"]) == 0
     assert order == ["claude", "codex", "agy", "acg"]
+
+
+def test_nightly_tidy_skips_without_proc_instead_of_failing(
+    machine: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import codex_archive, pane_agents
+
+    missing_proc = machine / "no-proc"
+    monkeypatch.setattr(pane_agents, "PROC_ROOT", missing_proc)
+    monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: root.is_dir())
+    # Confirm direct codex_archive.tidy still fails closed without /proc
+    with pytest.raises(RuntimeError, match="/proc"):
+        codex_archive.tidy(dry_run=True)
+
+    monkeypatch.setattr(autoupdate, "_binary", lambda tool: str(machine / "bin" / "codex") if tool == "codex" else None)
+    monkeypatch.setattr(autoupdate, "_run", lambda *a, **k: pytest.fail("should skip without spawning agents tidy"))
+
+    step = autoupdate._tidy_codex()
+    assert step.ok is True
+    assert step.warn is False
+    assert "這個平台不支援" in step.note

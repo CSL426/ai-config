@@ -3,7 +3,7 @@
 import argparse
 import unicodedata
 
-from .. import agents_restart, codex_archive, hooks, rc_autostart
+from .. import agents_restart, codex_archive, hooks, pane_agents, rc_autostart
 from ..console import HELP_FLAGS, forced, log_error, log_info, log_success, log_warn
 from ..paths import ENTRYPOINT
 
@@ -119,10 +119,19 @@ def _run_restart(args: list[str]) -> int:
     if stale_only:
         items = agents_restart.list_pane_agents()
         if items is None:
+            if not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+                log_warn("這個平台沒有 /proc，無法判斷窗格是否為舊版，也沒有重開任何窗格")
+                return 2
             log_error("無法讀取本機 herdr（herdr 未安裝或 server 未啟動）")
             return 1
         targets = [item.pane for item in items if item.stale is True]
         if not targets:
+            if not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+                log_warn("這個平台沒有 /proc，無法判斷窗格是否為舊版，也沒有重開任何窗格")
+                return 2
+            if items and all(item.stale is None for item in items):
+                log_warn("所有窗格都無法判斷是否為舊版（版本與執行檔皆讀不到），沒有重開任何窗格")
+                return 2
             log_info("沒有需要重開的舊版 agent 窗格")
             return 0
 

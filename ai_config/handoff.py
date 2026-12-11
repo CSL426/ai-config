@@ -103,6 +103,30 @@ def session_id() -> str:
     return found.strip() if isinstance(found, str) else ""
 
 
+def conversation_id() -> str:
+    """Current conversation id across Claude, Codex, and Antigravity, or "".
+
+    Matches the identity `memory handoff claim` checks for self-claim
+    detection: Claude's session id first, then Codex's lowercased
+    `CODEX_THREAD_ID`/`CODEX_SESSION_ID`, then the herdr pane's Claude/agy
+    session id (never herdr's value for Codex, which can belong to another pane).
+    """
+    from . import pane_agents
+
+    me = session_id()
+    if me:
+        return me
+    codex = pane_agents.codex_env_session().lower()
+    if codex:
+        return codex
+    pane = os.environ.get("HERDR_PANE_ID", "").strip()
+    if not pane:
+        return ""
+    from .handoff_restart import _agent, _session
+
+    return _session(_agent(pane), pane)
+
+
 def _session_record() -> dict:
     """What Claude Code keeps about this session in sessions/<pid>.json.
 
@@ -372,7 +396,7 @@ def write(
         thread=thread.strip(),
         project=home_project(cwd),
         state=OPEN,
-        author=session_id() or (existing.author if existing else ""),
+        author=conversation_id() or (existing.author if existing else ""),
         claimed_by="",
         session_name=session_name() or (existing.session_name if existing else ""),
         claimed_name="",
@@ -412,7 +436,7 @@ def _taken_by_someone_else(note: "Handoff | None") -> "TypeGuard[Handoff]":
     """
     if note is None or note.state != DONE or not (note.claimed_by or note.claimed_name):
         return False
-    mine_id, mine_name = session_id(), session_name()
+    mine_id, mine_name = conversation_id(), session_name()
     if note.claimed_by and note.claimed_by == mine_id:
         return False
     return not (note.claimed_name and note.claimed_name == mine_name)
@@ -477,6 +501,8 @@ def others_left_by_this_session(note: Handoff) -> list[Handoff]:
 
     Only the same project: those are what a pickup here takes together.
     """
+    if not note.author:
+        return []
     return [
         other for other in load_all(note.project)
         if other.state != DONE and other.author == note.author
@@ -499,7 +525,7 @@ def written_by_this_session(
     /clear starts a new session id while keeping the session name. A match on
     author == current session id means pickup was run before clearing.
     """
-    me = session_id() if current is None else current.strip()
+    me = conversation_id() if current is None else current.strip()
     if not me:
         return False
     return any(note.state != DONE and note.author == me for note in notes)
@@ -519,7 +545,7 @@ def claim(name: str) -> Handoff:
             raise ValueError(f"這條線已經被 {who} 接走了:{name}")
         raise ValueError(f"這則交接已結束:{name}")
     note.state = DONE
-    note.claimed_by = session_id()
+    note.claimed_by = conversation_id()
     note.claimed_name = session_name()
     note.updated = _now()
     _write_text_atomic(note.path, _render(note))

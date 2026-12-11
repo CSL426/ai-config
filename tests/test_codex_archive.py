@@ -37,6 +37,7 @@ def fake_codex(monkeypatch, tmp_path):
     proc = tmp_path / "proc"
     proc.mkdir()
     monkeypatch.setattr(archive.pane_agents, "PROC_ROOT", proc)
+    monkeypatch.setattr(archive.pane_agents, "_is_proc_available", lambda root: root.is_dir())
     binary = tmp_path / "bin" / "codex.cmd"
     monkeypatch.setattr(archive, "codex_binary", lambda: str(binary))
     monkeypatch.setattr(archive.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)

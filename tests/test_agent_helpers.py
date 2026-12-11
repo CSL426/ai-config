@@ -371,3 +371,40 @@ def test_remove_worktree_force_survives_the_global_flag_strip(monkeypatch, tmp_p
     finally:
         console.set_force(False)
     assert seen == {"force": True}
+
+
+def test_idle_helpers_do_not_match_empty_author_or_empty_name(herdr, monkeypatch):
+    herdr.rows["w1:p3"] = pane("w1:p3", kind="codex")
+    herdr.screens["w1:p3"] = "› "
+    monkeypatch.setattr(helpers.handoff, "load_all", lambda: [
+        SimpleNamespace(state=helpers.handoff.OPEN, author="", session_name=""),
+    ])
+
+    listing = helpers.spawn("codex", prompt="task")
+    assert "w1:p3" in listing
+    assert not any(call[:2] in {("pane", "split"), ("agent", "start")} for call in herdr.calls)
+
+
+def test_idle_helpers_skip_stale_helpers(herdr, monkeypatch):
+    herdr.rows[HELPER] = pane(HELPER, kind="codex")
+    herdr.rows["w1:p3"] = pane("w1:p3", kind="codex")
+    herdr.screens.update({HELPER: "› ", "w1:p3": "› "})
+    pids = {HELPER: 101, "w1:p3": 202}
+    monkeypatch.setattr(helpers.pane_agents, "pane_pid", lambda p, k: pids.get(p))
+    monkeypatch.setattr(helpers.pane_agents, "pane_stale", lambda k, pid: pid == 101)
+
+    listing = helpers.spawn("codex", prompt="task")
+    assert "w1:p3" in listing
+    assert HELPER not in listing
+
+    # When the only idle helper is stale, spawn a fresh one instead of reusing it.
+    del herdr.rows["w1:p3"]
+    herdr.calls.clear()
+    # Clean HELPER so FakeHerdr can allocate a fresh pane id if needed
+    herdr.rows["w1:p4"] = herdr.rows.pop(HELPER)
+    herdr.rows["w1:p4"]["pane_id"] = "w1:p4"
+    herdr.screens["w1:p4"] = "› "
+    pids["w1:p4"] = 101
+    result = helpers.spawn("codex", prompt="task")
+    assert "w1:p4" not in result
+    assert any(call[:2] == ("agent", "start") for call in herdr.calls)

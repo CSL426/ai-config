@@ -371,7 +371,9 @@ this machine take every new release; a preview that cannot be listed falls
 back to stable, and an update never downgrades on its own. herdr, when installed
 (acg never installs it), is updated with `herdr update` only while no herdr
 session is running, because that command restarts the server and ends the
-agents in its panes; with one running and a newer version out
+agents in its panes; when `herdr update` succeeds and installs a newer version,
+acg automatically refreshes herdr's agent integrations for the installed tools.
+With a session running and a newer version out
 (`herdr.dev/latest.json`), the step is marked ⚠ for the user to update by hand.
 A herdr from Homebrew, mise or Nix is left to that package manager. A tool that is not
 installed is skipped; a Codex installed through npm is reported, not updated,
@@ -401,10 +403,15 @@ run. A run where everything succeeds without a warning clears it.
 
 `{entrypoint} autoupdate restart-sessions enable|disable|status` (off by
 default) controls whether the nightly update automatically runs
-`{entrypoint} agents restart --stale` right after updating the CLIs.
+`{entrypoint} agents restart --stale` right after updating the CLIs. On
+platforms without `/proc` (macOS, native Windows), `restart-sessions enable`
+warns and the nightly step records a ⚠ warning in the schedule result rather
+than silently reporting nothing to restart.
 
 When nightly updates are enabled, the newly installed acg also runs
-`agents tidy --yes --older-than-hours 24` by default, before the memory push.
+`agents tidy --yes --older-than-hours 24` by default, before the memory push
+(on platforms without `/proc`, such as macOS and native Windows, the nightly
+step is skipped and recorded as unsupported rather than failing).
 Used threads and disposable threads written to within the past 24 hours
 are left alone. `autoupdate status` and the desktop app show the archive
 count in the nightly run results. `autoupdate tidy disable` turns off the
@@ -445,8 +452,9 @@ the verified resume, so `acg msg`, `agents send`, a handoff restart or an
 account switch for that pane is refused meanwhile. `--stale` starts a pane
 only while the rest of the run's time budget covers its worst case, so the
 nightly timeout never stops a restart between `/exit` and the resume.
-Without `/proc` (native Windows) panes are not restarted: the process, its
-account and its remote-control state cannot be confirmed.
+Without `/proc` (macOS, native Windows) panes are not restarted: the process, its
+account and its remote-control state cannot be confirmed, and `--stale` warns
+and exits non-zero instead of claiming nothing is stale.
 
 `{entrypoint} agents rc [status|enable|disable]` controls automatic Remote
 Control for Claude Code inside herdr panes (off by default). The preference is
@@ -580,8 +588,9 @@ tells an unnamed interactive Claude session on its first prompt when no
 other live session in the same project has a name (it is probably the
 long-running one), and on its tenth prompt otherwise. `handoff name <name>`
 names it: in a herdr pane it types `/rename <name>` once the turn has ended
-(same checks as `restart`) and gives the pane the same name; elsewhere it
-says what to type. The same hook gives a herdr pane the session's name
+(same checks as `restart`; Codex without `/proc` reports that `/proc` is
+unavailable instead of claiming it is outside herdr) and gives the pane the same
+name; elsewhere it says what to type. The same hook gives a herdr pane the session's name
 whenever the two differ.
 Inside a Claude session a thread belongs to the project the session was
 started in (read from Claude Code's session record), not the directory its
@@ -712,8 +721,8 @@ turn says why, e.g. the account's usage limit.
 From the lead's pane, use `{entrypoint} agents spawn <claude|codex|agy>`
 with `--name <task>`, `--cwd <directory>`, and `--brief <file>` or
 `--prompt <text>`. Write a self-contained brief and give each implementing
-helper its own `.worktree/` directory. The CLI offers idle helpers in the
-same tab first. If there is no available helper, it splits a new pane or,
+helper its own `.worktree/` directory. The CLI offers idle, up-to-date helpers
+in the same tab first (skipping stale helpers and panes holding open handoffs). If there is no available helper, it splits a new pane or,
 when the tab already holds five panes, opens a tab in the same workspace.
 The initial prompt tells the helper who recruited it and where to send its
 report using `{entrypoint} msg send <lead pane>`. If herdr cannot pass the

@@ -209,20 +209,45 @@ def schedule(name: str) -> str:
     from . import handoff_restart as hr
     from . import pane_driver
 
+    codex_thread = pane_agents.codex_env_session()
     pane = pane_driver.self_pane()
     if not pane:
+        if codex_thread and os.environ.get("HERDR_PANE_ID", "").strip():
+            raise hr.RestartError(
+                "無法確認目前 Codex 對話所在的 herdr 窗格(有多個 Codex 共用背景程序),"
+                f"沒辦法自動改名;請使用者自己打:/rename {name}"
+            )
         return ""
     agent = hr._agent(pane)
     kind = pane_agents.get_kind(str(agent.get("agent") or ""))
+    if kind is None:
+        return ""
     if kind == pane_agents.CODEX:
         # Codex 只認 CODEX_THREAD_ID;herdr 給的值可能是別格的對話。
-        # 背景程序要用 /status 確認,沒有窗格裡的行程(沒有 /proc)就不排
-        has_process = pane_agents.pane_pid(pane, pane_agents.CODEX) is not None
-        session = pane_agents.codex_env_session().lower() if has_process else ""
+        # 背景程序要用 /status 確認,沒有 /proc 或找不到窗格行程就不能排
+        if not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+            raise hr.RestartError(
+                f"這台沒有 /proc,無法確認窗格 {pane} 的 Codex 行程,"
+                f"沒辦法自動改名;請使用者自己打:/rename {name}"
+            )
+        if not codex_thread:
+            raise hr.RestartError(
+                f"讀不到窗格 {pane} 這段 Codex 對話的 id,"
+                f"沒辦法自動改名;請使用者自己打:/rename {name}"
+            )
+        if pane_agents.pane_pid(pane, pane_agents.CODEX) is None:
+            raise hr.RestartError(
+                f"找不到窗格 {pane} 的 Codex 行程,"
+                f"沒辦法自動改名;請使用者自己打:/rename {name}"
+            )
+        session = codex_thread.lower()
     else:
-        session = hr._session(agent, pane) if kind is not None else ""
-    if kind is None or not session:
-        return ""
+        session = hr._session(agent, pane)
+        if not session:
+            raise hr.RestartError(
+                f"herdr 讀不到窗格 {pane} 的 {kind.name} session,"
+                f"沒辦法自動改名;請使用者自己打:/rename {name}"
+            )
     pane_driver.claim_schedule(pane)
     return pane_driver.spawn_detached([COMMAND, pane, session, name], pane)
 
