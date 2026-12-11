@@ -60,6 +60,14 @@ def _status() -> int:
         for name in state.index_dangling:
             print(f"  {memory_paths.TOPICS_NAME}/{name}")
 
+    if state.conflict_copies:
+        log_warn(
+            f"有 {len(state.conflict_copies)} 份同步時無法自動合併的筆記衝突副本,"
+            "原檔是遠端的版本;把需要的內容併回原檔後刪掉副本再推送:"
+        )
+        for name in state.conflict_copies:
+            print(f"  {name}")
+
     if state.secret_notes:
         log_error(
             f"有 {len(state.secret_notes)} 則會同步的筆記像是含有憑證;"

@@ -333,8 +333,9 @@ positive pushed with `memory push --allow-secret-path <path> --yes`, which waive
 check for that reviewed note only (`<path>` is `memory/...` as the notice
 names it, or the note's absolute path, the `~/.claude/shared-memory` link
 included; a path outside the notebook stops the push), unlike `--allow-secrets`, which waives it
-for the whole push). A memory push behind its remote catches up first; a
-fast-forward that would overwrite an ignored local file is refused. Obvious placeholder values (`unused`, `dummy`, `example`, `placeholder`,
+for the whole push). A memory push behind its remote catches up first,
+merging notes both sides changed; a fast-forward that would overwrite an
+ignored local file is refused. Obvious placeholder values (`unused`, `dummy`, `example`, `placeholder`,
 `redacted`; not `none`, `changeme` or `***`, which can be real) and
 `<short placeholders>` are not credentials; an agent that finds another
 placeholder rewrites it as `<...>` instead of asking for a waiver, and leaves
@@ -345,8 +346,9 @@ would leave it out anyway, so it is not a change waiting to be pushed.
 A push nobody confirms (the schedule, or `--yes`) prints the files and the
 diffstat but not the diff itself, which would only copy the notebook into the
 nightly log. An agent's shell has no terminal, so a confirmation it reaches
-counts as no; the cancel then says to re-run with `--yes`, which an agent
-running `memory push` or `push` for the user needs.
+counts as no; the cancel then says (in Chinese, like the rest of the push
+output) to re-run with `--yes`, which an agent running `memory push` or
+`push` for the user needs.
 
 An unattended push that fails is remembered with its reason and the files
 involved, until a later push succeeds or nothing is left to push. `memory
@@ -1016,14 +1018,28 @@ agy. Codex's own AGENTS.md also receives the block; an existing link to
 Claude's rules is preserved. The notebook has a global
 layer (`MEMORY.md`, `topics/`) and a per-project layer under
 `projects/<owner--repo>/`, keyed by the project's `origin` URL so the key is
-the same on every machine. Save with `{entrypoint} memory push`. `pull` only refuses when the remote
-changed a file that also has unsaved edits here, and says which. An unsaved
+the same on every machine. Save with `{entrypoint} memory push`. An unsaved
 edit that already matches what the remote brings (two machines archiving
-the same handoff, line endings aside) steps aside by itself, in `pull` and
-in the nightly catch-up alike. Edits that really differ cannot be pushed
-first either, since push refuses a branch that is behind: commit them in
-the data repo and `git pull --rebase`. Pull updates the notebook
-immediately; tool settings and skills still require apply.
+the same handoff, line endings aside) steps aside by itself. An unsaved
+note the remote also changed is merged into it with git's union merge, in
+`pull`, the memory push's catch-up and the nightly catch-up alike: both
+sides' lines are kept (a line both rewrote differently appears twice, never
+lost), line endings follow this machine, and the result stays an unsaved
+edit for the next memory push to review. The local bytes are journaled in
+`.git/acg-note-merge` first, so an interrupted run is finished by the next
+sync. A note union cannot merge (the remote deleted or moved it, binary, or
+not markdown, since a unioned TOML or JSON breaks) keeps the remote's version
+in place and this machine's is saved next to it as
+`<name>.conflict-<host>-<YYYYMMDD>.md`; the next push uploads it and every
+session start lists it until a person merges it into the original and
+deletes the copy. Copies are not index drift and not handoffs. The union
+attribute is set in the data repo's `.git/info/attributes`
+(`memory/**/*.md merge=union`), never committed, so it also applies when
+committed notes are rebased. `pull` still refuses when the remote changed a
+tool's settings that have unsaved edits here, and says which: push refuses
+a branch that is behind, so commit them in the data repo and
+`git pull --rebase`. Pull updates the notebook immediately; tool settings
+and skills still require apply.
 `{entrypoint} memory disable` removes the
 link and blocks but keeps the notes.
 

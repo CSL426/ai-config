@@ -630,18 +630,19 @@ def test_a_memory_push_behind_the_remote_fast_forwards_first(
     assert git(data_repo, "show", "origin/main:memory/MEMORY.md") == "# Notes\n- local"
 
 
-def test_a_memory_push_behind_on_the_same_note_keeps_the_local_change(
+def test_a_memory_push_behind_on_the_same_note_merges_both_sides(
     data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
+    """It used to stop here and ask for a pull, which refused the same overlap."""
     root = tracked_memory(data_repo)
     _remote_commit(data_repo, tmp_path, "memory/MEMORY.md", "# Notes\n- remote\n")
     (root / "MEMORY.md").write_text("# Notes\n- local\n", encoding="utf-8")
     patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
 
-    assert push.do_push("memory") == 1
+    assert push.do_push("memory") == 0
 
-    assert (root / "MEMORY.md").read_text(encoding="utf-8") == "# Notes\n- local\n"
-    assert git(data_repo, "rev-list", "--count", "HEAD..origin/main") == "1"
+    pushed = git(data_repo, "show", "origin/main:memory/MEMORY.md")
+    assert "- local" in pushed and "- remote" in pushed
 
 
 def test_a_tool_push_behind_the_remote_still_asks_for_a_pull(

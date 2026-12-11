@@ -240,6 +240,25 @@ def _announce_held_notes(value: dict) -> None:
     )
 
 
+def _announce_conflict_copies(value: dict) -> None:
+    """Notes sync could not merge wait next to the original until a person does."""
+    if value.get("hook_event_name") != "SessionStart":
+        return
+    from .note_merge import conflict_copies
+
+    copies = conflict_copies()
+    if not copies:
+        return
+    shown = "、".join(copies[:3])
+    more = f" 等 {len(copies)} 份" if len(copies) > 3 else ""
+    print(
+        f"acg:共用記憶有同步時無法自動合併的筆記衝突副本({shown}{more})。"
+        "原檔是遠端的版本,副本是某台機器當時的版本,兩邊的內容都還在。"
+        "請告訴使用者;把副本裡需要的內容併回原檔(原檔已不在就看是否該保留成新筆記)後刪掉副本,"
+        "再執行 acg memory push,這則提醒就不會再出現。"
+    )
+
+
 def _announce_failed_autoupdate(value: dict) -> None:
     """Same for the daily update: a tool left behind is silent otherwise."""
     if value.get("hook_event_name") != "SessionStart":
@@ -362,6 +381,7 @@ def _rc_autostart(value: dict, data_dir: Path) -> None:
 SESSION_NOTICES = (
     _announce_failed_autopush,
     _announce_held_notes,
+    _announce_conflict_copies,
     _announce_failed_autoupdate,
     _announce_failed_agent_restarts,
     _announce_failed_repos,

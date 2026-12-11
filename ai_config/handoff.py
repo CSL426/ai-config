@@ -24,6 +24,7 @@ from .memory_paths import (
     _read_text,
     _write_text_atomic,
     assert_plain_path,
+    is_conflict_copy,
     memory_dir,
     project_key,
 )
@@ -315,7 +316,8 @@ def load_all(project: str = "") -> list[Handoff]:
         return []
     notes = []
     for path in sorted(root.glob("*.md")):
-        if is_reparse_point(path) or not path.is_file():
+        # 衝突副本不是一條線:等人併回原本那份,開場提醒會列出來
+        if is_reparse_point(path) or not path.is_file() or is_conflict_copy(path.name):
             continue
         try:
             note = _parse(path)

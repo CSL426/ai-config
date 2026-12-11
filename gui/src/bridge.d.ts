@@ -73,6 +73,8 @@ export interface MemoryInfo extends RunResult {
   index_unlisted: string[];
   index_dangling: string[];
   secret_notes: string[];
+  /** 同步時合併不了、另存在原檔旁邊的筆記副本(memory/… 路徑)。舊版後端沒有這欄。 */
+  conflict_copies?: string[];
   autopush: {
     installed: boolean; last_push: string; reason: string;
     /** 每晚排程在不在;自動上傳關了、只開自動更新時也是 true。 */
