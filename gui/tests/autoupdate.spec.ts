@@ -170,6 +170,18 @@ test("重開 session 的設定失敗時開關退回原狀", async ({ page }) => 
   await expect(page.locator("#automation-feedback")).toContainText("寫不進設定");
 });
 
+test("plugin 更新後自動重新載入的開關不綁每晚排程", async ({ page }) => {
+  await boot(page);
+  await openAutomation(page, { ...base, autoupdate: { ...ran, installed: false, reload_plugins: false } });
+  await expect(page.locator("#reload-plugins-toggle")).toBeEnabled();
+  await queue(page, "memory_info", { ...base, autoupdate: { ...ran, installed: false, reload_plugins: true } });
+
+  await page.locator("#reload-plugins-toggle").click();
+
+  await expect.poll(async () => (await calls(page, "set_reload_plugins")).at(-1)?.args).toEqual([true]);
+  await expect(page.locator("#reload-plugins-toggle")).toBeChecked();
+});
+
 test("herdr 裡的 Claude 自動開 Remote Control 的開關", async ({ page }) => {
   await boot(page);
   await openAutomation(page, { ...base, remote_control: { enabled: false, hook: true } });

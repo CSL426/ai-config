@@ -26,6 +26,7 @@ from .subproc import UTF8
 TOOLS = ("claude", "codex", "agy")
 _STEP_TIMEOUT = 600
 _VERSION = re.compile(r"\d+(?:\.\d+)+")
+SKIP_PLUGIN_RELOAD_ENV = "AI_CONFIG_SKIP_PLUGIN_RELOAD"
 
 
 def state_dir() -> Path:
@@ -478,7 +479,18 @@ def _run_all(*, scheduled: bool) -> int:
     herdr = _update_herdr()
     if herdr:
         steps.append(herdr)
-    steps.append(_update_acg())
+    if scheduled:
+        prev_skip = os.environ.get(SKIP_PLUGIN_RELOAD_ENV)
+        os.environ[SKIP_PLUGIN_RELOAD_ENV] = "1"
+        try:
+            steps.append(_update_acg())
+        finally:
+            if prev_skip is None:
+                os.environ.pop(SKIP_PLUGIN_RELOAD_ENV, None)
+            else:
+                os.environ[SKIP_PLUGIN_RELOAD_ENV] = prev_skip
+    else:
+        steps.append(_update_acg())
     for step in steps:
         print(step.line(), flush=True)
     if scheduled and tidy_enabled():
@@ -572,6 +584,26 @@ def set_restart_sessions(enabled: bool) -> bool:
     return bool(enabled)
 
 
+def reload_plugins_path() -> Path:
+    return state_dir() / "reload-plugins.json"
+
+
+def reload_plugins_enabled() -> bool:
+    """Whether to reload plugins in idle herdr panes after an acg plugin update (default off)."""
+    try:
+        raw = json.loads(reload_plugins_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(raw, dict) and raw.get("enabled") is True
+
+
+def set_reload_plugins(enabled: bool) -> bool:
+    from .memory_paths import _write_text_atomic
+
+    _write_text_atomic(reload_plugins_path(), json.dumps({"enabled": bool(enabled)}))
+    return bool(enabled)
+
+
 def _tidy_path() -> Path:
     return state_dir() / "autoupdate-tidy.json"
 
@@ -601,6 +633,7 @@ def status() -> dict:
         "installed": nightly.enabled("autoupdate"),
         "time": f"{at[0]:02d}:{at[1]:02d}" if at else "",
         "restart_sessions": restart_sessions_enabled(),
+        "reload_plugins": reload_plugins_enabled(),
         "tidy": tidy_enabled(),
         "last_run": last["when"] if last else "",
         "steps": [asdict(step) for step in last["steps"]] if last else [],

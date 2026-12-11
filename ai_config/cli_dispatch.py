@@ -87,6 +87,10 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
         from .agents_restart import run_detached as agents_restart_detached
 
         return agents_restart_detached(args[1:])
+    if args and args[0] == "__agents-reload-notify":
+        from .agents_restart import run_notify_detached as agents_reload_notify_detached
+
+        return agents_reload_notify_detached(args[1:])
     if args and args[0] == "__rc-autostart":
         from .rc_autostart import run_detached as rc_autostart_detached
 
@@ -175,10 +179,9 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
         return run_update(args[1] if len(args) == 2 else None)
     if cmd == "__claude-plugin":
         # 隱藏命令:安裝腳本第一次裝好後呼叫,讓 Claude Code 直接有 /acg
-        from .claude_plugin import ensure
-        from .commands.update import _repository
+        from .commands.update import _update_plugin
 
-        ensure(_repository())
+        _update_plugin()
         return 0
     if cmd == "__refresh-hooks":
         # 隱藏命令:update 換完執行檔後,由新版來修 hook 與資料庫的綁定

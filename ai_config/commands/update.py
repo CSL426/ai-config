@@ -546,6 +546,23 @@ def _claude_binary() -> "str | None":
     return claude_binary()
 
 
+def _reload_plugins_after_update(changed: set[str]) -> None:
+    """Refresh idle herdr panes whose acg plugin just changed, when opted in."""
+    from .. import agents_restart, autoupdate
+    from .agents import _print_outcome
+
+    if not changed or os.environ.get(autoupdate.SKIP_PLUGIN_RELOAD_ENV):
+        return
+    if not autoupdate.reload_plugins_enabled():
+        return
+    outcomes = agents_restart.reload_plugin_panes(kinds=changed)
+    if outcomes is None:
+        log_info("本機 herdr 未啟動，略過自動重新載入 plugin")
+        return
+    for outcome in outcomes:
+        _print_outcome(outcome)
+
+
 def _update_plugin() -> None:
     """Bring /acg along with the binary, installing it where it is missing.
 
@@ -554,7 +571,9 @@ def _update_plugin() -> None:
     """
     from ..claude_plugin import ensure
 
-    ensure(_repository())
+    changed = ensure(_repository())
+    if changed:
+        _reload_plugins_after_update(changed)
 
 
 def _run_update(requested_version: "str | None" = None) -> int:

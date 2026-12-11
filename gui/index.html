@@ -410,6 +410,13 @@ codex plugin add acg@acg</textarea>
               <span class="autopush-hint">自動更新完，把還在跑舊版的 Claude、Codex、Antigravity 在原本的 herdr 窗格重開、接回同一段對話。要先開每天自動更新。</span>
             </span>
           </label>
+          <label class="autopush-row" id="reload-plugins-row">
+            <input type="checkbox" id="reload-plugins-toggle" />
+            <span class="autopush-text">
+              <span class="autopush-title">plugin 更新後自動重新載入閒置窗格</span>
+              <span class="autopush-hint">acg plugin 換成新版後，對 herdr 裡閒置且輸入框空白的窗格直接刷新（Claude 送 /reload-plugins，Codex 與 Antigravity 原地重開）；忙碌或有草稿的窗格會等它閒置後透過 herdr 送出通知（上限 30 分鐘）。</span>
+            </span>
+          </label>
           <label class="autopush-row" id="remote-control-row">
             <input type="checkbox" id="remote-control-toggle" />
             <span class="autopush-text">

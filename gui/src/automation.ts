@@ -34,6 +34,7 @@ onSync(({ managementBlocked }) => {
   // 這一步跟著每晚的更新跑:沒排更新時勾了也不會發生
   $<HTMLInputElement>("#restart-sessions-toggle").disabled = managementBlocked || state.memoryLoading
     || !state.memoryInfo?.autoupdate?.installed;
+  $<HTMLInputElement>("#reload-plugins-toggle").disabled = managementBlocked || state.memoryLoading;
   $<HTMLInputElement>("#remote-control-toggle").disabled = managementBlocked || state.memoryLoading
     || !state.memoryInfo?.remote_control;
   $<HTMLButtonElement>("#automation-open").disabled = managementBlocked;
@@ -246,6 +247,7 @@ function renderAutoupdate(info: MemoryInfo): void {
   $<HTMLInputElement>("#autoupdate-toggle").checked = state.installed;
   const restart = $<HTMLInputElement>("#restart-sessions-toggle");
   restart.checked = state.restart_sessions === true;
+  $<HTMLInputElement>("#reload-plugins-toggle").checked = state.reload_plugins === true;
   // 沒更新成功的工具要看得到,不然一台落後好幾版也沒人發現
   // 安裝方式讓它沒辦法自動更新的（⚠）也要提醒，不只失敗的
   const failed = state.steps.filter((step) => !step.ok || step.warn);
@@ -329,6 +331,27 @@ async function configureRestartSessions(wanted: boolean): Promise<void> {
 
 $<HTMLInputElement>("#restart-sessions-toggle").addEventListener("change", (event) => {
   void configureRestartSessions((event.currentTarget as HTMLInputElement).checked);
+});
+
+async function configureReloadPlugins(wanted: boolean): Promise<void> {
+  const bridge = api();
+  const toggle = $<HTMLInputElement>("#reload-plugins-toggle");
+  const previous = state.memoryInfo?.autoupdate?.reload_plugins === true;
+  if (!bridge || state.running || state.pendingPreview) {
+    toggle.checked = previous;
+    return;
+  }
+  const result = await perform(wanted ? "plugin 更新後自動重新載入" : "plugin 更新後不自動重新載入", async () => {
+    const response = await bridge.set_reload_plugins(wanted);
+    if (response.code === 0) await refreshMemory();
+    return response;
+  }, false);
+  if (!result || result.code !== 0) toggle.checked = previous;
+  if (result) feedback(notice, result.output, result.code !== 0);
+}
+
+$<HTMLInputElement>("#reload-plugins-toggle").addEventListener("change", (event) => {
+  void configureReloadPlugins((event.currentTarget as HTMLInputElement).checked);
 });
 
 async function configureRemoteControl(wanted: boolean): Promise<void> {

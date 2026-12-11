@@ -2,7 +2,7 @@
 name: autoupdate
 description: 查這台機器每晚排程(自動更新 acg 與各家 AI CLI、封存拋棄式 Codex 對話、上傳記憶)的設定與昨晚結果
 disable-model-invocation: true
-allowed-tools: Bash(acg autoupdate tidy status), Bash(ai-config autoupdate tidy status), Bash(acg autoupdate status), Bash(ai-config autoupdate status), Bash(acg autoupdate restart-sessions status), Bash(ai-config autoupdate restart-sessions status), Bash(acg update channel), Bash(ai-config update channel), Bash(acg memory autopush status), Bash(ai-config memory autopush status)
+allowed-tools: Bash(acg autoupdate tidy status), Bash(ai-config autoupdate tidy status), Bash(acg autoupdate status), Bash(ai-config autoupdate status), Bash(acg autoupdate restart-sessions status), Bash(ai-config autoupdate restart-sessions status), Bash(acg autoupdate reload-plugins status), Bash(ai-config autoupdate reload-plugins status), Bash(acg update channel), Bash(ai-config update channel), Bash(acg memory autopush status), Bash(ai-config memory autopush status)
 ---
 
 # autoupdate:查每天自動更新
@@ -55,6 +55,8 @@ Codex 自己不清舊版:獨立安裝版與 app-server daemon 每升一版就在
 若使用者希望每晚更新工具後自動重開本機 herdr 裡跑著舊版的 idle 窗格，可透過
 `acg autoupdate restart-sessions enable|disable|status` 開關（預設關閉；開啟時會在每晚
 `autoupdate` 完成後接著跑 `acg agents restart --stale`，細節見 `/acg:agents`；在沒有 `/proc` 的 macOS／原生 Windows 上無法判斷舊版，會警告並在排程結果裡記為 ⚠ 需要注意）。一樣不要替使用者自行開啟。
+
+若使用者希望在 `acg update` 或每晚自動更新實際把 acg plugin 換成新版後，自動刷新本機 herdr 裡閒置且輸入框空白的窗格並通知忙碌或有草稿的窗格，可透過 `acg autoupdate reload-plugins enable|disable|status` 開關（預設關閉；開啟時閒置的 Claude Code 原地送 `/reload-plugins`，Codex 與 Antigravity 走 `agents restart`，忙碌或有草稿的窗格會等它閒置且輸入框空白後走 `acg msg` 的 herdr 路徑送通知，等候上限 30 分鐘，超過記在排程結果裡；plugin 版本沒變不會跑；沒有 `/proc` 的平台上 Claude 仍可熱重載、忙碌窗格仍可送通知，閒置的 Codex／Antigravity 會明確略過）。一樣不要替使用者自行開啟。
 
 夜間自動更新後，預設會封存最後活動超過 24 小時的拋棄式 Codex thread；在用的 thread 會略過（沒有 `/proc` 的 macOS／原生 Windows 會記成「這個平台不支援」並自動略過，不算失敗）。
 筆數顯示在 `acg autoupdate status`。用 `acg autoupdate tidy disable` 關閉、
