@@ -632,14 +632,15 @@ def _run_update(requested_version: "str | None" = None) -> int:
     target = tag or f"v{latest.lstrip('v')}"
     if uv_installation is not None:
         return _update_uv(uv_installation, target)
+    # 一定要釘住版號:沒釘時安裝腳本抓 GitHub 的 latest,也就是最新的穩定版,
+    # 預覽管道會因此被降回舊版(2026-12-11,1.0.177 一跑 update 就變 1.0.174)
     if NATIVE_WINDOWS:
-        return _run_windows_update(tag, target)
+        return _run_windows_update(target, target)
 
     url = _installer_url("install.sh", target)
     log_info(f"Fetching installer from {url}")
     environment = os.environ.copy()
-    if tag is not None:
-        environment["AI_CONFIG_VERSION"] = tag
+    environment["AI_CONFIG_VERSION"] = target
     completed = subprocess.run(
         ["bash", "-c", f'curl -fsSL "{url}" | bash'],
         check=False,

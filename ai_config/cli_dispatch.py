@@ -242,6 +242,11 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
 
         return run_agents(args[1:])
 
+    if cmd == "apps":
+        from .commands.apps import run_apps
+
+        return run_apps(args[1:])
+
     # gui 放在設定檢查之前:未設定時 GUI 內建首次設定表單
     if cmd in ("gui", "desktop"):
         if args[1:] == ["--shortcut"]:

@@ -935,3 +935,35 @@ def test_an_unknown_channel_is_refused_and_a_broken_file_means_stable(
         update.set_update_channel("nightly")
     _channel_file.write_text("garbage\n", encoding="utf-8")
     assert update.update_channel() == "stable"
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_update_without_a_version_pins_the_release_it_chose(monkeypatch, windows: bool) -> None:
+    """2026-12-11: unpinned, the installer took GitHub's latest stable and a preview machine went 1.0.177 -> 1.0.174."""
+    from ai_config.commands import update
+
+    calls = {}
+
+    class Completed:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        calls["cmd"] = cmd
+        calls["env"] = kwargs.get("env")
+        return Completed()
+
+    monkeypatch.setattr(update.subprocess, "run", fake_run)
+    monkeypatch.setattr(update, "current_version", lambda: "1.0.177")
+    monkeypatch.setattr(update, "_latest_release_version", lambda: "1.0.178")
+    monkeypatch.setattr(update, "NATIVE_WINDOWS", windows)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    seen = {}
+    monkeypatch.setattr(update, "_run_windows_update", lambda tag, script_tag: seen.update(tag=tag) or 0)
+
+    assert update.run_update() == 0
+    if windows:
+        assert seen["tag"] == "v1.0.178"
+    else:
+        assert calls["env"]["AI_CONFIG_VERSION"] == "v1.0.178"
