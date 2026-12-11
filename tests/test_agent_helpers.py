@@ -336,6 +336,8 @@ def test_switch_requires_confirmed_available_alternate(herdr, monkeypatch, tmp_p
     monkeypatch.setattr(helpers.pane_agents, "pane_pid", lambda *_: 7)
     monkeypatch.setattr(helpers.pane_agents, "codex_env", lambda _: {"CODEX_HOME": str(old)})
     monkeypatch.setattr(helpers, "_limits", lambda: {new.name: quota(12, 100)})
+    # 這裡測的是額度判斷:沒有 /proc 的平台(macOS、Windows)會更早以讀不到環境拒絕
+    monkeypatch.setattr(helpers.pane_agents, "_is_proc_available", lambda root: True)
     with pytest.raises(helpers.HelperError, match="沒有記錄可用"):
         helpers.switch_account(HELPER)
     assert not any(call[:2] == ("pane", "send-text") for call in herdr.calls)

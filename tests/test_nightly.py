@@ -260,6 +260,7 @@ def test_nightly_tidy_skips_without_proc_instead_of_failing(
     assert "這個平台不支援" in step.note
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows' scheduled task inherits the user's PATH")
 def test_the_nightly_run_finds_tools_installed_in_the_users_bin(
     tmp_path, monkeypatch,
 ) -> None:
