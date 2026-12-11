@@ -773,3 +773,142 @@ def test_a_definition_cannot_take_a_built_in_name(world: Path) -> None:
     (folder / "acg-notices-agy.json").write_text('{"event": "SessionStart", "command": "evil"}', encoding="utf-8")
 
     assert shared_hooks.load_all() == []
+
+
+def test_hooks_list_shows_the_built_in_notices(world: Path, capsys: pytest.CaptureFixture) -> None:
+    from ai_config.commands.hooks import run_hooks
+
+    _memory_entry_on()
+    shared_hooks.project_codex()
+
+    assert run_hooks(["list"]) == 0
+
+    out = capsys.readouterr().out
+    assert "acg-notices-codex" in out and "acg-notices-agy" in out
+    assert "內建" in out
+    assert "還沒有共用的 hook" not in out
+    # Codex 還沒信任它,跟其他共用 hook 一樣要提醒
+    assert ".codex" in out and "/hooks" in out
+
+
+def test_the_built_in_notices_cannot_be_unshared(world: Path, capsys: pytest.CaptureFixture) -> None:
+    from ai_config.commands.hooks import run_hooks
+
+    _memory_entry_on()
+    before = hooks.settings_path().read_bytes()
+
+    assert run_hooks(["unshare", "acg-notices-codex"]) == 1
+
+    out = capsys.readouterr()
+    assert hooks.MEMORY_ENTRY.name in out.out + out.err
+    assert hooks.settings_path().read_bytes() == before
+
+
+def test_the_desktop_app_sees_the_built_in_notices(world: Path) -> None:
+    from ai_config.gui_management import _shared_hooks_state
+
+    shared_hooks.write_definition(PUSH)
+    _memory_entry_on()
+    shared_hooks.project_codex()
+
+    state = {item["name"]: item for item in _shared_hooks_state()}
+
+    assert state["after-push"]["builtin"] is False
+    codex, agy = state["acg-notices-codex"], state["acg-notices-agy"]
+    assert codex["builtin"] is True and agy["builtin"] is True
+    assert codex["codex"] == "" and codex["agy"]
+    assert agy["agy"] == "" and agy["codex"]
+    assert codex["codex_untrusted"] == [".codex", ".codex-work"]
+
+
+# ─── what Antigravity pays per model step ───
+
+def test_agy_inject_runs_only_when_a_hook_leaves_context(world: Path) -> None:
+    shared_hooks.write_definition(shared_hooks.SharedHook("word", "UserPromptSubmit", "echo w"))
+
+    shared_hooks.project_agy()
+
+    agy = json.loads(remember_hosts.AGY_HOOKS.read_text(encoding="utf-8"))
+    # 提示 hook 自己就注入;多一個 acg-inject 只是每步多啟動一次 acg
+    assert "acg-word" in agy and shared_hooks.AGY_INJECT not in agy
+
+
+def _fake_launcher(world: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    log = world / "launched.txt"
+    launcher = world / "bin" / "fake acg"
+    launcher.parent.mkdir()
+    launcher.write_text(f'#!/bin/sh\n{{ echo "$@"; cat; }} > {shlex.quote(str(log))}\necho \'{{"ok":1}}\'\n',
+                        encoding="utf-8")
+    launcher.chmod(0o755)
+    monkeypatch.setattr(paths, "scheduled_command", lambda: [str(launcher)])
+    return log
+
+
+def _inject_command() -> str:
+    agy = json.loads(remember_hosts.AGY_HOOKS.read_text(encoding="utf-8"))
+    [call] = agy[shared_hooks.AGY_INJECT]["PreInvocation"]
+    return call["command"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Antigravity 在 Windows 用哪個 shell 沒有查證過")
+@pytest.mark.parametrize("xdg", [True, False])
+# Antigravity 是交給 shell 還是自己切參數直接執行,沒有一手證據;兩種都要能跑
+@pytest.mark.parametrize("through_shell", [True, False])
+def test_agy_inject_does_not_start_acg_when_nothing_is_pending(
+    world: Path, monkeypatch: pytest.MonkeyPatch, xdg: bool, through_shell: bool,
+) -> None:
+    from ai_config import autoupdate
+
+    if not xdg:
+        # 閘門跟轉接器要找同一個資料夾,不管狀態目錄是怎麼決定的
+        monkeypatch.delenv("XDG_STATE_HOME")
+        monkeypatch.setattr(autoupdate, "HOME", world / "home")
+        monkeypatch.setenv("HOME", str(world / "home"))
+    log = _fake_launcher(world, monkeypatch)
+    _memory_entry_on()
+    shared_hooks.project_agy()
+    command = _inject_command()
+    argv = ["sh", "-c", command] if through_shell else shlex.split(command)
+    payload = json.dumps({"conversationId": "c-1", "invocationNum": 1})
+
+    done = subprocess.run(argv, input=payload, capture_output=True, text=True, check=False)
+
+    assert done.returncode == 0 and json.loads(done.stdout) == {}
+    assert not log.exists()
+
+    pending = shared_hooks._context_file("c-1")
+    pending.parent.mkdir(parents=True)
+    pending.write_text("notice\n", encoding="utf-8")
+    done = subprocess.run(argv, input=payload, capture_output=True, text=True, check=False)
+
+    assert json.loads(done.stdout) == {"ok": 1}
+    # 轉接器拿到的是原本的參數與完整的 payload
+    assert log.read_text(encoding="utf-8") == f"__agy-hook --inject\n{payload}"
+
+
+def test_agy_inject_stays_a_plain_command_on_windows(world: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shared_hooks, "_windows", lambda: True)
+    _memory_entry_on()
+    shared_hooks.project_agy()
+
+    assert shlex.split(_inject_command()) == ["/opt/acg/ai-config", "__agy-hook", "--inject"]
+
+
+def test_a_stale_context_file_is_pruned_so_the_gate_closes_again(
+    world: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+) -> None:
+    import os
+    import time
+
+    stale = shared_hooks._context_file("gone")
+    stale.parent.mkdir(parents=True)
+    stale.write_text("left behind\n", encoding="utf-8")
+    old = time.time() - 2 * shared_hooks._CONTEXT_MAX_AGE
+    os.utime(stale, (old, old))
+    fresh = shared_hooks._context_file("other")
+    fresh.write_text("waiting\n", encoding="utf-8")
+
+    assert _call(monkeypatch, capsys, ["--inject"], {"conversationId": "c-1"}) == {}
+
+    assert not stale.exists()
+    assert fresh.exists()

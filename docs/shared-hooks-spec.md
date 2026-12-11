@@ -41,7 +41,14 @@ A shared hook is written once, in Claude Code's format, and acg projects it.
     shape (`tool_name: Bash`, `tool_input.command`, `cwd`, `session_id`),
     runs the command, and keeps any `additionalContext` for the
     conversation; one shared `acg-inject` entry on `PreInvocation` hands it
-    to the model before its next step.
+    to the model before its next step. PreInvocation fires before every
+    model step, so on Linux and macOS that entry is a shell check that
+    starts acg only when a context file is waiting (measured 2026-12-11:
+    about 5 ms a step instead of about 275 ms); context unclaimed for an
+    hour is pruned so a dead conversation's file cannot hold it open.
+    Windows keeps the plain call: Antigravity's shell there is unchecked.
+    The entry is written only while a hook that leaves context reaches
+    Antigravity; a prompt hook injects by itself.
 - Events a tool lacks are skipped and `hooks list` says so (Codex has no
   `Stop`; Antigravity takes PostToolUse, SessionStart and UserPromptSubmit here).
 - Antigravity has no UserPromptSubmit, so a shared one becomes `PreInvocation`

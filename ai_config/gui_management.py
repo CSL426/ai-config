@@ -188,14 +188,15 @@ def _shared_hooks_state() -> list:
         homes = shared_hooks.codex_homes()
     except (OSError, RuntimeError, ValueError):
         return result
-    for hook in defined:
+    for hook in [*defined, *shared_hooks.builtin_hooks()]:
         untrusted = [] if hook.unsupported("codex") else [
             home.name for home in homes
             if (home / "hooks.json").is_file() and not shared_hooks.codex_trusted(home, hook)
         ]
         result.append({"name": hook.name, "event": hook.event, "matcher": hook.matcher,
                        "codex": hook.unsupported("codex"), "agy": hook.unsupported("agy"),
-                       "codex_untrusted": untrusted})
+                       "codex_untrusted": untrusted,
+                       "builtin": shared_hooks.is_builtin(hook.name)})
     return result
 
 
