@@ -1026,3 +1026,26 @@ def test_update_without_a_version_pins_the_release_it_chose(monkeypatch, windows
         assert seen["tag"] == "v1.0.178"
     else:
         assert calls["env"]["AI_CONFIG_VERSION"] == "v1.0.178"
+
+
+def test_a_refused_synced_write_leaves_the_channel_as_it_was(
+    tmp_path: Path, _channel_file: Path,
+) -> None:
+    """Review 1.0.180: the CLI reported an error, yet the local write had already switched it."""
+    import os
+
+    from ai_config.commands import update
+
+    if os.name == "nt":
+        pytest.skip("symlink creation needs privileges on Windows")
+    real = tmp_path / "elsewhere.json"
+    real.write_text('{"channel": "stable"}\n', encoding="utf-8")
+    link = tmp_path / "data" / "claude" / "update-channel.json"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(real)
+
+    with pytest.raises(RuntimeError):
+        update.set_update_channel("preview")
+
+    assert update.update_channel() == "stable"
+    assert real.read_text(encoding="utf-8") == '{"channel": "stable"}\n'

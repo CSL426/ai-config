@@ -175,7 +175,10 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
                         f"run `{ENTRYPOINT} push claude` so the other machines follow it"
                     )
                 else:
-                    log_info("no data repository here: the channel is saved on this machine only")
+                    log_info(
+                        "the data repository has no claude/ directory: "
+                        "the channel is saved on this machine only"
+                    )
             log_info(f"update channel: {update_channel()} (stable: tested releases; preview: every new one)")
             return 0
         if len(args) > 2:

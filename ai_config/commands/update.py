@@ -138,15 +138,16 @@ def set_update_channel(value: str) -> bool:
 
     if value not in CHANNELS:
         raise ValueError(f"channel must be one of {', '.join(CHANNELS)}")
+    synced = (paths.SCRIPT_DIR / SYNCED_CHANNEL_FILE.parent).is_dir()
+    if synced:
+        # 先寫資料 repo:被拒時本機那份也不動,回報失敗就真的什麼都沒換
+        target = synced_channel_path()
+        memory_paths.assert_plain_path(target, directory=False)
+        memory_paths._write_text_atomic(target, json.dumps({"channel": value}) + "\n")
     path = channel_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(value + "\n", encoding="utf-8")
-    if not (paths.SCRIPT_DIR / SYNCED_CHANNEL_FILE.parent).is_dir():
-        return False
-    synced = synced_channel_path()
-    memory_paths.assert_plain_path(synced, directory=False)
-    memory_paths._write_text_atomic(synced, json.dumps({"channel": value}) + "\n")
-    return True
+    return synced
 
 
 def _newest_tag_from_api(timeout: int) -> object:

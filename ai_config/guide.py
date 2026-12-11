@@ -372,8 +372,9 @@ that has been out a week to latest (the stable channel, what install.sh and a
 default `update` give) and deletes releases beyond the newest twenty, keeping
 their tags and never the current stable one. `update channel preview` makes
 every machine take every new release once the data repository's
-`claude/update-channel.json` is pushed and pulled (the nightly run updates
-before it pulls, so other machines follow a day later); a preview that cannot be listed falls
+`claude/update-channel.json` is pushed and pulled (a machine picks it up on
+`pull` or the nightly memory autopush, which runs after the nightly update, so
+it follows a day later; with autopush off it needs a manual `pull`); a preview that cannot be listed falls
 back to stable, and an update never downgrades on its own. herdr, when installed
 (acg never installs it), is updated with `herdr update` only while no herdr
 session is running, because that command restarts the server and ends the
