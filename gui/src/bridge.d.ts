@@ -73,6 +73,8 @@ export interface MemoryInfo extends RunResult {
   index_unlisted: string[];
   index_dangling: string[];
   secret_notes: string[];
+  /** 同步時合併不了、另存在原檔旁邊的筆記副本(memory/… 路徑)。舊版後端沒有這欄。 */
+  conflict_copies?: string[];
   autopush: {
     installed: boolean; last_push: string; reason: string;
     /** 每晚排程在不在;自動上傳關了、只開自動更新時也是 true。 */
@@ -84,8 +86,11 @@ export interface MemoryInfo extends RunResult {
   /** 每天自動更新與封存的設定，以及上次各步驟的結果。 */
   autoupdate?: {
     installed: boolean; time: string; last_run: string; tidy?: boolean; restart_sessions?: boolean;
+    reload_plugins?: boolean;
     steps: { name: string; before: string; after: string; ok: boolean; note: string; freed?: number; kept?: number; warn?: boolean }[];
   };
+  /** `agents rc`:herdr 裡的 Claude 自動開 Remote Control;hook 是這台有沒有裝 SessionStart hook。 */
+  remote_control?: { enabled: boolean; hook: boolean };
   keepalive: {
     installed: boolean; times: string[]; model: string;
     ccs: string; recent: string[];
@@ -105,7 +110,7 @@ export interface MemoryInfo extends RunResult {
   } | null;
   remember_hosts: Record<RememberHost, RememberHostState> | null;
   /** Claude Code 寫一次、apply 投影給 Codex 與 Antigravity 的 hook;codex/agy 是收不到的原因,空字串表示收得到。 */
-  shared_hooks?: { name: string; event: string; matcher: string; codex: string; agy: string; codex_untrusted: string[] }[];
+  shared_hooks?: { name: string; event: string; matcher: string; codex: string; agy: string; codex_untrusted: string[]; builtin?: boolean }[];
   entries: {
     tool: Exclude<ToolScope, "all">;
     status: "missing" | "installed" | "blocked";
@@ -252,6 +257,8 @@ interface AcgApi {
   set_autopush_slot(clock: string): Promise<OperationResult>;
   set_autoupdate(wanted: boolean): Promise<OperationResult>;
   set_restart_sessions(wanted: boolean): Promise<OperationResult>;
+  set_reload_plugins(wanted: boolean): Promise<OperationResult>;
+  set_remote_control(wanted: boolean): Promise<OperationResult>;
   set_keepalive(wanted: boolean, times?: string[], tool?: string): Promise<OperationResult>;
   open_memory_location(locationToken: string): Promise<OperationResult>;
   preview_memory(action: MemoryAction, projectToken?: string): Promise<ChangePreview>;

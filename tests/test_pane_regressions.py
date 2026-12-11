@@ -564,7 +564,8 @@ def test_codex_handoff_and_rename_are_not_scheduled_without_proc(
 
     with pytest.raises(pane_driver.PaneError):
         handoff_restart.schedule("t")
-    assert session_naming.schedule("worker") == ""
+    with pytest.raises(pane_driver.PaneError, match="/proc"):
+        session_naming.schedule("worker")
 
 
 def test_rename_renames_the_pane_under_the_lock(
@@ -600,3 +601,142 @@ def test_switch_account_accepts_a_resumed_codex_that_reports_done(
     agent_helpers.switch_account("w1:pA", home=new.name)
 
     assert pane.kind == "codex" and pane.env.get("CODEX_HOME") == str(new)
+
+
+# ─── pickup on an old binary: relaunch the new one instead of /clear ──
+
+def _stale(monkeypatch: pytest.MonkeyPatch, value: "bool | None") -> None:
+    monkeypatch.setattr(pane_agents, "pane_stale", lambda kind, pid, **_kw: value)
+    monkeypatch.setattr(handoff_restart, "_require_pending", lambda thread: None)
+    from ai_config import rc_autostart
+
+    monkeypatch.setattr(rc_autostart, "enabled", lambda: False)
+
+
+def test_a_stale_claude_is_relaunched_named_and_picks_up(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-11: /clear kept the old binary; the pickup should run on the new one."""
+    _stale(monkeypatch, True)
+    pane = fake.add("w1:p2", kind="claude", real="s1", session="s1", name="acg 下一版")
+
+    handoff_restart.restart("w1:p2", "s1", "")
+
+    lines = fake.typed_lines("w1:p2")
+    assert lines[-4:] == ["/exit", "claude", "/rename acg 下一版", "/acg:pickup"]
+    assert "/clear" not in lines
+    assert pane.real == fake.fresh_session
+
+
+def test_a_stale_codex_is_relaunched_on_its_own_account(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stale(monkeypatch, True)
+    fake.add("w1:p2", kind="codex", real=TA, env={"CODEX_HOME": "/h/.codex-csl"})
+
+    handoff_restart.restart("w1:p2", TA, "線")
+
+    lines = fake.typed_lines("w1:p2")
+    assert "CODEX_HOME=/h/.codex-csl command codex" in lines
+    assert lines[-1] == pane_agents.CODEX.pickup_text("線")
+    assert "/new" not in lines
+
+
+@pytest.mark.parametrize("stale", [False, None])
+def test_a_current_or_unknown_binary_keeps_the_clear(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch, stale: "bool | None",
+) -> None:
+    _stale(monkeypatch, stale)
+    fake.add("w1:p2", kind="claude", real="s1", session="s1", name="n")
+
+    handoff_restart.restart("w1:p2", "s1", "")
+
+    assert fake.typed_lines("w1:p2")[-2:] == ["/clear", "/acg:pickup"]
+
+
+def test_a_stale_claude_without_a_name_keeps_the_clear(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fresh Claude has no name, so a bare pickup could not find its threads."""
+    _stale(monkeypatch, True)
+    fake.add("w1:p2", kind="claude", real="s1", session="s1")
+
+    handoff_restart.restart("w1:p2", "s1", "")
+
+    assert fake.typed_lines("w1:p2")[-2:] == ["/clear", "/acg:pickup"]
+
+
+def test_a_relaunch_that_does_not_come_up_resumes_the_old_conversation(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stale(monkeypatch, True)
+    fake.fresh_starts = False
+    pane = fake.add("w1:p2", kind="claude", real="s1", session="s1", name="n")
+
+    with pytest.raises(handoff_restart.RestartError, match="已接回原本的對話"):
+        handoff_restart.restart("w1:p2", "s1", "")
+
+    assert pane.kind == "claude" and pane.real == "s1"
+    assert "/acg:pickup" not in fake.typed_lines("w1:p2")
+
+
+def test_a_relaunch_stuck_blocked_does_not_claim_the_old_conversation_is_back(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 1.0.180: a blocked new binary swallowed the resume and the report said it was back."""
+    _stale(monkeypatch, True)
+    fake.resume_status = "blocked"
+    fake.add("w1:p2", kind="claude", real="s1", session="s1", name="n")
+
+    with pytest.raises(handoff_restart.RestartError) as caught:
+        handoff_restart.restart("w1:p2", "s1", "")
+
+    assert "已接回" not in str(caught.value)
+    assert "claude -r s1" in str(caught.value)
+
+
+def test_a_relaunch_whose_new_binary_is_idle_but_wrong_is_exited_and_resumed(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fresh process that came up on the old conversation is exited before the resume."""
+    _stale(monkeypatch, True)
+    fake.fresh_session = "s1"
+    pane = fake.add("w1:p2", kind="claude", real="s1", session="s1", name="n")
+
+    with pytest.raises(handoff_restart.RestartError, match="已接回原本的對話"):
+        handoff_restart.restart("w1:p2", "s1", "")
+
+    assert pane.kind == "claude" and pane.real == "s1"
+    assert fake.typed_lines("w1:p2")[-1].startswith("claude -r s1")
+
+
+def test_an_old_binary_that_exits_late_is_resumed_not_left_a_bare_shell(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 1.0.180: /exit timed out, the old program left later, the pane stayed a shell."""
+    import time
+
+    _stale(monkeypatch, True)
+    pane = fake.add("w1:p2", kind="claude", real="s1", session="s1", name="n")
+    late: dict = {}
+
+    def submit(p: pane_fake.Pane, line: str) -> bool:
+        if line == "/exit" and "at" not in late:
+            late["at"] = fake.clock.now + pane_driver.EXIT_TIMEOUT + 5
+            return True
+        return False
+
+    def sleep(seconds: float) -> None:
+        fake.clock.sleep(seconds)
+        if late.get("at") and fake.clock.now >= late["at"] and pane.kind:
+            late["at"] = 0
+            pane_fake.default_submit(fake, pane, "/exit")
+
+    fake.on_submit = submit
+    monkeypatch.setattr(time, "sleep", sleep)
+
+    with pytest.raises(handoff_restart.RestartError, match="已接回原本的對話"):
+        handoff_restart.restart("w1:p2", "s1", "")
+
+    assert pane.kind == "claude" and pane.real == "s1"
+    assert "/acg:pickup" not in fake.typed_lines("w1:p2")

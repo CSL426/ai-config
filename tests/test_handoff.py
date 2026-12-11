@@ -1237,3 +1237,103 @@ def test_claim_in_herdr_does_not_restart_a_finished_thread(
 
     assert memory_handoff._handoff(["claim", "結案線"]) == 1
     assert "已結束" in capsys.readouterr().err
+
+
+def test_codex_write_and_self_claim_schedules_restart(
+    notebook: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ai_config import handoff_restart as hr
+    from ai_config.commands import memory_handoff
+
+    thread_id = "019BB8DB-4D20-78EC-B186-898035EDD755"
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.setenv("CODEX_THREAD_ID", thread_id)
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:p2")
+    monkeypatch.setattr(hr, "_agent", lambda pane: {"agent": "codex"})
+    scheduled: list[str] = []
+    monkeypatch.setattr(hr, "schedule", lambda thread="": scheduled.append(thread) or "w1:p2")
+
+    note = handoff.write("codex-線", "## Next\n- 補測試")
+    assert note.author == thread_id.lower()
+
+    assert memory_handoff._handoff(["claim", "codex-線"]) == 0
+    out = capsys.readouterr().out
+    assert scheduled == ["codex-線"]
+    assert "這一輪結束後會自動清空再接手" in out
+    assert handoff.load_all()[0].state == handoff.OPEN
+
+
+def test_agy_write_and_self_claim_schedules_restart(
+    notebook: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ai_config import handoff_restart as hr
+    from ai_config import pane_agents
+    from ai_config.commands import memory_handoff
+
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    monkeypatch.delenv("CODEX_SESSION_ID", raising=False)
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:p9")
+    monkeypatch.setattr(pane_agents, "pane_pid", lambda pane, kind: None)
+    monkeypatch.setattr(
+        hr, "_agent", lambda pane: {"agent": "agy", "agent_session": {"value": "conv-agy-1"}},
+    )
+    scheduled: list[str] = []
+    monkeypatch.setattr(hr, "schedule", lambda thread="": scheduled.append(thread) or "w1:p9")
+
+    note = handoff.write("agy-線", "## Next\n- 補測試")
+    assert note.author == "conv-agy-1"
+
+    assert memory_handoff._handoff(["claim", "agy-線"]) == 0
+    out = capsys.readouterr().out
+    assert scheduled == ["agy-線"]
+    assert "這一輪結束後會自動清空再接手" in out
+    assert handoff.load_all()[0].state == handoff.OPEN
+
+
+def test_others_left_by_this_session_ignores_empty_author(
+    notebook: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    monkeypatch.delenv("CODEX_SESSION_ID", raising=False)
+    monkeypatch.delenv("HERDR_PANE_ID", raising=False)
+
+    first = handoff.write("甲", "## Next\n- A")
+    second = handoff.write("乙", "## Next\n- B")
+    assert first.author == ""
+    assert second.author == ""
+    assert handoff.others_left_by_this_session(second) == []
+    assert handoff.others_left_by_this_session(first) == []
+
+
+def test_codex_claim_records_taker_and_protects_from_other_codex(
+    notebook: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.setenv("CODEX_THREAD_ID", "019BB8DB-4D20-78EC-B186-000000000001")
+    handoff.write("交接線", "進度一")
+
+    monkeypatch.setenv("CODEX_THREAD_ID", "019BB8DB-4D20-78EC-B186-000000000002")
+    claimed = handoff.claim("交接線")
+    assert claimed.claimed_by == "019bb8db-4d20-78ec-b186-000000000002"
+
+    # Original author cannot overwrite after taker claimed it
+    monkeypatch.setenv("CODEX_THREAD_ID", "019BB8DB-4D20-78EC-B186-000000000001")
+    with pytest.raises(ValueError, match="已經被"):
+        handoff.write("交接線", "舊進度")
+
+    # The taker itself CAN hand it back
+    monkeypatch.setenv("CODEX_THREAD_ID", "019BB8DB-4D20-78EC-B186-000000000002")
+    rehanded = handoff.write("交接線", "新進度")
+    assert rehanded.state == handoff.OPEN
+    assert rehanded.author == "019bb8db-4d20-78ec-b186-000000000002"
+
+
+def test_a_conflict_copy_is_not_listed_as_a_thread(notebook: Path) -> None:
+    """Sync saves an unmergeable handoff next to the remote's; it is not a second thread."""
+    note = handoff.write("acg 收尾", "## Next\n- ship\n")
+    copy = note.path.with_name(f"{note.path.stem}.conflict-gpu-20261211.md")
+    copy.write_text(note.path.read_text(encoding="utf-8"), encoding="utf-8")
+
+    assert [found.path for found in handoff.load_all()] == [note.path]

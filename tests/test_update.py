@@ -1,6 +1,7 @@
 """Behaviour tests for the self-update command."""
 
 import io
+import json
 import re
 import sys
 from http.client import IncompleteRead
@@ -754,11 +755,69 @@ def _fake_github(monkeypatch: pytest.MonkeyPatch, *replies: object) -> list:
 @pytest.fixture(autouse=True)
 def _channel_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """Each test gets its own channel setting, never this machine's."""
+    from ai_config import paths
     from ai_config.commands import update
 
     path = tmp_path / "update-channel"
     monkeypatch.setattr(update, "channel_path", lambda: path)
+    monkeypatch.setattr(paths, "SCRIPT_DIR", tmp_path / "data")
     return path
+
+
+def _synced(tmp_path: Path, text: str) -> Path:
+    target = tmp_path / "data" / "claude" / "update-channel.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    return target
+
+
+def test_the_channel_set_on_one_machine_is_written_to_the_data_repo(
+    tmp_path: Path, _channel_file: Path,
+) -> None:
+    """2026-12-11: four machines, each set by hand; one machine fell behind on stable."""
+    from ai_config.commands import update
+
+    (tmp_path / "data" / "claude").mkdir(parents=True)
+
+    assert update.set_update_channel("preview") is True
+
+    synced = tmp_path / "data" / "claude" / "update-channel.json"
+    assert json.loads(synced.read_text(encoding="utf-8")) == {"channel": "preview"}
+    _channel_file.unlink()
+    assert update.update_channel() == "preview"
+
+
+def test_the_synced_channel_wins_over_this_machines_own(
+    tmp_path: Path, _channel_file: Path,
+) -> None:
+    from ai_config.commands import update
+
+    _channel_file.write_text("stable\n", encoding="utf-8")
+    _synced(tmp_path, '{"channel": "preview"}\n')
+
+    assert update.update_channel() == "preview"
+
+
+@pytest.mark.parametrize("text", ["garbage", '{"channel": "nightly"}', "[]", '{"other": 1}'])
+def test_an_unreadable_synced_channel_falls_back_to_this_machines_own(
+    tmp_path: Path, _channel_file: Path, text: str,
+) -> None:
+    from ai_config.commands import update
+
+    _channel_file.write_text("preview\n", encoding="utf-8")
+    _synced(tmp_path, text)
+
+    assert update.update_channel() == "preview"
+
+
+def test_without_a_data_repo_the_channel_stays_on_this_machine(
+    tmp_path: Path, _channel_file: Path,
+) -> None:
+    from ai_config.commands import update
+
+    assert update.set_update_channel("preview") is False
+    assert not (tmp_path / "data").exists()
+    assert update.update_channel() == "preview"
 
 
 _API_REPLY = b'{"tag_name": "v1.0.9"}'
@@ -967,3 +1026,26 @@ def test_update_without_a_version_pins_the_release_it_chose(monkeypatch, windows
         assert seen["tag"] == "v1.0.178"
     else:
         assert calls["env"]["AI_CONFIG_VERSION"] == "v1.0.178"
+
+
+def test_a_refused_synced_write_leaves_the_channel_as_it_was(
+    tmp_path: Path, _channel_file: Path,
+) -> None:
+    """Review 1.0.180: the CLI reported an error, yet the local write had already switched it."""
+    import os
+
+    from ai_config.commands import update
+
+    if os.name == "nt":
+        pytest.skip("symlink creation needs privileges on Windows")
+    real = tmp_path / "elsewhere.json"
+    real.write_text('{"channel": "stable"}\n', encoding="utf-8")
+    link = tmp_path / "data" / "claude" / "update-channel.json"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(real)
+
+    with pytest.raises(RuntimeError):
+        update.set_update_channel("preview")
+
+    assert update.update_channel() == "stable"
+    assert real.read_text(encoding="utf-8") == '{"channel": "stable"}\n'

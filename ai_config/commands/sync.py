@@ -5,6 +5,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from .. import note_merge
 from ..console import log_error, log_header, log_info, log_success
 from ..identical_incoming import ignored_files_overwritten, printable, step_aside_identical
 from ..paths import ENTRYPOINT, SCRIPT_DIR
@@ -43,6 +44,8 @@ def _pull_preflight() -> "tuple[int, int] | None":
         if operation != "<invalid>":
             log_error(f"Data repository has a {operation} in progress; pull cancelled.")
         return None
+    # 上次同步被打斷時暫存的筆記,不論這次要不要接上遠端都先收好
+    note_merge.recover(SCRIPT_DIR)
 
     # 只看已追蹤檔案的改動:fast-forward 不會碰到未追蹤的新檔,
     # 拿它們擋 pull 等於還沒 push 過的新技能會讓人完全無法更新。
@@ -149,9 +152,11 @@ def do_sync(tool: str) -> int:
 def fast_forward_to_upstream(behind: int, target: "str | None" = None) -> bool:
     """Fast-forward the data repository to its fetched upstream; False leaves it as it was.
 
-    git refuses when the incoming commits touch a file changed here, and the
-    local change stays untouched; untracked files identical to incoming ones
-    step aside first and come back if the merge is refused.
+    Unsaved notes the incoming commits also change are merged into them
+    (note_merge); git still refuses when they touch a tool's settings
+    changed here, and every local change then stays untouched. Untracked
+    files identical to incoming ones step aside first and come back if the
+    merge is refused.
     """
     # 同一個 commit 比對、也同一個 commit 合併:中途有人 fetch 也不會比錯對象。
     # 呼叫端已經對某個 commit 做過判斷,就傳那個進來
@@ -171,6 +176,8 @@ def fast_forward_to_upstream(behind: int, target: "str | None" = None) -> bool:
         else:
             log_error("Could not check ignored files against the incoming commits; cancelled.")
         return False
+    # 筆記先讓開(本機內容記在 .git 裡),一模一樣的檔案才看得清楚;接上之後再合併回來
+    noted = note_merge.set_aside(SCRIPT_DIR, target)
     aside = step_aside_identical(SCRIPT_DIR, target)
     merged = False
     try:
@@ -184,11 +191,15 @@ def fast_forward_to_upstream(behind: int, target: "str | None" = None) -> bool:
         # 沒合併成功就把挪開的檔案放回去:git 拒絕、逾時、Ctrl-C 都一樣
         if not merged:
             aside.undo()
+            if noted:
+                note_merge.report(note_merge.settle(SCRIPT_DIR))
     if not merged:
         if not explain_merge_refusal(fast_forward):
             _git_failure("Fast-forwarding repository updates", fast_forward)
         return False
     report_stepped_aside(aside.paths)
+    if noted:
+        note_merge.report(note_merge.settle(SCRIPT_DIR))
     log_success(
         f"Data repository fast-forwarded by {behind} "
         f"{'commit' if behind == 1 else 'commits'}"
@@ -302,7 +313,7 @@ def report_dirty_tracked(porcelain: str) -> list[str]:
     dirty = [line[3:] for line in porcelain.splitlines() if line.strip()]
     if not dirty:
         return dirty
-    log_info(f"有 {len(dirty)} 個尚未保存的修改;遠端沒有動到同一批檔案時 pull 照常進行")
+    log_info(f"有 {len(dirty)} 個尚未保存的修改;遠端沒有動到同一批檔案時 pull 照常進行,筆記兩邊都改過會自動合併")
     for path in dirty[:8]:
         print(f"  {path}")
     if len(dirty) > 8:

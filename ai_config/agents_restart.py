@@ -7,8 +7,8 @@ blocked, or draft-holding panes are skipped and reported. Every keystroke goes
 through `pane_driver`, under the pane's lock, from the identity check to the
 verified resume. The pane hosting this acg process is never exited in the
 foreground — it is handed to a detached `__agents-restart` child so `/exit`
-cannot kill the caller. Without /proc (Windows) nothing is restarted: the
-process, its account and its remote-control state cannot be confirmed.
+cannot kill the caller. Without /proc, Claude can restart when herdr confirms
+the foreground process and a separate shell, and its session record is readable.
 """
 
 import contextlib
@@ -24,13 +24,18 @@ from . import pane_agents, pane_driver, paths, rc_autostart
 from .pane_driver import PaneError
 
 COMMAND = "__agents-restart"
+NOTIFY_COMMAND = "__agents-reload-notify"
 QUIET_POLLS = pane_agents.QUIET_POLLS
 IDLE_CHECK_DELAY = 1.0
 POLL_SECONDS = 2.0
 EXIT_TIMEOUT = pane_driver.EXIT_TIMEOUT
 RESUME_TIMEOUT = 90.0
+RELOAD_TIMEOUT = 30.0
+NOTIFY_WAIT_LIMIT = 1800.0
 RC_TIMEOUT = 15.0
 TURN_LIMIT = hr.TURN_LIMIT
+_CLAUDE_RELOAD_COMMAND = "/reload-plugins"
+_RELOAD_STEP_LABEL = "重新載入 agent plugin"
 _PROBE = pane_driver.STATUS_LIMIT + 5 * pane_driver.STATUS_KEY_DELAY + pane_driver.LOCK_WAIT
 # 一格最壞要多久:探測、離開、兩次(接回+驗證)、兩次之間再離開一次
 WORST_CASE_PER_PANE = int(
@@ -38,6 +43,9 @@ WORST_CASE_PER_PANE = int(
     + 2 * (EXIT_TIMEOUT + pane_driver.EXIT_HINT_WAIT)
     + 2 * (RESUME_TIMEOUT + _PROBE + RC_TIMEOUT)
 ) + 30
+_RELOAD_WORST_CASE = int(
+    QUIET_POLLS * IDLE_CHECK_DELAY + pane_driver.LOCK_WAIT + RELOAD_TIMEOUT
+) + 15
 # 每晚的排程在 nightly._RESTART_TIMEOUT 秒後砍掉這一輪:剩下的時間不夠一格最壞情況就不開始
 RESTART_BUDGET = 1740.0
 _RC_ACTIVE_MARKER = "remote-control is active"
@@ -64,7 +72,8 @@ class PaneAgent:
 class RestartOutcome:
     pane: str
     kind: str
-    status: str   # "restarted" | "scheduled" | "dry_run" | "skipped" | "failed"
+    # "restarted" | "reloaded" | "notified" | "scheduled" | "dry_run" | "skipped" | "timed_out" | "failed"
+    status: str
     detail: str
 
 
@@ -329,6 +338,16 @@ def _identity(pane: str, agent: dict, kind: pane_agents.Kind, pid: int) -> str:
     """The conversation to resume: typed `/status` for Codex, the session record otherwise."""
     if kind == pane_agents.CODEX:
         return pane_driver.codex_status_session(pane, pid)
+    if kind == pane_agents.CLAUDE and not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+        record = pane_agents.claude_session_record(pid)
+        session = record.get("sessionId")
+        if (
+            record.get("kind", "interactive") == "interactive"
+            and record.get("entrypoint", "cli") == "cli"
+            and isinstance(session, str) and pane_agents._UUID_EXACT.fullmatch(session)
+        ):
+            return session
+        raise PaneError("讀不到可驗證的 Claude session 記錄，無法安全重開")
     return pane_driver.current_session(pane, agent, kind, pid)
 
 
@@ -379,7 +398,7 @@ def _resume_and_verify(
     return ""
 
 
-def _before_retry(pane: str, kind: pane_agents.Kind) -> str:
+def _before_retry(pane: str, kind: pane_agents.Kind, session: str) -> str:
     """Get back to a bare shell before the second attempt; '' when ready, else why not.
 
     The first attempt may have left an agent that is blocked, busy, still
@@ -396,7 +415,8 @@ def _before_retry(pane: str, kind: pane_agents.Kind) -> str:
     if pid is None:
         return "找不到重開後的行程"
     try:
-        pane_driver.exit_agent(pane, kind, "", pid)
+        expected = "" if pane_agents._is_proc_available(pane_agents.PROC_ROOT) else session
+        pane_driver.exit_agent(pane, kind, expected, pid)
     except PaneError as exc:
         return str(exc)
     return ""
@@ -414,6 +434,22 @@ def _fail(pane: str, kind: str, reason: str) -> RestartOutcome:
     return RestartOutcome(pane, kind, "failed", reason)
 
 
+def _native_restart_target(pane: str, agent: dict, kind: pane_agents.Kind) -> int:
+    if kind == pane_agents.CODEX:
+        raise PaneError("讀不到原行程的 CODEX_HOME／CODEX_SQLITE_HOME，無法保留 Codex 帳號與資料庫")
+    if kind == pane_agents.AGY:
+        raise PaneError("讀不到 Antigravity 的即時對話記錄（presence lock），無法安全重開")
+    pid = pane_agents.pane_pid(pane, kind)
+    if pid is None:
+        raise PaneError("herdr 無法確認窗格裡的 Claude 前景行程，無法安全重開")
+    info = pane_driver.process_info(pane)
+    shell = info.get("shell_pid")
+    if type(shell) is not int or shell <= 0 or shell == pid or not info.get("foreground_process_group_id"):
+        raise PaneError("herdr 無法確認 Claude 離開後可以回到窗格的 shell，無法安全重開")
+    _identity(pane, agent, kind, pid)
+    return pid
+
+
 def restart_pane(
     pane: str,
     *,
@@ -422,13 +458,19 @@ def restart_pane(
     allow_self: bool = False,
 ) -> RestartOutcome:
     """Safely restart one herdr pane agent in place while preserving its session."""
-    # 沒有 /proc 連背景重開都不排:排了也只會在背景失敗
-    if not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
-        return RestartOutcome(
-            pane, "", "skipped", "這台沒有 /proc,確認不了窗格裡的行程、帳號與遠端控制;不重開",
-        )
-
+    has_proc = pane_agents._is_proc_available(pane_agents.PROC_ROOT)
     if not allow_self and not dry_run and pane == _current_self_pane():
+        if not has_proc:
+            kind_name = ""
+            try:
+                current = pane_driver.agent(pane) or {}
+                kind_name = str(current.get("agent") or "")
+                kind = pane_agents.get_kind(kind_name)
+                if kind is None:
+                    raise PaneError("窗格裡沒有支援重開的 agent")
+                _native_restart_target(pane, current, kind)
+            except PaneError as exc:
+                return RestartOutcome(pane, kind_name, "skipped", str(exc))
         try:
             schedule_self_restart(pane)
         except PaneError as exc:
@@ -447,7 +489,10 @@ def restart_pane(
             pane, str(agent.get("agent") or ""), "skipped",
             "不是支援的 agent（僅支援 claude/codex/agy）",
         )
-    pid = pane_agents.pane_pid(pane, kind)
+    try:
+        pid = pane_agents.pane_pid(pane, kind) if has_proc else _native_restart_target(pane, agent, kind)
+    except PaneError as exc:
+        return RestartOutcome(pane, kind.name, "skipped", str(exc))
     if pid is None:
         return RestartOutcome(pane, kind.name, "skipped", f"找不到窗格裡的 {kind.name} 行程;不重開")
 
@@ -465,7 +510,7 @@ def restart_pane(
                 pane, kind.name, "dry_run",
                 "將重開（執行時先以 /status 取得 session id,離開時再比對 Codex 印出的 id）",
             )
-        session = pane_driver.current_session(pane, agent, kind, pid)
+        session = _identity(pane, agent, kind, pid)
         if not session:
             return RestartOutcome(pane, kind.name, "skipped", "讀不到 session id，無法安全重開")
         bridge = _bridge(kind, pid)
@@ -494,7 +539,10 @@ def _restart_locked(pane: str, kind: pane_agents.Kind) -> RestartOutcome:
     agent = pane_driver.agent(pane)
     if agent is None or agent.get("agent") != kind.name:
         return RestartOutcome(pane, kind.name, "skipped", "窗格裡的 agent 在上鎖前換了")
-    pid = pane_agents.pane_pid(pane, kind)
+    pid = (
+        pane_agents.pane_pid(pane, kind) if pane_agents._is_proc_available(pane_agents.PROC_ROOT)
+        else _native_restart_target(pane, agent, kind)
+    )
     if pid is None:
         return RestartOutcome(pane, kind.name, "skipped", f"找不到窗格裡的 {kind.name} 行程;不重開")
     terminal = str(pane_driver.pane_info(pane).get("terminal_id") or "")
@@ -531,7 +579,7 @@ def _restart_locked(pane: str, kind: pane_agents.Kind) -> RestartOutcome:
     last_error = ""
     for attempt in range(2):
         if attempt:
-            blocker = _before_retry(pane, kind)
+            blocker = _before_retry(pane, kind, session)
             if blocker:
                 last_error = f"{last_error}；沒有重試：{blocker}"
                 break
@@ -572,6 +620,434 @@ def restart_panes(
         outcomes.append(restart_pane(pane, dry_run=dry_run))
     outcomes.extend(restart_pane(pane, dry_run=dry_run) for pane in self_targets)
     return outcomes
+
+
+# ─── plugin reload in idle panes ──────────────────────────────
+
+
+def _format_wait_limit(wait_limit: float) -> str:
+    minutes = int(wait_limit // 60)
+    if minutes >= 1 and int(wait_limit) % 60 == 0:
+        return f"{minutes} 分鐘"
+    return f"{int(wait_limit)} 秒"
+
+
+def _plugin_version_for(kind: pane_agents.Kind) -> str:
+    from . import claude_plugin
+
+    versions = claude_plugin.installed_plugin_versions()
+    raw = versions.get(kind.name)
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    if isinstance(raw, dict):
+        found = [v.strip() for v in raw.values() if isinstance(v, str) and v.strip()]
+        if found:
+            return max(found, key=claude_plugin._version_key)
+    return claude_plugin._target_version(claude_plugin._release_ref()) or ""
+
+
+def _plugin_reload_notice(pane: str, kind: pane_agents.Kind, version: str = "") -> str:
+    prefix = f"acg plugin 已更新到 {version}" if version else "acg plugin 已更新"
+    return (
+        f"{prefix}，請告知使用者需要重開這個窗格，"
+        f"或執行 {paths.ENTRYPOINT} agents restart {pane} 以載入新版 plugin"
+    )
+
+
+def _deferrable_reason(pane: str, agent: dict, kind: pane_agents.Kind) -> str:
+    """Return why a busy/draft pane should wait for a deferred herdr notice, else ''."""
+    status = str(agent.get("agent_status") or "")
+    if status == "working":
+        return "正在忙（working）"
+    if status not in _STOPPED:
+        return ""
+    from . import messaging
+
+    try:
+        shown = pane_driver.screen(pane)
+    except PaneError:
+        return ""
+    if shown.strip() and messaging._input_state(shown, kind.name) == "draft":
+        return "輸入框有草稿"
+    return ""
+
+
+def schedule_reload_notify(
+    pane: str,
+    kind: pane_agents.Kind,
+    version: str = "",
+    *,
+    wait_limit: "float | None" = None,
+) -> str:
+    """Schedule a detached waiter to notify `pane` via herdr once idle with an empty box."""
+    limit = NOTIFY_WAIT_LIMIT if wait_limit is None else wait_limit
+    pane_driver.claim_schedule(pane)
+    return pane_driver.spawn_detached(
+        [NOTIFY_COMMAND, pane, kind.name, version or "-", str(max(1, int(limit)))],
+        pane,
+    )
+
+
+def _record_reload_notify_timeout(pane: str, kind_name: str, detail: str) -> None:
+    """Persist a deferred plugin-notify timeout into `autoupdate-last.json`."""
+    from . import autoupdate
+    from .locking import exclusive_lock
+
+    entry = f"{pane} ({kind_name}): {detail}"
+    with exclusive_lock(".acg-autoupdate-result.lock"):
+        last = autoupdate.last_run()
+        existing = next(
+            (step for step in (last["steps"] if last else []) if step.name == _RELOAD_STEP_LABEL),
+            None,
+        )
+        if existing is not None and existing.warn and existing.note and pane not in existing.note:
+            note = f"{existing.note}；{entry}"
+        else:
+            note = entry
+        autoupdate.record_step(autoupdate.Step(_RELOAD_STEP_LABEL, ok=True, warn=True, note=note))
+
+
+def _wait_and_notify_panes(
+    deferred: "list[tuple[str, pane_agents.Kind, str]]",
+    *,
+    wait_limit: "float | None" = None,
+) -> list[RestartOutcome]:
+    """Wait concurrently up to `wait_limit` for busy/draft panes to go idle & empty, then notify."""
+    from . import messaging
+
+    limit = NOTIFY_WAIT_LIMIT if wait_limit is None else wait_limit
+    deadline = time.monotonic() + limit
+    pending: dict[str, tuple[pane_agents.Kind, str]] = {
+        pane: (kind, version) for pane, kind, version in deferred
+    }
+    quiet: dict[str, int] = dict.fromkeys(pending, 0)
+    results: dict[str, RestartOutcome] = {}
+    last_skip: dict[str, str] = {}
+
+    while pending:
+        for pane in list(pending):
+            kind, version = pending[pane]
+            try:
+                agent = pane_driver.agent(pane)
+            except pane_driver.HerdrUnavailable:
+                quiet[pane] = 0
+                continue
+            if agent is None or agent.get("agent") != kind.name:
+                results[pane] = RestartOutcome(
+                    pane, kind.name, "skipped", "等候期間窗格已離開或切換 agent，略過通知",
+                )
+                del pending[pane]
+                continue
+            status = str(agent.get("agent_status") or "")
+            if status not in _STOPPED:
+                quiet[pane] = 0
+                continue
+            quiet[pane] += 1
+            if quiet[pane] < QUIET_POLLS:
+                continue
+            try:
+                shown = pane_driver.screen(pane)
+            except PaneError:
+                quiet[pane] = 0
+                continue
+            if not shown.strip() or messaging._input_state(shown, kind.name) != "empty":
+                continue
+            if kind == pane_agents.CLAUDE:
+                # Claude 自己會執行斜線指令:閒下來就直接重新載入,不用請它轉告使用者
+                outcome = _reload_claude_pane(pane)
+                if outcome.status == "skipped" and not _gone(outcome.detail):
+                    last_skip[pane] = outcome.detail
+                    quiet[pane] = 0
+                    continue
+                results[pane] = outcome
+                del pending[pane]
+                continue
+            notice = _plugin_reload_notice(pane, kind, version)
+            try:
+                messaging.send_herdr_notice(pane, kind.name, notice, allow_working=False)
+            except messaging.MessagingError as exc:
+                cause = exc.__cause__
+                if isinstance(
+                    cause, (pane_driver.PaneNotReady, pane_driver.PaneBusy, pane_driver.HerdrUnavailable),
+                ):
+                    quiet[pane] = 0
+                    continue
+                results[pane] = RestartOutcome(pane, kind.name, "failed", str(exc))
+                del pending[pane]
+                continue
+            results[pane] = RestartOutcome(pane, kind.name, "notified", f"已於閒置後送出通知：{notice}")
+            del pending[pane]
+
+        if not pending:
+            break
+        if time.monotonic() >= deadline:
+            limit_text = _format_wait_limit(limit)
+            for pane, (kind, _version) in pending.items():
+                why = (
+                    f"最後一次沒送出的原因：{last_skip[pane]}" if pane in last_skip
+                    else "仍未閒置或輸入框仍有草稿"
+                )
+                results[pane] = RestartOutcome(
+                    pane, kind.name, "timed_out", f"等候超過 {limit_text}{why}，未送出{_action(kind)}",
+                )
+            break
+        time.sleep(POLL_SECONDS)
+
+    return [results[pane] for pane, _kind, _version in deferred if pane in results]
+
+
+def _reload_claude_pane(pane: str, *, dry_run: bool = False) -> RestartOutcome:
+    kind = pane_agents.CLAUDE
+    agent, skip_reason = _check_quiet_idle(pane, wait_for_idle=False)
+    if agent is None:
+        return RestartOutcome(pane, kind.name, "skipped", skip_reason)
+    if agent.get("agent") != kind.name:
+        return RestartOutcome(
+            pane, str(agent.get("agent") or ""), "skipped",
+            f"窗格裡已不是 {kind.name}",
+        )
+
+    from . import messaging
+
+    try:
+        shown = pane_driver.screen(pane)
+    except PaneError as exc:
+        return RestartOutcome(pane, kind.name, "skipped", str(exc))
+    if not shown.strip():
+        return RestartOutcome(pane, kind.name, "skipped", "讀不到窗格畫面，無法確認輸入框空白")
+    box = messaging._input_state(shown, kind.name)
+    if box == "draft":
+        return RestartOutcome(pane, kind.name, "skipped", "輸入框有草稿")
+    if box != "empty":
+        return RestartOutcome(pane, kind.name, "skipped", "找不到輸入框（可能在選單或確認畫面）")
+
+    if dry_run:
+        return RestartOutcome(pane, kind.name, "dry_run", f"將送出 {_CLAUDE_RELOAD_COMMAND}")
+
+    try:
+        with pane_driver.pane_lock(pane):
+            locked_agent = pane_driver.agent(pane)
+            if locked_agent is None or locked_agent.get("agent") != kind.name:
+                return RestartOutcome(pane, kind.name, "skipped", "窗格裡的 agent 在上鎖前換了")
+            pid = pane_agents.pane_pid(pane, kind)
+            if pane_agents._is_proc_available(pane_agents.PROC_ROOT) and pid is None:
+                return RestartOutcome(pane, kind.name, "skipped", f"找不到窗格裡的 {kind.name} 行程;不送出")
+            session = pane_driver.current_session(pane, locked_agent, kind, pid)
+            pane_driver.type_into_agent(pane, kind, session, _CLAUDE_RELOAD_COMMAND, pid=pid)
+            settled, err = pane_driver.wait_settled(pane, kind, RELOAD_TIMEOUT)
+    except pane_driver.HerdrUnavailable as exc:
+        if "可能已經送到" in str(exc):
+            return RestartOutcome(pane, kind.name, "failed", str(exc))
+        return RestartOutcome(pane, kind.name, "skipped", str(exc))
+    except PaneError as exc:
+        if str(exc).startswith("herdr:"):
+            return RestartOutcome(pane, kind.name, "failed", str(exc))
+        return RestartOutcome(pane, kind.name, "skipped", str(exc))
+
+    if settled is None:
+        return RestartOutcome(pane, kind.name, "failed", f"送出 {_CLAUDE_RELOAD_COMMAND} 後{err}")
+    return RestartOutcome(pane, kind.name, "reloaded", f"已送出 {_CLAUDE_RELOAD_COMMAND}")
+
+
+def _gone(detail: str) -> bool:
+    """A skip that waiting cannot fix: the Claude in the pane left or was replaced."""
+    return any(mark in detail for mark in ("沒有 agent", "已不是", "上鎖前換了", "行程"))
+
+
+def _action(kind: pane_agents.Kind) -> str:
+    return _CLAUDE_RELOAD_COMMAND if kind == pane_agents.CLAUDE else "通知"
+
+
+def _is_deferrable_skip(outcome: RestartOutcome) -> bool:
+    return outcome.status == "skipped" and ("正在忙" in outcome.detail or "草稿" in outcome.detail)
+
+
+def _schedule_or_dry_run_notify(
+    pane: str,
+    kind: pane_agents.Kind,
+    reason: str,
+    *,
+    dry_run: bool,
+    version: str,
+    wait_limit: float,
+) -> RestartOutcome:
+    limit_text = _format_wait_limit(wait_limit)
+    if dry_run:
+        return RestartOutcome(
+            pane, kind.name, "dry_run",
+            f"{reason}；正式執行將排程等待閒置且輸入框空白後送出{_action(kind)}（上限 {limit_text}）",
+        )
+    ver = version or _plugin_version_for(kind)
+    try:
+        schedule_reload_notify(pane, kind, ver, wait_limit=wait_limit)
+    except PaneError as exc:
+        return RestartOutcome(pane, kind.name, "skipped", str(exc))
+    return RestartOutcome(
+        pane, kind.name, "scheduled",
+        f"{reason}，已排程等待閒置且輸入框空白後送出{_action(kind)}（上限 {limit_text}）",
+    )
+
+
+def reload_plugin_pane(
+    pane: str,
+    *,
+    dry_run: bool = False,
+    kind_hint: str = "",
+    version: str = "",
+    wait_limit: "float | None" = None,
+    defer_notify: bool = True,
+) -> RestartOutcome:
+    """Refresh an idle agent pane after an acg plugin update, or defer a herdr notice.
+
+    Idle empty-box Claude Code panes receive `/reload-plugins` in place via
+    `pane_driver`; idle Codex and Antigravity panes delegate to `restart_pane`.
+    Working or draft-holding panes are scheduled for a deferred `acg msg`
+    notification once idle with an empty input box (up to `NOTIFY_WAIT_LIMIT`).
+    Blocked panes and the caller's own pane are always skipped.
+    """
+    if pane == _current_self_pane():
+        return RestartOutcome(pane, kind_hint, "skipped", "目前所在窗格，略過")
+
+    try:
+        agent = pane_driver.agent(pane)
+    except PaneError as exc:
+        return RestartOutcome(pane, kind_hint, "skipped", str(exc))
+    if agent is None:
+        return RestartOutcome(pane, kind_hint, "skipped", "窗格裡沒有 agent")
+
+    kind = pane_agents.get_kind(str(agent.get("agent") or ""))
+    if kind is None:
+        return RestartOutcome(
+            pane, str(agent.get("agent") or ""), "skipped",
+            "不是支援的 agent（僅支援 claude/codex/agy）",
+        )
+
+    limit = NOTIFY_WAIT_LIMIT if wait_limit is None else wait_limit
+    reason = _deferrable_reason(pane, agent, kind)
+    if reason and defer_notify:
+        return _schedule_or_dry_run_notify(
+            pane, kind, reason, dry_run=dry_run, version=version, wait_limit=limit,
+        )
+
+    if kind == pane_agents.CLAUDE:
+        outcome = _reload_claude_pane(pane, dry_run=dry_run)
+    else:
+        outcome = restart_pane(pane, dry_run=dry_run)
+        if not outcome.kind:
+            outcome = RestartOutcome(outcome.pane, kind.name, outcome.status, outcome.detail)
+
+    if defer_notify and _is_deferrable_skip(outcome):
+        return _schedule_or_dry_run_notify(
+            pane, kind, outcome.detail, dry_run=dry_run, version=version, wait_limit=limit,
+        )
+    return outcome
+
+
+def reload_plugin_panes(
+    *,
+    dry_run: bool = False,
+    kinds: "set[str] | None" = None,
+    budget: float = RESTART_BUDGET,
+    wait: bool = False,
+    wait_limit: "float | None" = None,
+) -> "list[RestartOutcome] | None":
+    """Reload acg plugins in local herdr panes; busy/draft panes wait for a herdr notice."""
+    items = list_pane_agents()
+    if items is None:
+        return None
+    if kinds is not None:
+        items = [item for item in items if item.kind.name in kinds]
+
+    self_pane = _current_self_pane()
+    deadline = time.monotonic() + budget
+    limit = NOTIFY_WAIT_LIMIT if wait_limit is None else wait_limit
+    outcomes: list[RestartOutcome] = []
+    deferred: list[tuple[str, pane_agents.Kind, str]] = []
+    version_cache: dict[str, str] = {}
+
+    def _ver(kind: pane_agents.Kind) -> str:
+        if kind.name not in version_cache:
+            version_cache[kind.name] = _plugin_version_for(kind)
+        return version_cache[kind.name]
+
+    for item in items:
+        if item.pane == self_pane:
+            outcomes.append(RestartOutcome(item.pane, item.kind.name, "skipped", "目前所在窗格，略過"))
+            continue
+        if wait and not dry_run:
+            try:
+                agent = pane_driver.agent(item.pane)
+            except PaneError as exc:
+                outcomes.append(RestartOutcome(item.pane, item.kind.name, "skipped", str(exc)))
+                continue
+            if agent is None:
+                outcomes.append(RestartOutcome(item.pane, item.kind.name, "skipped", "窗格裡沒有 agent"))
+                continue
+            if _deferrable_reason(item.pane, agent, item.kind):
+                deferred.append((item.pane, item.kind, _ver(item.kind)))
+                continue
+        if not dry_run:
+            needed = _RELOAD_WORST_CASE if item.kind == pane_agents.CLAUDE else WORST_CASE_PER_PANE
+            if deadline - time.monotonic() < needed:
+                outcomes.append(RestartOutcome(
+                    item.pane, item.kind.name, "skipped",
+                    f"這一輪剩下的時間不夠重新載入這一格（最壞要 {needed} 秒），留給下次",
+                ))
+                continue
+        outcome = reload_plugin_pane(
+            item.pane,
+            dry_run=dry_run,
+            kind_hint=item.kind.name,
+            version=_ver(item.kind),
+            wait_limit=limit,
+            defer_notify=not wait,
+        )
+        if wait and not dry_run and _is_deferrable_skip(outcome):
+            deferred.append((item.pane, item.kind, _ver(item.kind)))
+            continue
+        outcomes.append(outcome)
+
+    if deferred:
+        outcomes.extend(_wait_and_notify_panes(deferred, wait_limit=limit))
+    return outcomes
+
+
+def run_notify_detached(args: list[str]) -> int:
+    """Detached worker: wait for one busy/draft pane to go idle & empty, then send herdr notice."""
+    if len(args) != 4 or not args[0] or not args[1]:
+        return 1
+    pane, kind_name, version_arg, wait_text = args
+    kind = pane_agents.get_kind(kind_name)
+    if kind is None:
+        return 1
+    try:
+        wait_limit = float(int(wait_text))
+    except ValueError:
+        return 1
+    if wait_limit <= 0:
+        return 1
+    version = "" if version_arg == "-" else version_arg
+    try:
+        outcomes = _wait_and_notify_panes([(pane, kind, version)], wait_limit=wait_limit)
+        if not outcomes:
+            return 0
+        outcome = outcomes[0]
+        if outcome.status == "timed_out":
+            hr.report_failure(NOTIFY_COMMAND, f"窗格 {pane} ({kind.name}) {outcome.detail}")
+            _record_reload_notify_timeout(pane, kind.name, outcome.detail)
+            return 1
+        if outcome.status == "failed":
+            hr.report_failure(
+                NOTIFY_COMMAND,
+                f"窗格 {pane} ({kind.name}) 送出 plugin 更新通知失敗：{outcome.detail}",
+            )
+            return 1
+        return 0
+    except PaneError as exc:
+        hr.report_failure(NOTIFY_COMMAND, str(exc))
+        return 1
+    finally:
+        pane_driver.release_schedule(pane)
 
 
 def run_detached(args: list[str]) -> int:

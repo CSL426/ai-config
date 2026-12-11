@@ -54,6 +54,9 @@ MEMORY_COMMANDS = (
     "status", "enable", "disable", "adopt", "release", "path", "push",
     "handoff", "autopush",
 )
+AUTOUPDATE_COMMANDS = (
+    "status", "enable", "disable", "run", "restart-sessions", "reload-plugins", "tidy",
+)
 SHELLS = ("bash", "powershell")
 
 
@@ -67,6 +70,7 @@ def bash_completion() -> str:
     deploy_options = " ".join(DEPLOY_OPTIONS)
     memory_commands = " ".join(MEMORY_COMMANDS)
     hooks_commands = " ".join(HOOKS_COMMANDS)
+    autoupdate_commands = " ".join(AUTOUPDATE_COMMANDS)
     shells = " ".join(SHELLS)
     return f"""_ai_config_completion() {{
     local current command previous
@@ -123,9 +127,11 @@ def bash_completion() -> str:
             ;;
         agents)
             if (( COMP_CWORD == 2 )); then
-                COMPREPLY=( $(compgen -W 'list restart rc tidy' -- "$current") )
+                COMPREPLY=( $(compgen -W 'list restart reload-plugins rc tidy' -- "$current") )
             elif [[ "${{COMP_WORDS[2]}}" == restart ]]; then
                 COMPREPLY=( $(compgen -W '--stale --dry-run' -- "$current") )
+            elif [[ "${{COMP_WORDS[2]}}" == reload-plugins ]]; then
+                COMPREPLY=( $(compgen -W '--dry-run --wait' -- "$current") )
             elif (( COMP_CWORD == 3 )) && [[ "${{COMP_WORDS[2]}}" == rc ]]; then
                 COMPREPLY=( $(compgen -W 'status enable disable' -- "$current") )
             elif [[ "${{COMP_WORDS[2]}}" == tidy ]]; then
@@ -141,10 +147,13 @@ def bash_completion() -> str:
             ;;
         autoupdate)
             if (( COMP_CWORD == 2 )); then
-                COMPREPLY=( $(compgen -W 'status enable disable run restart-sessions tidy' -- "$current") )
-            elif (( COMP_CWORD == 3 )) &&
-                [[ "${{COMP_WORDS[2]}}" == restart-sessions || "${{COMP_WORDS[2]}}" == tidy ]]; then
-                COMPREPLY=( $(compgen -W 'status enable disable' -- "$current") )
+                COMPREPLY=( $(compgen -W '{autoupdate_commands}' -- "$current") )
+            elif (( COMP_CWORD == 3 )); then
+                case "${{COMP_WORDS[2]}}" in
+                    restart-sessions|reload-plugins|tidy)
+                        COMPREPLY=( $(compgen -W 'status enable disable' -- "$current") )
+                        ;;
+                esac
             fi
             ;;
         completion)
@@ -272,10 +281,13 @@ def powershell_completion() -> str:
                 $arguments.Count -eq 1 -or
                 ($arguments.Count -eq 2 -and $arguments[-1] -eq $wordToComplete)
             ) {{
-                $candidates = @('list', 'restart', 'rc', 'tidy')
+                $candidates = @('list', 'restart', 'reload-plugins', 'rc', 'tidy')
             }}
             elseif ($arguments[1] -eq 'restart') {{
                 $candidates = @('--stale', '--dry-run')
+            }}
+            elseif ($arguments[1] -eq 'reload-plugins') {{
+                $candidates = @('--dry-run', '--wait')
             }}
             elseif ($arguments[1] -eq 'rc') {{
                 $candidates = @('status', 'enable', 'disable')
@@ -303,9 +315,9 @@ def powershell_completion() -> str:
                 $arguments.Count -eq 1 -or
                 ($arguments.Count -eq 2 -and $arguments[-1] -eq $wordToComplete)
             ) {{
-                $candidates = @('status', 'enable', 'disable', 'run', 'restart-sessions', 'tidy')
+                $candidates = @('status', 'enable', 'disable', 'run', 'restart-sessions', 'reload-plugins', 'tidy')
             }}
-            elseif ($arguments[1] -in @('restart-sessions', 'tidy')) {{
+            elseif ($arguments[1] -in @('restart-sessions', 'reload-plugins', 'tidy')) {{
                 $candidates = @('status', 'enable', 'disable')
             }}
             else {{

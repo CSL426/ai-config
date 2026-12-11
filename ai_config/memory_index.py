@@ -4,11 +4,12 @@ import json
 import os
 import re
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import memory_journal, memory_paths
 from .links import _path_identity
+from .note_merge import conflict_copies
 from .safety import SECRET_PATTERN, is_reparse_point
 
 INDEX_TEMPLATE = """# 共用記憶
@@ -58,7 +59,8 @@ def index_drift(index: Path, subdir: str) -> tuple[list[str], list[str]]:
         present = {
             item.name
             for item in root.iterdir()
-            if item.is_file() and item.suffix == ".md"
+            # 衝突副本另外由開場提醒列出,等人合併後就會刪掉,不必進索引
+            if item.is_file() and item.suffix == ".md" and not memory_paths.is_conflict_copy(item.name)
         }
     return sorted(present - linked), sorted(linked - present)
 
@@ -176,6 +178,8 @@ class MemoryStatus:
     index_unlisted: list[str]
     index_dangling: list[str]
     secret_notes: list[str]
+    # 同步時合併不了、等人併回原檔的筆記副本
+    conflict_copies: list[str] = field(default_factory=list)
 
     @property
     def enabled(self) -> bool:
@@ -213,6 +217,7 @@ def inspect(cwd: "Path | None" = None) -> MemoryStatus:
         index_unlisted=unlisted,
         index_dangling=dangling,
         secret_notes=secret_notes(),
+        conflict_copies=conflict_copies(memory_paths.memory_dir().parent),
     )
 
 

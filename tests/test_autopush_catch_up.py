@@ -46,11 +46,22 @@ def _other_machine_appends(other: Path, text: str) -> None:
     _git(other, "push", "-q", "origin", "HEAD")
 
 
-def test_a_conflict_leaves_the_repository_exactly_as_it_was(machines) -> None:
-    # 兩台在同一份日誌的同一處各記一筆:接上時套回本機改動會衝突。
-    # 以前會把衝突標記留在工作區、改動留在 stash,之後每次 pull 都失敗
+def test_a_tool_conflict_leaves_the_repository_exactly_as_it_was(machines) -> None:
+    # 工具設定兩台各改一處:接上時套回本機改動會衝突。以前會把衝突標記留在工作區、
+    # 改動留在 stash,之後每次 pull 都失敗。同時改過的筆記也要原樣放回
     mine, other = machines
+    settings = "codex/config.toml"
+    (other / settings).parent.mkdir()
+    (other / settings).write_text('model = "a"\n', encoding="utf-8")
+    _git(other, "add", ".")
+    _git(other, "commit", "-qm", "settings")
+    _git(other, "push", "-q", "origin", "HEAD")
+    _git(mine, "pull", "-q")
+    (other / settings).write_text('model = "b"\n', encoding="utf-8")
+    _git(other, "commit", "-qam", "other settings")
     _other_machine_appends(other, "## 09:34\nfrom the other machine\n")
+    (mine / settings).write_text('model = "c"\n', encoding="utf-8")
+    _git(mine, "commit", "-qam", "my settings")
     local = "## 00:27\nshared start\n## 00:32\nfrom this machine\n"
     (mine / JOURNAL).write_text(local, encoding="utf-8")
     _git(mine, "fetch", "-q")
@@ -61,6 +72,22 @@ def test_a_conflict_leaves_the_repository_exactly_as_it_was(machines) -> None:
     assert (mine / JOURNAL).read_text(encoding="utf-8") == local
     assert _git(mine, "rev-parse", "HEAD") == head
     assert _git(mine, "diff", "--name-only", "--diff-filter=U") == ""
+    assert _git(mine, "stash", "list") == ""
+
+
+def test_one_journal_both_machines_appended_to_is_merged(machines) -> None:
+    """Three machines, 2026-12-10/11: this case aborted and was reported every night."""
+    mine, other = machines
+    _other_machine_appends(other, "## 09:34\nfrom the other machine\n")
+    (mine / JOURNAL).write_text("## 00:27\nshared start\n## 00:32\nfrom this machine\n", encoding="utf-8")
+    _git(mine, "fetch", "-q")
+
+    assert autopush._catch_up() is True
+
+    text = (mine / JOURNAL).read_text(encoding="utf-8")
+    assert "from this machine" in text and "from the other machine" in text
+    assert text.count("shared start") == 1
+    assert _git(mine, "rev-list", "--count", "HEAD..@{upstream}") == "0"
     assert _git(mine, "stash", "list") == ""
 
 
@@ -149,7 +176,10 @@ def test_a_different_local_copy_is_never_thrown_away(machines) -> None:
     assert step_aside_identical(mine, _git(mine, "rev-parse", "@{upstream}")).paths == []
     assert (mine / ARCHIVED).read_text(encoding="utf-8") == "## Goal\n本機改過\n"
     assert not (mine / HANDOFF).exists(), "合併還是會被擋,工作區一個字都不動"
-    assert autopush._catch_up() is False
+    # 筆記兩邊各寫了不同內容:合併成一份,兩邊的行都在
+    assert autopush._catch_up() is True
+    merged = (mine / ARCHIVED).read_text(encoding="utf-8")
+    assert "本機改過" in merged and "收尾" in merged
 
 
 

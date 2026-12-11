@@ -50,13 +50,23 @@ acg memory handoff claim "<工作線名稱>"
 
 如果 `claim` 發現要接的線就是**目前這段對話自己寫的**(使用者還沒清空對話就跑了 pickup):
 
-- 在 herdr 窗格裡（Claude Code、Codex、Antigravity 皆適用）:`claim` 不會認領那條線,而是直接排好背景程序、印出「這一輪結束後會自動清空再接手」（Claude／Antigravity 送 `/clear`，Codex 送 `/new`）。照 `claim` 的輸出轉告使用者(輸入框有草稿時不會動作)就結束這一輪,**不要自己叫使用者手動清空**,也不要再重試 `claim`。
+- 在 herdr 窗格裡（Claude Code、Codex、Antigravity 皆適用）:`claim` 不會認領那條線,而是直接排好背景程序、印出「這一輪結束後會自動清空再接手」（Claude／Antigravity 送 `/clear`，Codex 送 `/new`）。窗格跑的是舊版程式時(Linux 判斷得出來),不只清空,會結束舊程式、用新版開全新的對話(原本開著 Remote Control 就帶 `--rc`),取回名字後再接手;新版起不來就接回原本的對話並回報。照 `claim` 的輸出轉告使用者(輸入框有草稿時不會動作)就結束這一輪,**不要自己叫使用者手動清空**,也不要再重試 `claim`。
 - 不在 herdr 裡:`claim` 會照舊認領並印一句提醒請使用者先清空對話,把這句提醒轉告使用者。
 
 認領會印出那條線的進度,同時把這則交接結案、記下是誰接走的。寫交接的那個舊 Claude Code session
 (`/clear` 之前那個)的對話紀錄會被移到 `~/.claude/archived-sessions/`,`/resume` 就不會
 再列出一堆同名的對話;輸出裡提到這件事時照實轉告,要找回就把檔案搬回 `~/.claude/projects/`。讀完之後,用你自己的話跟使用者
 確認理解的接手點,再開始工作。收工時若還沒做完,用 `/acg:handoff`（支援外掛斜線指令的工具）、`/acg handoff` 或說「交接」寫一份新的交接。
+
+## 自己替別的窗格清空或重開時
+
+能用 `acg memory handoff restart`、`acg agents restart` 就用它們,下面這些陷阱它們都處理掉了。非得自己動手
+(例如替小弟窗格清空)時:
+
+- 送 `/clear` 前先確認交接檔存在(`acg memory handoff list` 看得到那條線);沒有交接就清空,這條線就丟了。
+- `claude --resume` 不等於清空:它重開行程、接回同一段對話,只能拿來套用新版,context 一點都沒少。
+- 從 Windows 的 Git Bash 送斜線指令要加 `MSYS_NO_PATHCONV=1`,不然 `/clear` 會被改寫成 Windows 路徑。
+- `herdr agent prompt` 的 `--timeout` 要配 `--wait`,單獨用會被拒絕。
 
 被拒絕表示這條線已經被別的 session 接走了。把是誰告訴使用者,不要自己重試。
 

@@ -255,23 +255,30 @@ def _catch_up() -> bool:
     """Replay our memory commits on top of the remote. False if it conflicts.
 
     Several machines pushing on the same schedule will each be behind by
-    the time they wake. Rebasing keeps them from rejecting each other; a
-    real conflict aborts and stays for a person, because resolving one
-    unattended could silently drop somebody's notes.
+    the time they wake. Rebasing keeps them from rejecting each other.
+    Notes both sides changed are merged with git's union (note_merge), and
+    one that cannot be merged becomes a conflict copy rather than a stop.
+    Anything else that conflicts aborts and stays for a person, because
+    resolving it unattended could silently drop somebody's settings.
     """
+    from . import note_merge
+    from .identical_incoming import step_aside_identical
+
     head = _git("rev-parse", "HEAD")
     before = head.stdout.strip() if head is not None and head.returncode == 0 else ""
     stashes = _stash_count()
-    from .identical_incoming import step_aside_identical
 
     target = _git("rev-parse", "--verify", "@{upstream}")
     if target is None or target.returncode != 0:
         return False
     upstream = target.stdout.strip()
+    noted = note_merge.set_aside(SCRIPT_DIR, upstream)
     aside = step_aside_identical(SCRIPT_DIR, upstream)
     result = _git("rebase", "--autostash", upstream)
     if (result is not None and result.returncode == 0
             and not _unmerged() and _stash_count() == stashes):
+        if noted:
+            note_merge.report(note_merge.settle(SCRIPT_DIR))
         return True
     _git("rebase", "--abort")
     # 搬上去之後把本機改動套回來時衝突,git 會把改動留在 stash、把衝突標記
@@ -281,6 +288,9 @@ def _catch_up() -> bool:
         _git("reset", "-q", "--hard", before)
         _git("stash", "pop", "-q")
     aside.undo()
+    if noted:
+        # 回到原本的 commit 了:暫存的筆記原樣放回
+        note_merge.report(note_merge.settle(SCRIPT_DIR))
     return False
 
 
@@ -372,6 +382,11 @@ def decide(stale_hours: float = DEFAULT_STALE_HOURS, preview: bool = False) -> D
     """
     if not memory_dir().is_dir():
         return Decision(False, "沒有記憶目錄")
+    if not preview:
+        from .note_merge import recover
+
+        # 上次被打斷的合併先收好,不然暫存在 .git 裡的筆記不會被推上去
+        recover(SCRIPT_DIR)
     # 先問遠端再看本機。順序反過來的話,沒有變更的機器永遠不會 fetch,
     # origin/main 會一直停在幾天前的快照,落後判斷等於失效
     # 落後就先接上,即使沒有東西要推。共用的時間表就住在記憶目錄裡,

@@ -568,3 +568,98 @@ def test_restart_claude_fails_if_forced_rc_does_not_establish_bridge(
     assert outcome.status == "failed"
     assert "未取得 bridgeSessionId" in outcome.detail
     assert "remote-control is active" in outcome.detail
+
+
+def test_cli_restart_stale_warns_when_staleness_unknown_without_proc(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    sample = [
+        agents_restart.PaneAgent("w1:p1", "lead", pane_agents.CLAUDE, "s1", None, "", "2.1.339", None, "idle"),
+    ]
+    monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: False)
+    monkeypatch.setattr(agents_restart, "list_pane_agents", lambda: sample)
+
+    code = run_agents(["restart", "--stale"])
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "/proc" in captured.out + captured.err
+    assert "沒有需要重開" not in captured.out + captured.err
+
+
+def test_autoupdate_restart_sessions_enable_warns_without_proc(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: False)
+
+    assert run_autoupdate(["restart-sessions", "enable"]) == 0
+    captured = capsys.readouterr()
+    assert "/proc" in captured.out + captured.err
+
+
+def test_nightly_records_warning_step_when_restart_sessions_cannot_judge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(autopush, "platform_name", lambda: "linux")
+    monkeypatch.setattr(autopush, "_systemctl", Mock(return_value=Mock(returncode=0, stderr="")))
+    monkeypatch.setattr(autopush, "forget_missed_runs", lambda timer: None)
+    monkeypatch.setattr(autopush, "_claim_slot", lambda hour: None)
+    monkeypatch.setattr(paths, "scheduled_command", lambda: ["acg"])
+
+    autoupdate.enable()
+    autoupdate.set_restart_sessions(True)
+    monkeypatch.setattr(autoupdate, "run", lambda *, scheduled: 0)
+    monkeypatch.setattr(
+        nightly.subprocess, "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 2),
+    )
+
+    assert nightly.run(12) == 0
+    last = autoupdate.last_run()
+    assert last is not None
+    restart_steps = [s for s in last["steps"] if s.name == "重開舊版 agent 窗格"]
+    assert len(restart_steps) == 1
+    assert restart_steps[0].ok and restart_steps[0].warn
+    assert restart_steps[0] in autoupdate.failures()[1]
+
+
+def test_cli_restart_stale_warns_when_every_pane_staleness_is_unknown(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    sample = [
+        agents_restart.PaneAgent("w1:p1", "lead", pane_agents.CLAUDE, "s1", 10, "", "", None, "idle"),
+        agents_restart.PaneAgent("w1:p2", "coder", pane_agents.CODEX, "s2", 20, "", "", None, "idle"),
+    ]
+    monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: True)
+    monkeypatch.setattr(agents_restart, "list_pane_agents", lambda: sample)
+
+    assert run_agents(["restart", "--stale"]) == 2
+    out = capsys.readouterr().out
+    assert "無法判斷" in out
+    assert "沒有需要重開" not in out
+
+
+def test_nightly_records_failure_step_when_restart_sessions_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(autopush, "platform_name", lambda: "linux")
+    monkeypatch.setattr(autopush, "_systemctl", Mock(return_value=Mock(returncode=0, stderr="")))
+    monkeypatch.setattr(autopush, "forget_missed_runs", lambda timer: None)
+    monkeypatch.setattr(autopush, "_claim_slot", lambda hour: None)
+    monkeypatch.setattr(paths, "scheduled_command", lambda: ["acg"])
+
+    autoupdate.enable()
+    autoupdate.set_restart_sessions(True)
+    monkeypatch.setattr(autoupdate, "run", lambda *, scheduled: 0)
+    monkeypatch.setattr(
+        nightly.subprocess, "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 1),
+    )
+
+    assert nightly.run(12) == 1
+    last = autoupdate.last_run()
+    assert last is not None
+    restart_steps = [s for s in last["steps"] if s.name == "重開舊版 agent 窗格"]
+    assert len(restart_steps) == 1
+    assert not restart_steps[0].ok
+    assert restart_steps[0] in autoupdate.failures()[1]

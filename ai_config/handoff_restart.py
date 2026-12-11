@@ -13,7 +13,7 @@ different conversation.
 import contextlib
 import time
 
-from . import pane_agents, pane_driver
+from . import pane_agents, pane_driver, paths
 
 COMMAND = "__handoff-restart"
 CLEAR = "/clear"
@@ -85,10 +85,15 @@ def schedule(thread: str = "") -> str:
         # Codex 的對話只認 CODEX_THREAD_ID:herdr 的值可能是別格的,背景程序之後讀到的也可能已換過
         if not codex_thread:
             raise RestartError(f"讀不到窗格 {pane} 這段 Codex 對話的 id;請自己 /new 再接手")
-        # 背景程序要用 /status 確認對話,那需要窗格裡的 Codex 行程:沒有 /proc 就現在拒絕
+        # 背景程序要用 /status 確認對話,那需要窗格裡的 Codex 行程
         if pane_agents.pane_pid(pane, kind) is None:
-            raise RestartError(f"找不到窗格 {pane} 的 Codex 行程(沒有 /proc 的系統不支援);請自己 /new 再接手")
+            raise RestartError(f"找不到窗格 {pane} 的 Codex 行程;請自己 /new 再接手")
         session = codex_thread.lower()
+    elif kind == pane_agents.AGY and not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+        raise RestartError(
+            f"沒有 /proc 無法讀取窗格 {pane} 的 Antigravity 即時對話鎖（presence lock），"
+            f"清空後無法確認新對話；請自己 {kind.new_command} 再接手"
+        )
     else:
         session = _session(agent, pane)
     if not session:
@@ -158,8 +163,14 @@ def report_failure(command: str, message: str, notify: bool = True) -> None:
 def identity(pane: str, agent: dict, kind: pane_agents.Kind) -> "tuple[str, int | None]":
     """(conversation, pid) the pane holds now; Codex is read with `/status`, which types.
 
-    Without /proc, Claude and agy fall back to herdr's value; Codex is refused.
+    Without /proc, Claude uses its session record / herdr value and Codex uses
+    herdr's foreground pid + `/status`; Antigravity requires `/proc` for its
+    live presence lock.
     """
+    if kind == pane_agents.AGY and not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+        raise RestartError(
+            f"沒有 /proc 無法讀取窗格 {pane} 的 Antigravity 即時對話鎖（presence lock），無法確認新對話"
+        )
     pid = pane_agents.pane_pid(pane, kind)
     if kind == pane_agents.CODEX:
         if pid is None:
@@ -223,6 +234,11 @@ def restart(pane: str, session: str, thread: str) -> None:
             raise RestartError(f"窗格 {pane} 裡已經不是寫交接的那段對話;沒有清空")
         # 等的這段時間裡,這條線可能已經被別的 session 接走
         _require_pending(thread)
+        name = _relaunch_name(kind, pid, thread)
+        if name is not None and pid is not None:
+            # 窗格跑的是舊版:/clear 只換對話、不換程式。結束它,用新版開全新的對話再接手
+            _relaunch(pane, kind, agent, session, pid, thread, name)
+            return
         pane_driver.type_into_agent(pane, kind, session, kind.new_command, pid=pid)
         if kind == pane_agents.CODEX:
             # Codex 0.174+ 在 Git repo 裡打 /new 會先跳出 worktree 選擇畫面,等它畫出來
@@ -231,6 +247,102 @@ def restart(pane: str, session: str, thread: str) -> None:
         _wait_stopped(pane, STEP_LIMIT)
         # 清空後使用者可能馬上開始打字:草稿會跟 pickup 黏成同一則送出,type_into_agent 會拒絕
         pane_driver.type_into_agent(pane, kind, fresh, pickup, pid=pid)
+
+
+def _relaunch_name(kind: pane_agents.Kind, pid: "int | None", thread: str) -> "str | None":
+    """The session name to give the fresh process when this pane runs an old binary, else None.
+
+    None keeps today's /clear: the binary is current, or this machine cannot
+    tell (no /proc), or a Claude pickup without a thread has no name to carry
+    over, because a fresh Claude has none and a bare pickup claims by name.
+    "" means relaunch with nothing to rename (an explicit thread, or Codex/agy).
+    """
+    if pid is None or not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+        return None
+    if pane_agents.pane_stale(kind, pid) is not True:
+        return None
+    if kind != pane_agents.CLAUDE or thread:
+        return ""
+    name = str(pane_agents.claude_session_record(pid).get("name") or "").strip()
+    return name or None
+
+
+def _relaunch(
+    pane: str, kind: pane_agents.Kind, agent: dict, session: str, pid: int, thread: str, name: str,
+) -> None:
+    """Exit the old binary, start a fresh conversation on the new one, name it, pick up.
+
+    Until pickup runs the thread stays unclaimed, so a failure after the exit
+    tries to resume the old conversation (exiting the new binary first only
+    when it is idle with an empty box) and reports what actually happened,
+    with the resume command when the pane needs a person; the handoff can be
+    picked up again either way.
+    """
+    from . import agents_restart, rc_autostart
+
+    terminal = str(pane_driver.pane_info(pane).get("terminal_id") or "")
+    if not terminal:
+        raise RestartError(f"讀不到窗格 {pane} 的終端 id;沒有重開")
+    cenv = pane_agents.codex_env(pid) if kind == pane_agents.CODEX else {}
+    bridge = agents_restart._bridge(kind, pid)
+    rc = kind == pane_agents.CLAUDE and (bool(bridge) or rc_autostart.enabled())
+    agent_name = agents_restart._valid_agent_name(agent)
+    home = cenv.get("CODEX_HOME") or (str(paths.CODEX_HOME) if kind == pane_agents.CODEX else "")
+    fresh_cmd = kind.fresh_command(home=home, sqlite_home=cenv.get("CODEX_SQLITE_HOME", ""), rc=rc)
+    back = agents_restart._resume_command(kind, session, cenv, bridge, force_rc=rc)
+
+    try:
+        pane_driver.exit_agent(pane, kind, session, pid)
+    except pane_driver.ExitNotConfirmed as exc:
+        # 舊程式可能晚一點才結束:等到它離開就接回原本的對話,不留一個空 shell
+        if not pane_driver.wait_for_shell(pane, pid):
+            raise RestartError(f"{exc};沒有換版,窗格維持原狀") from exc
+        outcome = _put_back(pane, kind, session, bridge, back, pid, terminal, rc)
+        raise RestartError(f"窗格 {pane} 換新版重開失敗({exc});{outcome}") from exc
+    try:
+        pane_driver.type_into_shell(pane, fresh_cmd, pid, terminal=terminal)
+        started, err = pane_driver.wait_settled(pane, kind, agents_restart.RESUME_TIMEOUT)
+        if started is None:
+            raise RestartError(f"新版沒有起來:{err}")
+        new_pid = pane_agents.pane_pid(pane, kind)
+        if new_pid is None:
+            raise RestartError("新版起來後找不到窗格裡的行程")
+        fresh = agents_restart._identity(pane, started, kind, new_pid)
+        if not fresh or _same(fresh, session, kind):
+            raise RestartError("新版沒有開出新的對話")
+        if rc:
+            rc_err = agents_restart._verify_claude_rc(pane, "")
+            if rc_err:
+                raise RestartError(f"新版的 Remote Control 沒開:{rc_err}")
+    except RestartError as exc:
+        outcome = _put_back(pane, kind, session, bridge, back, pid, terminal, rc)
+        raise RestartError(f"窗格 {pane} 換新版重開失敗({exc});{outcome}") from exc
+    agents_restart._restore_agent_name(pane, agent_name)
+    if name:
+        # 新的 Claude 沒有名字:取回原本的名字,不帶線名的 pickup 才認得出是自己的線
+        pane_driver.type_into_agent(pane, kind, fresh, f"/rename {name}", pid=new_pid)
+        _wait_stopped(pane, STEP_LIMIT)
+    pane_driver.type_into_agent(pane, kind, fresh, kind.pickup_text(thread), pid=new_pid)
+
+
+def _put_back(
+    pane: str, kind: pane_agents.Kind, session: str, bridge: str, back: str,
+    old_pid: int, terminal: str, rc: bool,
+) -> str:
+    """Resume the old conversation after a failed relaunch; what to tell the user, truthfully."""
+    from . import agents_restart
+
+    # 新版可能已經起來(對話不對、RC 沒開):只有閒著、輸入框空的才結束它,卡住的不碰
+    blocker = agents_restart._before_retry(pane, kind, session)
+    if blocker:
+        return f"沒能接回原本的對話({blocker});請在窗格 {pane} 手動執行:{back}"
+    err = agents_restart._resume_and_verify(
+        pane, kind, session, bridge, back, old_pid, terminal, force_rc=rc,
+    )
+    if err:
+        agents_restart._ensure_not_bare_shell(pane, back, old_pid, terminal)
+        return f"接回原本的對話沒有確認成功({err});請到窗格 {pane} 確認,必要時手動執行:{back}"
+    return "已接回原本的對話"
 
 
 def run_detached(args: list[str]) -> int:

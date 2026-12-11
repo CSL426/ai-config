@@ -125,6 +125,15 @@ _BLOCK_RE = re.compile(
     re.escape(BLOCK_BEGIN) + r".*?" + re.escape(BLOCK_END) + r"\n?", re.DOTALL
 )
 # 遠端網址最後兩段:git@host:owner/repo.git、https://host/owner/repo、/srv/owner/repo
+# 同步合併不了時另存的筆記副本:<名稱>.conflict-<主機>-<YYYYMMDD>[-N]<副檔名>
+_CONFLICT_COPY = re.compile(r"\.conflict-[A-Za-z0-9_-]+-\d{8}(?:-\d+)?(?:\.[^./\\]+)?$")
+
+
+def is_conflict_copy(name: str) -> bool:
+    """Whether a file name is a conflict copy note_merge saved, not a note of its own."""
+    return bool(_CONFLICT_COPY.search(name))
+
+
 _REMOTE_TAIL = re.compile(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?/?$")
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 

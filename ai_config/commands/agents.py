@@ -1,14 +1,16 @@
 """`acg agents`: inspect and safely restart agent sessions in local herdr panes."""
 
 import argparse
+import os
 import unicodedata
 
-from .. import agents_restart, codex_archive, hooks, rc_autostart
+from .. import agents_restart, codex_archive, hooks, pane_agents, rc_autostart
 from ..console import HELP_FLAGS, forced, log_error, log_info, log_success, log_warn
 from ..paths import ENTRYPOINT
 
 USAGE = (
     "Usage: {entry} agents list | restart (<窗格> | --stale) [--dry-run]\n"
+    "       {entry} agents reload-plugins [--dry-run] [--wait]\n"
     "       {entry} agents rc [status|enable|disable]\n"
     "       {entry} agents spawn <claude|codex|agy> [--name <任務>] [--cwd <目錄>]"
     " [--brief <檔> | --prompt <文字>]\n"
@@ -17,6 +19,8 @@ USAGE = (
     "       {entry} agents remove-worktree <worktree> [--force]"
 )
 _RC_USAGE = "Usage: {entry} agents rc [status|enable|disable]"
+_RELOAD_PLUGINS_USAGE = "Usage: {entry} agents reload-plugins [--dry-run] [--wait]"
+RELOAD_PLUGIN_KINDS_ENV = "AI_CONFIG_RELOAD_PLUGIN_KINDS"
 
 
 def _display_width(text: str) -> int:
@@ -69,11 +73,11 @@ def _run_list() -> int:
 
 def _print_outcome(outcome: agents_restart.RestartOutcome) -> None:
     tag = f"{outcome.pane} ({outcome.kind})" if outcome.kind else outcome.pane
-    if outcome.status == "restarted":
+    if outcome.status in ("restarted", "reloaded", "notified"):
         log_success(f"{tag}: {outcome.detail}")
     elif outcome.status in ("scheduled", "dry_run"):
         log_info(f"{tag}: {outcome.detail}")
-    elif outcome.status == "skipped":
+    elif outcome.status in ("skipped", "timed_out"):
         log_warn(f"略過 {tag}: {outcome.detail}")
     else:
         log_error(f"失敗 {tag}: {outcome.detail}")
@@ -119,10 +123,19 @@ def _run_restart(args: list[str]) -> int:
     if stale_only:
         items = agents_restart.list_pane_agents()
         if items is None:
+            if not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+                log_warn("這個平台沒有 /proc，無法判斷窗格是否為舊版，也沒有重開任何窗格")
+                return 2
             log_error("無法讀取本機 herdr（herdr 未安裝或 server 未啟動）")
             return 1
         targets = [item.pane for item in items if item.stale is True]
         if not targets:
+            if not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+                log_warn("這個平台沒有 /proc，無法判斷窗格是否為舊版，也沒有重開任何窗格")
+                return 2
+            if items and all(item.stale is None for item in items):
+                log_warn("所有窗格都無法判斷是否為舊版（版本與執行檔皆讀不到），沒有重開任何窗格")
+                return 2
             log_info("沒有需要重開的舊版 agent 窗格")
             return 0
 
@@ -130,6 +143,49 @@ def _run_restart(args: list[str]) -> int:
     for outcome in outcomes:
         _print_outcome(outcome)
     return 1 if any(o.status == "failed" for o in outcomes) else 0
+
+
+def _reload_kinds_from_env() -> "set[str] | None":
+    raw = os.environ.get(RELOAD_PLUGIN_KINDS_ENV, "").strip()
+    if not raw:
+        return None
+    selected = {token.strip().lower() for token in raw.split(",") if token.strip()}
+    valid = selected & set(pane_agents.KINDS)
+    return valid or None
+
+
+def _run_reload_plugins(args: list[str]) -> int:
+    usage_text = _RELOAD_PLUGINS_USAGE.format(entry=ENTRYPOINT)
+    dry_run = False
+    wait = False
+    for token in args:
+        if token in HELP_FLAGS:
+            log_info(usage_text)
+            return 0
+        if token == "--dry-run":
+            dry_run = True
+        elif token == "--wait":
+            wait = True
+        else:
+            log_error(f"Unknown option: {token}\n{usage_text}" if token.startswith("-") else usage_text)
+            return 1
+
+    outcomes = agents_restart.reload_plugin_panes(
+        dry_run=dry_run, kinds=_reload_kinds_from_env(), wait=wait,
+    )
+    if outcomes is None:
+        log_warn("無法讀取本機 herdr（herdr 未安裝或 server 未啟動）")
+        return 2
+    if not outcomes:
+        log_info("本機 herdr 目前沒有支援的 agent 窗格（claude / codex / agy）")
+        return 0
+    for outcome in outcomes:
+        _print_outcome(outcome)
+    if any(o.status == "failed" for o in outcomes):
+        return 1
+    if any(o.status == "timed_out" for o in outcomes):
+        return 3
+    return 0
 
 
 def _run_tidy(args: list[str]) -> int:
@@ -225,6 +281,8 @@ def run_agents(args: list[str]) -> int:
         return _run_list()
     if action == "restart":
         return _run_restart(args[1:])
+    if action == "reload-plugins":
+        return _run_reload_plugins(args[1:])
     if action == "rc":
         return _run_rc(args[1:])
     if action == "tidy":

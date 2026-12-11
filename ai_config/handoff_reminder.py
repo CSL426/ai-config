@@ -397,6 +397,7 @@ def run_statusline(args: list[str]) -> int:
         return 0
     raw = sys.stdin.read(MAX_INPUT + 1)
     used = None
+    payload: object = None
     try:
         if len(raw) <= MAX_INPUT:
             payload = json.loads(raw)
@@ -409,6 +410,13 @@ def run_statusline(args: list[str]) -> int:
     except (OSError, RuntimeError, ValueError, TypeError):
         pass
     should_remind = used is not None and used >= threshold
+    written = _written_handoff(str(payload.get("session_id") or "")) if isinstance(payload, dict) else ""
+    if written:
+        # 交接已經寫好了,再叫人寫交接只會煩:改說下一步
+        note = f"交接已寫好「{written}」· /clear 後 /acg:pickup"
+    else:
+        note = f"Context {used:g}% · 建議準備 /acg handoff" if should_remind else ""
+    shown = ""
     if original:
         # Execute only the user's configured display, never transcript content.
         command = original["command"]
@@ -419,14 +427,32 @@ def run_statusline(args: list[str]) -> int:
                 text=True, encoding="utf-8", errors="replace", timeout=3,
                 check=False,
             )
-            sys.stdout.write(result.stdout)
-            if should_remind and not result.stdout.endswith("\n"):
-                print()
+            shown = result.stdout
         except (OSError, subprocess.TimeoutExpired):
             pass
-    if should_remind:
-        print(f"Context {used:g}% · 建議準備 /acg handoff")
+    if note and shown:
+        # 接在第一行最後,不另起一行:狀態列多一行就擠掉對話的空間
+        first, newline, rest = shown.partition("\n")
+        shown = f"{first} | {note}{newline}{rest}"
+    elif note:
+        shown = note + "\n"
+    sys.stdout.write(shown)
     return 0
+
+
+def _written_handoff(session: str) -> str:
+    """The open thread this conversation wrote, or "": the status line says what comes next."""
+    if not session.strip():
+        return ""
+    try:
+        from . import handoff
+
+        for note in handoff.load_all():
+            if note.state != handoff.DONE and note.author == session.strip():
+                return note.thread
+    except (OSError, ValueError):
+        return ""
+    return ""
 
 
 def _bash() -> str | None:

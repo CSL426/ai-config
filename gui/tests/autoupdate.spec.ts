@@ -169,3 +169,47 @@ test("重開 session 的設定失敗時開關退回原狀", async ({ page }) => 
   await expect(page.locator("#restart-sessions-toggle")).not.toBeChecked();
   await expect(page.locator("#automation-feedback")).toContainText("寫不進設定");
 });
+
+test("plugin 更新後自動重新載入的開關不綁每晚排程", async ({ page }) => {
+  await boot(page);
+  await openAutomation(page, { ...base, autoupdate: { ...ran, installed: false, reload_plugins: false } });
+  await expect(page.locator("#reload-plugins-toggle")).toBeEnabled();
+  await queue(page, "memory_info", { ...base, autoupdate: { ...ran, installed: false, reload_plugins: true } });
+
+  await page.locator("#reload-plugins-toggle").click();
+
+  await expect.poll(async () => (await calls(page, "set_reload_plugins")).at(-1)?.args).toEqual([true]);
+  await expect(page.locator("#reload-plugins-toggle")).toBeChecked();
+});
+
+test("herdr 裡的 Claude 自動開 Remote Control 的開關", async ({ page }) => {
+  await boot(page);
+  await openAutomation(page, { ...base, remote_control: { enabled: false, hook: true } });
+  await expect(page.locator("#remote-control-toggle")).not.toBeChecked();
+  await expect(page.locator("#remote-control-toggle")).toBeEnabled();
+  await queue(page, "memory_info", { ...base, remote_control: { enabled: true, hook: true } });
+
+  await page.locator("#remote-control-toggle").click();
+
+  await expect.poll(async () => (await calls(page, "set_remote_control")).at(-1)?.args).toEqual([true]);
+  await expect(page.locator("#remote-control-toggle")).toBeChecked();
+});
+
+test("沒裝 SessionStart hook 時說新窗格不會自動開", async ({ page }) => {
+  await boot(page);
+  await openAutomation(page, { ...base, remote_control: { enabled: true, hook: false } });
+
+  await expect(page.locator("#remote-control-toggle")).toBeChecked();
+  await expect(page.locator("#remote-control-hint")).toContainText("SessionStart hook");
+});
+
+test("Remote Control 的設定失敗時開關退回原狀", async ({ page }) => {
+  await boot(page);
+  await openAutomation(page, { ...base, remote_control: { enabled: false, hook: true } });
+  await queue(page, "set_remote_control", { ...success, code: 1, output: "remote-control.json 格式不正確" });
+
+  await page.locator("#remote-control-toggle").click();
+
+  await expect(page.locator("#remote-control-toggle")).not.toBeChecked();
+  await expect(page.locator("#automation-feedback")).toContainText("格式不正確");
+});

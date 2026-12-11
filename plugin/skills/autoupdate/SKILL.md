@@ -2,7 +2,7 @@
 name: autoupdate
 description: 查這台機器每晚排程(自動更新 acg 與各家 AI CLI、封存拋棄式 Codex 對話、上傳記憶)的設定與昨晚結果
 disable-model-invocation: true
-allowed-tools: Bash(acg autoupdate tidy status), Bash(ai-config autoupdate tidy status), Bash(acg autoupdate status), Bash(ai-config autoupdate status), Bash(acg autoupdate restart-sessions status), Bash(ai-config autoupdate restart-sessions status), Bash(acg update channel), Bash(ai-config update channel), Bash(acg memory autopush status), Bash(ai-config memory autopush status)
+allowed-tools: Bash(acg autoupdate tidy status), Bash(ai-config autoupdate tidy status), Bash(acg autoupdate status), Bash(ai-config autoupdate status), Bash(acg autoupdate restart-sessions status), Bash(ai-config autoupdate restart-sessions status), Bash(acg autoupdate reload-plugins status), Bash(ai-config autoupdate reload-plugins status), Bash(acg update channel), Bash(ai-config update channel), Bash(acg memory autopush status), Bash(ai-config memory autopush status)
 ---
 
 # autoupdate:查每天自動更新
@@ -21,11 +21,11 @@ allowed-tools: Bash(acg autoupdate tidy status), Bash(ai-config autoupdate tidy 
 plugin),然後才用剛裝好的 acg 上傳記憶。所以白天發布的修正,當晚上傳就會用到。這台沒裝的
 工具直接略過;一個失敗不會擋住其他的,也不會擋住上傳。
 
-acg 跟的是哪個管道由 `acg update channel` 決定(每台各自設定):預設 `stable` 只拿測過一週、
+acg 跟的是哪個管道由 `acg update channel` 決定:設定寫進資料 repo 的 `claude/update-channel.json`,`acg push claude` 推上去後每台都跟著同一個管道(別台要等 `acg pull` 或每晚記憶自動上傳順便同步後才生效;每晚排程先更新再同步，所以晚一天;關掉記憶自動上傳的機器要自己 `acg pull`。資料 repo 沒有 claude/ 的機器只存在本機)。預設 `stable` 只拿測過一週、
 升成正式版的版本;`preview` 每個新版一發就拿。新版一律先以預覽版(prerelease)發布，每天由
 GitHub 的排程把放了一週的那版升成正式版，並刪掉最新 20 版以外的 release(標籤保留)。
 
-有裝 herdr 的機器也會更新 herdr(acg 從不安裝它)。但 `herdr update` 會重開 server、中斷窗格裡的
+有裝 herdr 的機器也會更新 herdr(acg 從不安裝它)，成功升版後會自動重整已安裝工具的 herdr integration。但 `herdr update` 會重開 server、中斷窗格裡的
 agent,所以只要有 herdr session 在跑就不更新;這時若真的有新版,會標 ⚠ 請使用者方便時自己跑
 `herdr update`。用 Homebrew、mise、Nix 裝的 herdr 交給那些套件管理員。每台機器各自設定,只影響這台。
 
@@ -54,9 +54,11 @@ Codex 自己不清舊版:獨立安裝版與 app-server daemon 每升一版就在
 
 若使用者希望每晚更新工具後自動重開本機 herdr 裡跑著舊版的 idle 窗格，可透過
 `acg autoupdate restart-sessions enable|disable|status` 開關（預設關閉；開啟時會在每晚
-`autoupdate` 完成後接著跑 `acg agents restart --stale`，細節見 `/acg:agents`）。一樣不要替使用者自行開啟。
+`autoupdate` 完成後接著跑 `acg agents restart --stale`，細節見 `/acg:agents`；在沒有 `/proc` 的 macOS／原生 Windows 上無法判斷舊版，會警告並在排程結果裡記為 ⚠ 需要注意）。一樣不要替使用者自行開啟。
 
-夜間自動更新後，預設會封存最後活動超過 24 小時的拋棄式 Codex thread；在用的 thread 會略過。
+若使用者希望在 `acg update` 或每晚自動更新實際把 acg plugin 換成新版後，自動刷新本機 herdr 裡閒置且輸入框空白的窗格並通知忙碌或有草稿的窗格，可透過 `acg autoupdate reload-plugins enable|disable|status` 開關（預設關閉；開啟時閒置的 Claude Code 原地送 `/reload-plugins`，Codex 與 Antigravity 走 `agents restart`，忙碌或有草稿的窗格會等它閒置且輸入框空白後再處理(Claude 直接送 `/reload-plugins`,Codex 與 Antigravity 走 `acg msg` 的 herdr 路徑送通知)，等候上限 30 分鐘，超過記在排程結果裡；plugin 版本沒變不會跑；沒有 `/proc` 的平台上 Claude 仍可熱重載、忙碌窗格仍可送通知，閒置的 Codex／Antigravity 會明確略過）。一樣不要替使用者自行開啟。
+
+夜間自動更新後，預設會封存最後活動超過 24 小時的拋棄式 Codex thread；在用的 thread 會略過（沒有 `/proc` 的 macOS／原生 Windows 會記成「這個平台不支援」並自動略過，不算失敗）。
 筆數顯示在 `acg autoupdate status`。用 `acg autoupdate tidy disable` 關閉、
 `acg autoupdate tidy enable` 恢復，或 `acg autoupdate tidy status` 查詢。手動 `autoupdate run` 只更新工具。
 

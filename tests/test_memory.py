@@ -126,8 +126,8 @@ def test_only_memory_changes_detection(monkeypatch: pytest.MonkeyPatch) -> None:
     assert push_preflight._only_memory_changes() is False
 
 
-def test_pull_blocked_by_unsaved_memory_points_at_a_way_out(tmp_path: Path) -> None:
-    """It used to say memory push first; push refuses a branch that is behind (2026-10-21)."""
+def test_pull_merges_unsaved_memory_the_remote_also_changed(tmp_path: Path) -> None:
+    """It used to refuse here and the advice led nowhere (2026-10-21, again 2026-12-10/11)."""
     from data_repo_helpers import (
         configure_git_identity,
         create_data_remote,
@@ -157,8 +157,11 @@ def test_pull_blocked_by_unsaved_memory_points_at_a_way_out(tmp_path: Path) -> N
     home.mkdir()
 
     result = run_data_cli(data_repo, home, "pull")
-    assert result.returncode == 1
-    assert "git pull --rebase" in result.stdout and "memory push" not in result.stdout
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "已自動合併" in result.stdout
+    merged = (data_repo / "memory" / "MEMORY.md").read_text(encoding="utf-8")
+    assert "- remembered here" in merged and "- from the other machine" in merged
+    assert run_git(data_repo, "rev-list", "--count", "HEAD..@{upstream}") == "0"
 
 
 @pytest.mark.parametrize(

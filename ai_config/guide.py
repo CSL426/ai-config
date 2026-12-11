@@ -40,8 +40,9 @@ project, status, pull, push, and sync.
 | `deploy --remove [dir]` | take back everything deploy put into that project |
 | `list` | managed tools, file counts, backup snapshot count |
 | `keepalive <status\\|enable [HH:MM ...]\\|disable\\|send> [tool]` | anchor this machine's usage window for claude, codex or agy; off by default, settings stay local |
-| `autoupdate <status\\|enable [hour]\\|disable\\|run\\|restart-sessions [status\\|enable\\|disable]>` | update acg, Claude Code, Codex, Antigravity and herdr nightly, before the memory push; off by default; `restart-sessions` optionally runs `agents restart --stale` afterwards |
+| `autoupdate <status\\|enable [hour]\\|disable\\|run\\|restart-sessions [status\\|enable\\|disable]\\|reload-plugins [status\\|enable\\|disable]>` | update acg, Claude Code, Codex, Antigravity and herdr nightly, before the memory push; off by default; `restart-sessions` optionally runs `agents restart --stale` afterwards, and `reload-plugins` refreshes idle panes when an acg plugin version changes |
 | `agents list \\| restart (<pane> \\| --stale) [--dry-run]` | list local herdr panes running claude/codex/agy with versions and staleness, or safely restart idle panes in place while preserving sessions |
+| `agents reload-plugins [--dry-run] [--wait]` | refresh idle empty-box herdr panes after an acg plugin update (`/reload-plugins` for Claude; in-place restart for Codex/agy); busy/draft panes are waited on up to 30m, then Claude gets `/reload-plugins` and Codex/agy an `acg msg` herdr notice |
 | `agents rc [status\\|enable\\|disable]` | auto-enable Claude Remote Control inside herdr panes (default off; synced via `claude/remote-control.json` as `remote_control: always`) |
 | `apps [status\\|setup <app>\\|instructions <app>]` | give an app that cannot run acg (`muse`) the same rules, skills and notebook: writes `memory/APPS.md` for it to read through its GitHub access, and prints the line to paste into the app; the guide travels with the next memory push |
 | `autoupdate tidy [status\\|enable\\|disable]` | control nightly archiving of unused disposable Codex threads inactive for over 24 hours; on by default |
@@ -51,7 +52,7 @@ project, status, pull, push, and sync.
 | `gui [--shortcut\\|--browser\\|--port <n>]` | open the desktop app: a window on Windows, the same page in the browser on Linux and macOS or without a display; `--port` only prints the URL, for `ssh -L`; `--shortcut` puts acg on the desktop and in the app menu (Windows, Linux; the Windows installer does it on first install) |
 | `setup` | configure the data repo remote and verify push access |
 | `update [version]` | install the latest release, or a pinned one (also downgrades); refuses to start while another update is running; also runs `claude plugin update acg@acg` so the `/acg` skill keeps up |
-| `update channel [stable\\|preview]` | which releases `update` and the nightly autoupdate follow on this machine: stable (default) is GitHub's latest, preview is the newest release including prereleases |
+| `update channel [stable\\|preview]` | which releases `update` and the nightly autoupdate follow: stable (default) is GitHub's latest, preview is the newest release including prereleases; saved in the data repository's `claude/update-channel.json` (push it so every machine follows), with a per-machine fallback when there is no data repository |
 | `skill` | print this guide |
 | `skill guide` | explicit alias for this guide; works before setup |
 | `skill add <local-directory>` | install into data repo and Claude home; refuses overwrite |
@@ -333,8 +334,9 @@ positive pushed with `memory push --allow-secret-path <path> --yes`, which waive
 check for that reviewed note only (`<path>` is `memory/...` as the notice
 names it, or the note's absolute path, the `~/.claude/shared-memory` link
 included; a path outside the notebook stops the push), unlike `--allow-secrets`, which waives it
-for the whole push). A memory push behind its remote catches up first; a
-fast-forward that would overwrite an ignored local file is refused. Obvious placeholder values (`unused`, `dummy`, `example`, `placeholder`,
+for the whole push). A memory push behind its remote catches up first,
+merging notes both sides changed; a fast-forward that would overwrite an
+ignored local file is refused. Obvious placeholder values (`unused`, `dummy`, `example`, `placeholder`,
 `redacted`; not `none`, `changeme` or `***`, which can be real) and
 `<short placeholders>` are not credentials; an agent that finds another
 placeholder rewrites it as `<...>` instead of asking for a waiver, and leaves
@@ -345,13 +347,15 @@ would leave it out anyway, so it is not a change waiting to be pushed.
 A push nobody confirms (the schedule, or `--yes`) prints the files and the
 diffstat but not the diff itself, which would only copy the notebook into the
 nightly log. An agent's shell has no terminal, so a confirmation it reaches
-counts as no; the cancel then says to re-run with `--yes`, which an agent
-running `memory push` or `push` for the user needs.
+counts as no; the cancel then says (in Chinese, like the rest of the push
+output) to re-run with `--yes`, which an agent running `memory push` or
+`push` for the user needs.
 
 An unattended push that fails is remembered with its reason and the files
 involved, until a later push succeeds or nothing is left to push. `memory
 autopush status` prints it, a new Claude session is told at start (the
-memory-entry hook), and the desktop app's automation page shows it. Tell the
+memory-entry hook; Codex and Antigravity through acg's built-in shared
+hooks), and the desktop app's automation page shows it. Tell the
 user rather than retrying with `--allow-secrets`.
 
 ## Keeping the tools current
@@ -367,11 +371,16 @@ prereleases (the preview channel); a daily workflow promotes the newest one
 that has been out a week to latest (the stable channel, what install.sh and a
 default `update` give) and deletes releases beyond the newest twenty, keeping
 their tags and never the current stable one. `update channel preview` makes
-this machine take every new release; a preview that cannot be listed falls
+every machine take every new release once the data repository's
+`claude/update-channel.json` is pushed and pulled (a machine picks it up on
+`pull` or the nightly memory autopush, which runs after the nightly update, so
+it follows a day later; with autopush off it needs a manual `pull`); a preview that cannot be listed falls
 back to stable, and an update never downgrades on its own. herdr, when installed
 (acg never installs it), is updated with `herdr update` only while no herdr
 session is running, because that command restarts the server and ends the
-agents in its panes; with one running and a newer version out
+agents in its panes; when `herdr update` succeeds and installs a newer version,
+acg automatically refreshes herdr's agent integrations for the installed tools.
+With a session running and a newer version out
 (`herdr.dev/latest.json`), the step is marked ⚠ for the user to update by hand.
 A herdr from Homebrew, mise or Nix is left to that package manager. A tool that is not
 installed is skipped; a Codex installed through npm is reported, not updated,
@@ -401,10 +410,26 @@ run. A run where everything succeeds without a warning clears it.
 
 `{entrypoint} autoupdate restart-sessions enable|disable|status` (off by
 default) controls whether the nightly update automatically runs
-`{entrypoint} agents restart --stale` right after updating the CLIs.
+`{entrypoint} agents restart --stale` right after updating the CLIs. On
+platforms without `/proc` (macOS, native Windows), `restart-sessions enable`
+warns and the nightly step records a ⚠ warning in the schedule result rather
+than silently reporting nothing to restart.
+
+`{entrypoint} autoupdate reload-plugins enable|disable|status` (off by
+default) controls whether acg automatically refreshes idle herdr panes via
+`{entrypoint} agents reload-plugins` after `acg update` or a nightly update
+actually installs a different acg plugin version (unchanged versions never
+trigger it). During a nightly run, it runs after `restart-sessions` with
+`--wait` and records its outcome (including any 30-minute wait timeouts) in
+the schedule result. On platforms without `/proc`, Claude Code panes still
+receive `/reload-plugins` in place while idle Codex and Antigravity panes are
+skipped with a clear reason (busy/draft panes of all tools can still receive
+the deferred herdr notification).
 
 When nightly updates are enabled, the newly installed acg also runs
-`agents tidy --yes --older-than-hours 24` by default, before the memory push.
+`agents tidy --yes --older-than-hours 24` by default, before the memory push
+(on platforms without `/proc`, such as macOS and native Windows, the nightly
+step is skipped and recorded as unsupported rather than failing).
 Used threads and disposable threads written to within the past 24 hours
 are left alone. `autoupdate status` and the desktop app show the archive
 count in the nightly run results. `autoupdate tidy disable` turns off the
@@ -417,7 +442,25 @@ updates tools only.
 `{entrypoint} agents list` shows every Claude Code, Codex, and Antigravity
 pane in the local herdr session: pane id, pane label, kind, session id
 (read-only, never types), running version, installed version, staleness, and
-status.
+status. The session in such a pane hears it too: on Linux, at each
+SessionStart (a `/clear`, compact or resume in a process that outlived an
+update) the hook says when its own pane's binary is not the installed one
+and suggests `agents restart <pane>` or a handoff. It compares only what it
+can read without running the CLI, and says nothing when it cannot tell.
+
+`{entrypoint} agents reload-plugins [--dry-run] [--wait]` refreshes every idle,
+empty-box agent pane in local herdr after an acg plugin update: Claude Code
+panes receive `/reload-plugins` in place through `pane_driver` (respecting its
+per-pane lock and draft/busy/blocked checks; works even without `/proc`),
+while Codex and Antigravity panes have no hot reload and delegate to
+`agents restart` (resuming the same conversation; skipped on platforms without
+`/proc`). Working or draft-holding panes are not dropped: acg waits up to 30
+minutes (in a detached background worker by default, or inline with `--wait`
+as used by the nightly run) until the pane is idle with an empty input box and
+sends an `acg msg` herdr notification (`acg plugin 已更新到 X，請執行
+/reload-plugins` for Claude; ask the user to restart or run `agents restart
+<pane>` for Codex/Antigravity), recording timeouts in the schedule result.
+Blocked panes and the caller's own pane are always skipped.
 
 `{entrypoint} agents restart <pane> | --stale [--dry-run]` restarts idle panes
 in place while keeping the same conversation. Each target must stay `idle`
@@ -445,8 +488,14 @@ the verified resume, so `acg msg`, `agents send`, a handoff restart or an
 account switch for that pane is refused meanwhile. `--stale` starts a pane
 only while the rest of the run's time budget covers its worst case, so the
 nightly timeout never stops a restart between `/exit` and the resume.
-Without `/proc` (native Windows) panes are not restarted: the process, its
-account and its remote-control state cannot be confirmed.
+Without `/proc` (macOS and native Windows), staleness still uses herdr's
+foreground process info plus native executable paths (`QueryFullProcessImageNameW`
+on Windows, `/bin/ps` on macOS). Claude panes can still restart in place when
+herdr confirms the foreground process and a separate shell and
+`~/.claude/sessions/<pid>.json` is readable; Codex (missing
+`CODEX_HOME`/`CODEX_SQLITE_HOME`) and Antigravity (missing live presence lock)
+are skipped with the specific missing reason rather than refusing the whole
+platform.
 
 `{entrypoint} agents rc [status|enable|disable]` controls automatic Remote
 Control for Claude Code inside herdr panes (off by default). The preference is
@@ -459,7 +508,8 @@ detached `pane_driver` job (at most once per pane instance) that waits for the
 turn to finish and the input box to be empty, types `/remote-control`, and
 verifies `remote-control is active` (reporting failures via hook log and herdr
 notification). `{entrypoint} agents restart` also passes `--rc` unconditionally
-for Claude panes while this setting is enabled.
+for Claude panes while this setting is enabled. The desktop app's automation
+page has the same switch, and says when this machine lacks the hook.
 
 ## Keeping other git repositories in step
 
@@ -562,16 +612,33 @@ and its input box holds no draft, types `/clear` (or `/new` for Codex), waits
 for a new session id (herdr `agent_session`, Codex `/status` + `Escape`, or
 Antigravity's presence lock), checks the box again, then types `/acg:pickup`
 for Claude or a plain `acg memory handoff claim` instruction for Codex and
-Antigravity (thread name required for Codex and Antigravity). It refuses
-outside herdr, for unsupported agents, when Codex/Antigravity omits a thread
-name, when Codex's own thread id (`CODEX_THREAD_ID`) or its process (no
-`/proc`, native Windows) cannot be found, and when no thread is waiting; a Codex pane is confirmed with `/status` to still hold that
+Antigravity (thread name required for Codex and Antigravity). When the pane
+runs an older binary than the one installed (Linux, where `/proc` shows it),
+`/clear` would keep the old program, so it exits the agent instead, starts a
+fresh conversation on the new binary (Claude with `--rc` when Remote Control
+was on or `agents rc` is enabled; Codex on the same `CODEX_HOME`), restores
+the pane name and, for a thread-less Claude pickup, the session name with
+`/rename`, then picks up; if the new binary does not come up it resumes the old
+conversation and reports, leaving the thread unclaimed. `claude --resume`
+applies an update but keeps the context, so it never replaces this. It refuses outside herdr, for unsupported agents, when Codex/Antigravity omits
+a thread name, when Codex's own thread id (`CODEX_THREAD_ID`) or foreground
+process cannot be found, when Antigravity runs without `/proc` (macOS and
+native Windows, where its live presence lock cannot be read), and when no
+thread is waiting; a Codex pane is confirmed with `/status` to still hold that
 thread before `/new`. When it cannot go on it types nothing
 more and leaves a line in acg's hook log. One restart runs per pane at a time,
 the thread is checked again right before clearing, and each command waits
 1.2 s before `Enter` after re-reading that the pane holds the expected
 conversation. It is for continuing in the same pane: a
 thread meant for another session would be claimed back by this one.
+
+Driving another pane by hand (a lead clearing a helper, say) has traps the
+commands above avoid: `claude --resume` restarts the process on the same
+conversation, so it applies an update but is not a clear; from Git Bash on
+Windows a slash command needs `MSYS_NO_PATHCONV=1` or `/clear` arrives as a
+Windows path; `herdr agent prompt --timeout` is refused without `--wait`;
+and before typing `/clear` check that the handoff file exists
+(`handoff list`), since a clear without one loses the thread.
 
 Long-running sessions carry a name (handoffs and herdr go by it). A project
 usually has at least one session that runs for days; a one-off task, a test
@@ -580,8 +647,10 @@ tells an unnamed interactive Claude session on its first prompt when no
 other live session in the same project has a name (it is probably the
 long-running one), and on its tenth prompt otherwise. `handoff name <name>`
 names it: in a herdr pane it types `/rename <name>` once the turn has ended
-(same checks as `restart`) and gives the pane the same name; elsewhere it
-says what to type. The same hook gives a herdr pane the session's name
+(same checks as `restart`; Claude and Codex, since Antigravity has no
+`/rename` and only its pane is named; Codex without `/proc` reports that
+`/proc` is unavailable instead of claiming it is outside herdr) and gives the
+pane the same name; elsewhere it says what to type. The same hook gives a herdr pane the session's name
 whenever the two differ.
 Inside a Claude session a thread belongs to the project the session was
 started in (read from Claude Code's session record), not the directory its
@@ -703,6 +772,14 @@ listens on a named pipe; listing and sending work the same way.
   runs outside herdr, `msg list` says to open it inside herdr, with herdr's
   install command if herdr is missing; acg does not install herdr.
 
+When Claude's built-in `ListAgents`/`SendMessage` cannot see an agent, it
+is usually only outside Remote Control, not gone: find its pane with
+`{entrypoint} msg list` (`--remote` for other machines) and `msg send` to it
+through herdr; if it must be the built-in channel, open Remote Control for
+it with `{entrypoint} agents send <pane> "/remote-control"` (the box is
+checked first; do the same for your own pane). Report it missing only after
+both fail, saying which step stopped.
+
 A message to Codex carries the exact reply command, with `--from` set to
 the recipient's name, when the sender can receive. A failed delivery or
 turn says why, e.g. the account's usage limit.
@@ -712,8 +789,8 @@ turn says why, e.g. the account's usage limit.
 From the lead's pane, use `{entrypoint} agents spawn <claude|codex|agy>`
 with `--name <task>`, `--cwd <directory>`, and `--brief <file>` or
 `--prompt <text>`. Write a self-contained brief and give each implementing
-helper its own `.worktree/` directory. The CLI offers idle helpers in the
-same tab first. If there is no available helper, it splits a new pane or,
+helper its own `.worktree/` directory. The CLI offers idle, up-to-date helpers
+in the same tab first (skipping stale helpers and panes holding open handoffs). If there is no available helper, it splits a new pane or,
 when the tab already holds five panes, opens a tab in the same workspace.
 The initial prompt tells the helper who recruited it and where to send its
 report using `{entrypoint} msg send <lead pane>`. If herdr cannot pass the
@@ -730,7 +807,9 @@ only when no herdr pane's cwd is inside it; remove helper worktrees this way,
 not with a bare `git worktree remove` (a pane left in a deleted directory
 breaks its hooks and cannot be restored after a reboot).
 
-`{entrypoint} agents close <pane>` closes an acg-created helper pane. It uses
+`{entrypoint} agents close <pane>` closes an acg-created helper pane (matching
+either the recorded `terminal_id` or, after a herdr restore, the helper's
+managed `helper-<hash>` agent name). It uses
 the rollout header and pane working directory to verify the Codex thread
 before archiving with the helper's Codex home and SQLite settings.
 Wait for its work to finish before closing it, and check pane working
@@ -744,7 +823,8 @@ an account with quota in the keepalive records. It reads the thread with
 old Codex to exit, preserves the SQLite home, and checks the resumed session
 ID. If anything fails after the old Codex has exited and the pane is back at
 a bare shell, it resumes the same thread under the original account. Without
-`/proc` (native Windows) it refuses.
+`/proc` (macOS and native Windows), it refuses because the running Codex
+process's `CODEX_HOME` and `CODEX_SQLITE_HOME` cannot be read.
 
 ### Archiving disposable Codex threads
 
@@ -892,12 +972,31 @@ Write the hook for Claude Code: Codex takes the same format and payload
 `hookSpecificOutput.additionalContext`). Antigravity runs it through `acg
 __agy-hook <name>`, which rewrites its payload into that shape and keeps the
 returned context for its next step, since Antigravity cannot take context
-from PostToolUse. Antigravity sends no tool output, so a hook that needs to
+from PostToolUse. One `acg-inject` entry on PreInvocation hands it over; it
+exists only while such a hook reaches Antigravity, and on Linux and macOS it
+is a shell check that starts acg only when some conversation has context
+waiting (context left unclaimed for an hour is dropped), so a step with
+nothing to say costs a few milliseconds instead of an acg start. On Windows
+it still starts acg every step. Antigravity sends no tool output, so a hook that needs to
 know what a command did should fall back on `cwd`. Only `Bash` matchers and
 PostToolUse, SessionStart and UserPromptSubmit reach Antigravity; Codex has no
 `Stop`. Antigravity has no UserPromptSubmit, so it arrives through PreInvocation:
 the hook runs once per message and its answer is injected before every step.
 `hooks list` says which tool misses which hook.
+
+While the memory-entry hook is installed, `apply` also gives Codex and
+Antigravity acg's own SessionStart notices as two built-in entries
+(`acg-notices-codex`, `acg-notices-agy`, names a definition cannot take):
+`acg __agent-notices <codex|agy>` says what Claude's hook says at session
+start (a failed nightly push, update, agent restart or repo sync, held
+notes, reset coupons) plus an old binary in its own pane, as
+`additionalContext`. Once memory is off, the next `apply` removes them
+(until then `status` shows them pending). `hooks list` and the desktop app
+show them after the definitions, marked built in, with the same per-tool
+and Codex trust status; `hooks unshare` refuses them. Claude-only parts stay with
+Claude: herdr pane naming reads Claude's session record (`handoff name`
+names any pane directly), and the context reminder needs Claude's
+statusLine.
 
 On Windows, `bash` on PATH can be WSL's launcher, which gets Windows paths
 wrong and fails silently. There Codex's copy calls `acg __agy-hook --run
@@ -964,14 +1063,28 @@ agy. Codex's own AGENTS.md also receives the block; an existing link to
 Claude's rules is preserved. The notebook has a global
 layer (`MEMORY.md`, `topics/`) and a per-project layer under
 `projects/<owner--repo>/`, keyed by the project's `origin` URL so the key is
-the same on every machine. Save with `{entrypoint} memory push`. `pull` only refuses when the remote
-changed a file that also has unsaved edits here, and says which. An unsaved
+the same on every machine. Save with `{entrypoint} memory push`. An unsaved
 edit that already matches what the remote brings (two machines archiving
-the same handoff, line endings aside) steps aside by itself, in `pull` and
-in the nightly catch-up alike. Edits that really differ cannot be pushed
-first either, since push refuses a branch that is behind: commit them in
-the data repo and `git pull --rebase`. Pull updates the notebook
-immediately; tool settings and skills still require apply.
+the same handoff, line endings aside) steps aside by itself. An unsaved
+note the remote also changed is merged into it with git's union merge, in
+`pull`, the memory push's catch-up and the nightly catch-up alike: both
+sides' lines are kept (a line both rewrote differently appears twice, never
+lost), line endings follow this machine, and the result stays an unsaved
+edit for the next memory push to review. The local bytes are journaled in
+`.git/acg-note-merge` first, so an interrupted run is finished by the next
+sync. A note union cannot merge (the remote deleted or moved it, binary, or
+not markdown, since a unioned TOML or JSON breaks) keeps the remote's version
+in place and this machine's is saved next to it as
+`<name>.conflict-<host>-<YYYYMMDD>.md`; the next push uploads it and every
+session start lists it until a person merges it into the original and
+deletes the copy. Copies are not index drift and not handoffs. The union
+attribute is set in the data repo's `.git/info/attributes`
+(`memory/**/*.md merge=union`), never committed, so it also applies when
+committed notes are rebased. `pull` still refuses when the remote changed a
+tool's settings that have unsaved edits here, and says which: push refuses
+a branch that is behind, so commit them in the data repo and
+`git pull --rebase`. Pull updates the notebook immediately; tool settings
+and skills still require apply.
 `{entrypoint} memory disable` removes the
 link and blocks but keeps the notes.
 

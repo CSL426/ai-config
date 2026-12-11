@@ -47,6 +47,10 @@ AGY_TOOLS = {"Bash": "run_command"}
 AGY_PREFIX = "acg-"
 AGY_INJECT = "acg-inject"
 _RESERVED = frozenset({"inject"})
+# acg 自己投影給 Codex、Antigravity 的開場提醒;定義不能用這兩個名字。
+# 不放進 _RESERVED:轉接器靠 valid_name 認快照,放進去它們就跑不了
+_BUILTIN = {"acg-notices-codex": "codex", "acg-notices-agy": "agy"}
+_NOTICES = "__agent-notices"
 _ADAPTER = "__agy-hook"
 _AGY_ADAPTER_SECONDS = 10
 
@@ -138,7 +142,7 @@ def _definition_paths() -> list[Path]:
         return []
     return [
         path for path in sorted(root.glob("*.json"))
-        if valid_name(path.stem) and not path.is_symlink()
+        if valid_name(path.stem) and path.stem not in _BUILTIN and not path.is_symlink()
     ]
 
 
@@ -149,6 +153,39 @@ def load_all() -> list[SharedHook]:
     the rest, removing that hook everywhere without a word.
     """
     return [_parse(path) for path in _definition_paths()]
+
+
+def builtin_hooks() -> list[SharedHook]:
+    """acg's own SessionStart notices for Codex and Antigravity, while memory is on.
+
+    Claude hears them from the memory-entry hook; the other two had no
+    hook of acg's at all, so a failed nightly push or an old binary went
+    unsaid there. The command is this machine's launcher, so these are
+    built here, never kept as definitions in the data repository.
+    """
+    from . import hooks as claude_hooks
+
+    try:
+        on = claude_hooks.installed(claude_hooks.read_settings(), claude_hooks.MEMORY_ENTRY)
+    except (OSError, RuntimeError, ValueError):
+        on = False
+    if not on:
+        return []
+    return [
+        SharedHook(name=name, event="SessionStart", command=_acg_command(_NOTICES, tool),
+                   timeout=15, to=tool)
+        for name, tool in _BUILTIN.items()
+    ]
+
+
+def is_builtin(name: str) -> bool:
+    """One of acg's own notices: shown beside the definitions, never unshared."""
+    return name in _BUILTIN
+
+
+def projected_hooks() -> list[SharedHook]:
+    """What Codex and Antigravity get: the definitions plus acg's own notices."""
+    return load_all() + builtin_hooks()
 
 
 def load_readable() -> "tuple[list[SharedHook], list[str]]":
@@ -163,8 +200,8 @@ def load_readable() -> "tuple[list[SharedHook], list[str]]":
 
 
 def definition_path(name: str) -> Path:
-    if not valid_name(name):
-        reserved = ", ".join(sorted(_RESERVED))
+    if not valid_name(name) or name in _BUILTIN:
+        reserved = ", ".join(sorted({*_RESERVED, *_BUILTIN}))
         raise ValueError(f"名稱只能用小寫英數與 . _ -,且不能是 {reserved}:{name}")
     path = definitions_dir() / f"{name}.json"
     memory_paths.assert_plain_path(path, directory=False)
@@ -364,7 +401,7 @@ def _codex_plan(hooks: list[SharedHook], homes: list[Path]) -> list[tuple[Path, 
 
 
 def project_codex(homes: "list[Path] | None" = None) -> list[str]:
-    hooks = load_all()
+    hooks = projected_hooks()
     return _project_codex(hooks, homes if homes is not None else codex_homes())
 
 
@@ -409,7 +446,7 @@ def _codex_handlers(hooks: list[SharedHook]) -> dict:
 def preview_codex() -> tuple[list[Path], list[Path]]:
     """List projected files and hooks whose trust is checked on confirmation."""
     homes = codex_homes()
-    hooks = load_all()
+    hooks = projected_hooks()
     planned = dict(_codex_plan(hooks, homes))
     projected = _codex_handlers(hooks)
     changed = list(planned)
@@ -496,11 +533,34 @@ def agy_document(existing: dict, hooks: list[SharedHook]) -> dict:
             handlers = [call]
         event = AGY_EVENT_NAMES.get(hook.event, hook.event)
         result[f"{AGY_PREFIX}{hook.name}"] = {"enabled": True, event: handlers}
-    if reached:
+    # 提示 hook 自己注入;只有把內容留到下一步的 hook 才需要 acg-inject
+    if any(hook.event not in AGY_EVENT_NAMES for hook in reached):
         result[AGY_INJECT] = {"enabled": True, "PreInvocation": [{
-            "type": "command", "command": _acg_command(_ADAPTER, "--inject"), "timeout": 10,
+            "type": "command", "command": _inject_command(), "timeout": 10,
         }]}
     return result
+
+
+def _inject_command() -> str:
+    """acg-inject runs before every model step, so it starts acg only when something waits.
+
+    Starting acg costs a few hundred milliseconds, and most steps have
+    nothing to hand over. The folder is worked out when the hook runs, the
+    way _context_dir() does, not fixed at apply: apply's environment need
+    not be Antigravity's. Windows keeps the plain call; which shell
+    Antigravity uses there has not been checked.
+    """
+    call = _acg_command(_ADAPTER, "--inject")
+    if _windows():
+        return call
+    # 沒事時也要讀完 stdin:提早結束的話,Antigravity 寫 payload 可能碰到斷掉的管線
+    gate = (
+        'd="${XDG_STATE_HOME:-$HOME/.local/state}/acg/agy-hook-context"; '
+        f'for f in "$d"/*.txt; do [ -e "$f" ] && exec {call}; done; '
+        "cat >/dev/null; echo '{}'"
+    )
+    # 包在 sh -c 裡:Antigravity 交給 shell 跑還是自己切參數直接執行,兩種都成立
+    return f"sh -c {shlex.quote(gate)}"
 
 
 def _snapshot_dir() -> Path:
@@ -552,7 +612,7 @@ def _write_snapshots(hooks: list[SharedHook]) -> None:
 def project_agy() -> list[str]:
     from .remember_hosts import _load_agy_hooks, _write_agy_hooks
 
-    hooks = load_all()
+    hooks = projected_hooks()
     existing = _load_agy_hooks()
     wanted = agy_document(existing, hooks)
     _write_snapshots(hooks)
@@ -568,7 +628,7 @@ def project_tools(tools: list[str]) -> list[str]:
     Every Codex home is read and checked before the first write, so one
     that cannot be read stops the projection instead of leaving it half done.
     """
-    hooks = load_all()
+    hooks = projected_hooks()
     changed = _project_codex(hooks, codex_homes()) if "codex" in tools else []
     if "agy" in tools:
         changed += project_agy()
@@ -582,7 +642,7 @@ def pending_projection(tool: str) -> list[Path]:
     outside what apply mirrors; a newer acg that writes them differently
     from the same commit would otherwise look already applied.
     """
-    hooks = load_all()
+    hooks = projected_hooks()
     pending: list[Path] = []
     if tool == "codex":
         pending += [path for path, _ in _codex_plan(hooks, codex_homes())]
@@ -872,8 +932,27 @@ def _relay(args: list[str], payload: dict) -> dict:
     return {}
 
 
+# acg-inject 的閘門看不出是哪段對話的提醒:對話在下一步之前就結束,留下的檔案會讓
+# 每段對話的每一步都啟動 acg。正常情況下一步就會接走,放一小時還在就是沒人要了
+_CONTEXT_MAX_AGE = 3600
+
+
+def _prune_context(keep: "Path | None") -> None:
+    import time
+
+    root = _context_dir()
+    now = time.time()
+    for path in root.glob("*.txt") if root.is_dir() else []:
+        try:
+            if path != keep and now - path.lstat().st_mtime > _CONTEXT_MAX_AGE:
+                path.unlink()
+        except OSError:
+            pass
+
+
 def _inject(payload: dict) -> dict:
     conversation = str(payload.get("conversationId", ""))
+    _prune_context(_context_file(conversation) if conversation else None)
     if not conversation:
         return {}
     path = _context_file(conversation)

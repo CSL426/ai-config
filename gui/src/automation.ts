@@ -34,6 +34,9 @@ onSync(({ managementBlocked }) => {
   // 這一步跟著每晚的更新跑:沒排更新時勾了也不會發生
   $<HTMLInputElement>("#restart-sessions-toggle").disabled = managementBlocked || state.memoryLoading
     || !state.memoryInfo?.autoupdate?.installed;
+  $<HTMLInputElement>("#reload-plugins-toggle").disabled = managementBlocked || state.memoryLoading;
+  $<HTMLInputElement>("#remote-control-toggle").disabled = managementBlocked || state.memoryLoading
+    || !state.memoryInfo?.remote_control;
   $<HTMLButtonElement>("#automation-open").disabled = managementBlocked;
   $<HTMLButtonElement>("#automation-refresh").disabled = managementBlocked || state.memoryLoading;
 });
@@ -90,13 +93,18 @@ function renderSharedHooks(info: MemoryInfo): void {
   const hooks = info.shared_hooks ?? [];
   const list = $("#shared-hooks-list");
   list.replaceChildren();
-  $("#shared-hooks-hint").textContent = hooks.length
-    ? "apply 時會部署共用 hook，並把通過驗證的 Codex 共用 hook 記為已信任。"
-    : "還沒有。在終端機執行 acg hooks share，把 Claude Code 的 hook 分享給另外兩個工具。";
+  const shareHint = "在終端機執行 acg hooks share，把 Claude Code 的 hook 分享給另外兩個工具。";
+  const own = hooks.some((hook) => !hook.builtin);
+  $("#shared-hooks-hint").textContent = !hooks.length
+    ? `還沒有。${shareHint}`
+    : "apply 時會部署共用 hook，並把通過驗證的 Codex 共用 hook 記為已信任。"
+      + (own ? "" : `還沒有自己分享的；${shareHint}`);
   for (const hook of hooks) {
     const item = document.createElement("li");
     const label = document.createElement("code");
     label.textContent = hook.name;
+    // 內建的開場提醒不能 unshare，跟著記憶的 memory-entry hook 裝上與移除
+    const origin = hook.builtin ? "（acg 內建，跟著記憶開關）" : "";
     const where = [
       `Codex ${hook.codex ? `不會收到（${hook.codex}）` : "✓"}`,
       `Antigravity ${hook.agy ? `不會收到（${hook.agy}）` : "✓"}`,
@@ -104,7 +112,7 @@ function renderSharedHooks(info: MemoryInfo): void {
     if (hook.codex_untrusted.length) {
       where.push(`請在 Codex（${hook.codex_untrusted.join("、")}）用 /hooks 審查`);
     }
-    item.append(label, `：${hook.event}${hook.matcher ? ` [${hook.matcher}]` : ""}；${where.join("；")}`);
+    item.append(label, `${origin}：${hook.event}${hook.matcher ? ` [${hook.matcher}]` : ""}；${where.join("；")}`);
     list.append(item);
   }
 }
@@ -223,11 +231,23 @@ function autoupdateLine(step: AutoupdateStep): string {
     + (kept ? `（${kept} 個舊執行檔使用中，下次再清）` : "");
 }
 
+const REMOTE_CONTROL_HINT = "herdr 重開機恢復的 Claude 窗格不會帶 --rc，手機 app 就看不到；開了之後新窗格會自動送 /remote-control，重開窗格時也帶 --rc。設定存在資料庫，上傳後其他機器也一樣。";
+
+function renderRemoteControl(info: MemoryInfo): void {
+  const rc = info.remote_control;
+  $<HTMLInputElement>("#remote-control-toggle").checked = rc?.enabled === true;
+  // 送 /remote-control 的是 SessionStart hook;這台沒裝,開了也只有重開窗格時帶 --rc
+  $("#remote-control-hint").textContent = rc?.enabled && !rc.hook
+    ? "這台還沒裝 Claude 的 SessionStart hook（啟用記憶就會裝），新開的窗格不會自動送 /remote-control；重開窗格時照樣帶 --rc。"
+    : REMOTE_CONTROL_HINT;
+}
+
 function renderAutoupdate(info: MemoryInfo): void {
   const state = info.autoupdate ?? { installed: false, time: "", last_run: "", steps: [] };
   $<HTMLInputElement>("#autoupdate-toggle").checked = state.installed;
   const restart = $<HTMLInputElement>("#restart-sessions-toggle");
   restart.checked = state.restart_sessions === true;
+  $<HTMLInputElement>("#reload-plugins-toggle").checked = state.reload_plugins === true;
   // 沒更新成功的工具要看得到,不然一台落後好幾版也沒人發現
   // 安裝方式讓它沒辦法自動更新的（⚠）也要提醒，不只失敗的
   const failed = state.steps.filter((step) => !step.ok || step.warn);
@@ -311,6 +331,48 @@ async function configureRestartSessions(wanted: boolean): Promise<void> {
 
 $<HTMLInputElement>("#restart-sessions-toggle").addEventListener("change", (event) => {
   void configureRestartSessions((event.currentTarget as HTMLInputElement).checked);
+});
+
+async function configureReloadPlugins(wanted: boolean): Promise<void> {
+  const bridge = api();
+  const toggle = $<HTMLInputElement>("#reload-plugins-toggle");
+  const previous = state.memoryInfo?.autoupdate?.reload_plugins === true;
+  if (!bridge || state.running || state.pendingPreview) {
+    toggle.checked = previous;
+    return;
+  }
+  const result = await perform(wanted ? "plugin 更新後自動重新載入" : "plugin 更新後不自動重新載入", async () => {
+    const response = await bridge.set_reload_plugins(wanted);
+    if (response.code === 0) await refreshMemory();
+    return response;
+  }, false);
+  if (!result || result.code !== 0) toggle.checked = previous;
+  if (result) feedback(notice, result.output, result.code !== 0);
+}
+
+$<HTMLInputElement>("#reload-plugins-toggle").addEventListener("change", (event) => {
+  void configureReloadPlugins((event.currentTarget as HTMLInputElement).checked);
+});
+
+async function configureRemoteControl(wanted: boolean): Promise<void> {
+  const bridge = api();
+  const toggle = $<HTMLInputElement>("#remote-control-toggle");
+  const previous = state.memoryInfo?.remote_control?.enabled === true;
+  if (!bridge || state.running || state.pendingPreview) {
+    toggle.checked = previous;
+    return;
+  }
+  const result = await perform(wanted ? "自動開 Remote Control" : "不自動開 Remote Control", async () => {
+    const response = await bridge.set_remote_control(wanted);
+    if (response.code === 0) await refreshMemory();
+    return response;
+  }, false);
+  if (!result || result.code !== 0) toggle.checked = previous;
+  if (result) feedback(notice, result.output, result.code !== 0);
+}
+
+$<HTMLInputElement>("#remote-control-toggle").addEventListener("change", (event) => {
+  void configureRemoteControl((event.currentTarget as HTMLInputElement).checked);
 });
 
 async function configureHandoffReminder(enabled: boolean): Promise<void> {
@@ -445,6 +507,7 @@ $<HTMLButtonElement>("#autopush-slot-save").addEventListener("click", async () =
 onMemoryInfo((info) => {
   renderAutopush(info);
   renderAutoupdate(info);
+  renderRemoteControl(info);
   renderKeepalive(info);
   renderHandoffReminder(info);
   renderRememberHosts(info);

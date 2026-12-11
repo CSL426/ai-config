@@ -1,4 +1,4 @@
-"""Whether a process is alive, and who started it, on Linux and Windows.
+"""Read process identity and liveness through each platform's native interface.
 
 `os.kill(pid, 0)` is no liveness check on Windows: signal 0 is
 CTRL_C_EVENT there, so it goes through GenerateConsoleCtrlEvent instead of
@@ -6,12 +6,44 @@ asking whether the process exists.
 """
 
 import os
+import subprocess
+import sys
 from pathlib import Path
+
+from .subproc import UTF8
 
 _STILL_ACTIVE = 259
 _ERROR_ACCESS_DENIED = 5
+_ERROR_NO_MORE_FILES = 18
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _TH32CS_SNAPPROCESS = 0x2
+
+
+def executable_path(pid: int) -> str:
+    """A native executable path for a running process without /proc."""
+    if not 0 < pid <= 0xffffffff:
+        return ""
+    if sys.platform == "win32":
+        return _windows_exe(pid)
+    if sys.platform != "darwin":
+        return ""
+    try:
+        completed = subprocess.run(
+            ["/bin/ps", "-o", "comm=", "-p", str(pid)], capture_output=True,
+            text=True, **UTF8, stdin=subprocess.DEVNULL, timeout=5, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    path = (completed.stdout or "").strip()
+    return path if completed.returncode == 0 and path.startswith("/") and "\n" not in path else ""
+
+
+def shell_has_no_windows_children(pid: int) -> bool:
+    """Confirm the Windows pane shell exists and has no other program under it."""
+    if sys.platform != "win32":
+        return True
+    parents = _windows_process_parents()
+    return parents is not None and pid in parents and pid not in parents.values()
 
 
 def pid_alive(pid: int) -> bool:
@@ -32,7 +64,7 @@ def pid_alive(pid: int) -> bool:
 
 def parent_pid(pid: int) -> "int | None":
     if os.name == "nt":
-        return _windows_parent(pid)
+        return (_windows_process_parents() or {}).get(pid)
     try:
         # 行程名稱可能含非 UTF-8 位元組;要的欄位在名稱之後,都是 ASCII
         stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
@@ -74,7 +106,26 @@ def _windows_alive(pid: int) -> bool:
         kernel32.CloseHandle(handle)
 
 
-def _windows_parent(pid: int) -> "int | None":
+def _windows_exe(pid: int) -> str:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = _kernel32()
+    query = kernel32.QueryFullProcessImageNameW
+    query.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    query.restype = wintypes.BOOL
+    handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return ""
+    try:
+        path = ctypes.create_unicode_buffer(32768)
+        count = wintypes.DWORD(len(path))
+        return path.value if query(handle, 0, path, ctypes.byref(count)) else ""
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _windows_process_parents() -> "dict[int, int] | None":
     import ctypes
     from ctypes import wintypes
 
@@ -102,10 +153,12 @@ def _windows_parent(pid: int) -> "int | None":
         entry = Entry()
         entry.dwSize = ctypes.sizeof(Entry)
         found = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        parents: dict[int, int] = {}
         while found:
-            if entry.th32ProcessID == pid:
-                return int(entry.th32ParentProcessID)
+            parents[int(entry.th32ProcessID)] = int(entry.th32ParentProcessID)
             found = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+        if ctypes.get_last_error() == _ERROR_NO_MORE_FILES:  # pyright: ignore[reportAttributeAccessIssue]  # Windows-only API
+            return parents
         return None
     finally:
         kernel32.CloseHandle(snapshot)

@@ -17,6 +17,11 @@ allowed-tools: Bash(acg hooks:*), Bash(ai-config hooks:*), Bash(acg apply:*), Ba
 - **共用 hook**:在 Claude Code 寫一次,`apply` 時也寫進 Codex(每個 CODEX_HOME 的
   `hooks.json`)與 Antigravity(`~/.gemini/config/hooks.json` 的 `acg-<名稱>`)。列表會說
   哪個工具收不到、為什麼。
+- 記憶開著(有 memory-entry)時,`apply` 另外替 Codex 與 Antigravity 裝 acg 自己的開場提醒
+  (`acg-notices-codex`、`acg-notices-agy`,定義不能取這兩個名字):Claude 開場聽到的
+  夜間失敗提醒與「這格跑的是舊版」,它們也聽得到。窗格改名同步與 context 提醒仍只在 Claude。
+  `hooks list` 與桌面 App 會把它們列在定義後面、標成內建,一樣顯示各工具與 Codex 信任狀態;
+  它們不能 `unshare`,要關就關記憶(memory-entry)。
 
 ## 分享
 
@@ -29,6 +34,8 @@ allowed-tools: Bash(acg hooks:*), Bash(ai-config hooks:*), Bash(acg apply:*), Ba
 指令的輸出**,需要知道結果的 hook 要能改用 `cwd` 判斷;它只接 `Bash` 的 matcher 與
 PostToolUse、SessionStart、UserPromptSubmit。Antigravity 的 UserPromptSubmit 走 `PreInvocation`,
 一則訊息只跑一次,結果在每個模型步驟前注入。Codex 沒有 `Stop`。
+其他事件留下的內容由 `acg-inject`(PreInvocation,每步都跑)交給模型;Linux 與 macOS 上
+它先用 shell 檢查有沒有待交的內容,沒有就不啟動 acg,Windows 上仍每步啟動 acg。
 
 ## Codex 的信任紀錄
 

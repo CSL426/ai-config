@@ -201,6 +201,25 @@ def test_maybe_schedule_skips_non_claude_pane_and_busy_schedule(
         pane_driver.release_schedule("w1:p3")
 
 
+def test_rc_attempt_key_changes_after_herdr_restore_without_pid(isolated, fake, monkeypatch):
+    rc_autostart.set_enabled(True, isolated)
+    pane = fake.add("w1:p5", kind="claude", real="sess-1", session="sess-1")
+    monkeypatch.setenv("HERDR_PANE_ID", pane.id)
+    monkeypatch.setattr(rc_autostart.pane_agents, "pane_pid", lambda *args: None)
+    monkeypatch.setattr(rc_autostart.pane_agents, "_is_proc_available", lambda root: False)
+    monkeypatch.setattr(rc_autostart.session_naming, "record_of", lambda session: {})
+    monkeypatch.setattr(pane_driver, "spawn_detached", lambda args, target: target)
+    payload = {"session_id": pane.real}
+
+    assert rc_autostart.maybe_schedule(payload, data_dir=isolated) == pane.id
+    pane_driver.release_schedule(pane.id)
+    assert rc_autostart.maybe_schedule(payload, data_dir=isolated) == ""
+
+    pane.terminal = "restored-terminal"
+    assert rc_autostart.maybe_schedule(payload, data_dir=isolated) == pane.id
+    pane_driver.release_schedule(pane.id)
+
+
 def test_memory_hooks_triggers_rc_autostart_only_on_session_start(
     isolated: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -278,3 +297,34 @@ def test_detached_worker_refuses_draft_and_reports_failure(
     assert fake.submitted == []
     assert logged and "草稿" in logged[0][1]
     assert not pane_driver._schedule_path("w1:p9").exists()
+
+
+def test_the_desktop_app_toggles_remote_control(isolated: Path) -> None:
+    from ai_config.gui_api import GuiApi
+    from ai_config.gui_management import _remote_control_state
+
+    api = GuiApi()
+    assert _remote_control_state() == {"enabled": False, "hook": False}
+
+    result = api.set_remote_control(True)
+    assert result["code"] == 0
+    assert rc_autostart.enabled()
+    # 跟 CLI 一樣:沒裝 SessionStart hook 時要說新窗格不會自動開
+    assert "SessionStart" in result["output"]
+    assert _remote_control_state()["enabled"] is True
+
+    assert api.set_remote_control(False)["code"] == 0
+    assert not rc_autostart.enabled()
+    assert api.set_remote_control("yes")["error"] == "INVALID_ARGUMENT"
+    assert not api._lock.locked()
+
+
+def test_the_desktop_app_reports_a_broken_remote_control_file(isolated: Path) -> None:
+    from ai_config.gui_api import GuiApi
+
+    rc_autostart.settings_path().write_text("[]\n", encoding="utf-8")
+
+    result = GuiApi().set_remote_control(True)
+
+    assert result["code"] == 1
+    assert "JSON 物件" in result["output"]

@@ -244,3 +244,45 @@ def test_a_windows_launcher_does_not_bounce_between_two_writers(settings, monkey
     assert entry == hooks.hook_entry(hooks.HANDOFF_REMINDER)["hooks"][0]
     # statusLine 是交給 shell 的字串,那裡仍要正斜線
     assert "C:/Users/someone" in json.loads(settled)["statusLine"]["command"]
+
+
+@pytest.mark.parametrize(("printed", "expected"), [
+    ("model | ⏱️ 22h36m\nbar 17% left\n", "model | ⏱️ 22h36m | Context 83% · 建議準備 /acg handoff\nbar 17% left\n"),
+    ("model | ⏱️ 22h36m", "model | ⏱️ 22h36m | Context 83% · 建議準備 /acg handoff"),
+    ("", "Context 83% · 建議準備 /acg handoff\n"),
+])
+def test_the_reminder_joins_the_first_status_line(settings, monkeypatch, capsys, printed, expected):
+    """2026-12-11: the user wants it after the timer on line one, not on a line of its own."""
+    original = {"type": "command", "command": f"printf '%s' {shlex.quote(printed)}"}
+    monkeypatch.setattr(remind, "record", lambda payload, threshold: 83)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload(83))))
+    assert remind.run_statusline([remind._encode(original), "70"]) == 0
+    assert capsys.readouterr().out == expected
+
+
+@pytest.mark.parametrize("used", [83, 20])
+def test_a_written_handoff_replaces_the_advice_to_write_one(settings, monkeypatch, capsys, used):
+    """2026-12-11: the line kept saying "prepare a handoff" after it was written."""
+    from ai_config import handoff
+
+    monkeypatch.setattr(remind, "record", lambda payload, threshold: used)
+    monkeypatch.setattr(remind, "_written_handoff", lambda session: "acg 1.0.180")
+    original = {"type": "command", "command": "printf 'model | t'"}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload(used))))
+    assert remind.run_statusline([remind._encode(original), "70"]) == 0
+    out = capsys.readouterr().out
+    assert "建議準備" not in out
+    assert out.startswith("model | t | 交接已寫好") and "/clear" in out and "/acg:pickup" in out
+    assert handoff is not None
+
+
+def test_written_handoff_matches_this_session_only(settings, monkeypatch):
+    from ai_config import handoff
+
+    mine = handoff.Handoff(path=Path("mine.md"), thread="mine", project="p", state="pending",
+                           author="sess-1", claimed_by="", session_name="", claimed_name="",
+                           created="", updated="", body="")
+    monkeypatch.setattr(handoff, "load_all", lambda project="": [mine])
+    assert remind._written_handoff("sess-1") == "mine"
+    assert remind._written_handoff("sess-2") == ""
+    assert remind._written_handoff("") == ""

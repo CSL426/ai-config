@@ -1,9 +1,9 @@
 ---
 name: agents
 description: 管理本機 herdr 窗格裡的 Claude、Codex、Antigravity：列出版本與狀態、工具更新後安全重開舊版窗格、招小弟派工、封存拋棄式 Codex 對話，或在 Codex 額度用完時切換帳號
-argument-hint: '[list | restart <窗格> | restart --stale [--dry-run] | rc [status|enable|disable] | spawn | send | close | switch-account | tidy [--dry-run | --yes]]'
+argument-hint: '[list | restart <窗格> | restart --stale [--dry-run] | reload-plugins [--dry-run] [--wait] | rc [status|enable|disable] | spawn | send | close | switch-account | tidy [--dry-run | --yes]]'
 disable-model-invocation: true
-allowed-tools: Bash(acg agents list), Bash(ai-config agents list), Bash(acg agents restart:*), Bash(ai-config agents restart:*), Bash(acg agents rc status), Bash(ai-config agents rc status), Bash(acg agents tidy), Bash(acg agents tidy --dry-run), Bash(ai-config agents tidy), Bash(ai-config agents tidy --dry-run)
+allowed-tools: Bash(acg agents list), Bash(ai-config agents list), Bash(acg agents restart:*), Bash(ai-config agents restart:*), Bash(acg agents reload-plugins:*), Bash(ai-config agents reload-plugins:*), Bash(acg agents rc status), Bash(ai-config agents rc status), Bash(acg agents tidy), Bash(acg agents tidy --dry-run), Bash(ai-config agents tidy), Bash(ai-config agents tidy --dry-run)
 ---
 
 # agents：本機 herdr 窗格裡的 agent
@@ -18,6 +18,9 @@ acg agents list
 
 唯讀，不對任何窗格打字。會列出每個支援窗格的：窗格 id、窗格名稱（pane label）、種類、
 session id（讀不到顯示 `-`）、執行中版本、已安裝版本、是否舊版（`yes`／`no`／`?`）與狀態。
+
+窗格裡的 session 自己也會知道:Linux 上每次 SessionStart(`/clear`、壓縮、resume)若這格跑的不是裝好的那版,
+hook 會說一行,建議 `acg agents restart <窗格>` 或交接後重開;判斷不了就不說。收到時轉告使用者,不要自己重開。
 
 ## 安全重開舊版或指定窗格
 
@@ -39,8 +42,25 @@ acg agents restart <窗格>
 - 重試前若窗格裡的 agent 停在確認畫面、正在忙或還在啟動，就不再打字；herdr 沒回應不算 agent 已離開。
 - 從確認身分到接回驗證都握著這一格的鎖，這段期間對同一格的 `acg msg`、`agents send`、交接清空、換帳號都會被拒絕。
 - 每晚的 `--stale` 只在剩下的時間夠一格最壞情況時才開始重開下一格，不會在 `/exit` 與接回之間被砍掉。
-- 沒有 `/proc` 的系統（原生 Windows）不重開：確認不了行程、帳號與遠端控制。
+- 沒有 `/proc` 的系統（macOS、原生 Windows）改由 herdr 前景行程資訊與原生執行檔查詢判斷舊版；Claude 只要 herdr 能確認前景行程與獨立 shell、且讀得到 `~/.claude/sessions/<pid>.json`，仍可安全重開；Codex（讀不到 `CODEX_HOME`／`CODEX_SQLITE_HOME`）與 Antigravity（讀不到即時 presence lock）則會明確說明缺的資訊並略過。
 - 若要在每晚自動更新後自動重開舊版窗格，使用者可開啟 `acg autoupdate restart-sessions enable`（預設關閉）。
+
+## 重新載入閒置窗格的 plugin
+
+acg plugin 更新成新版後，可讓本機 herdr 裡所有閒置且輸入框空白的窗格重新載入最新 plugin，並通知忙碌中或有草稿的窗格：
+
+```
+acg agents reload-plugins --dry-run
+acg agents reload-plugins
+acg agents reload-plugins --wait
+```
+
+安全規則：
+
+- 閒置且輸入框空白的窗格：Claude Code 透過 `pane_driver` 原地送出 `/reload-plugins`（不需重開，沒有 `/proc` 的 macOS／原生 Windows 也能運作）；Codex 與 Antigravity 沒有熱重載，改走 `acg agents restart` 原地重開並接回同一段對話（沒有 `/proc` 時明確略過）。
+- 忙碌中（`working`）或輸入框有草稿的窗格：不直接略過，改為排程等待它停下且輸入框空白後（預設開背景程序、加 `--wait` 則在前景等，上限 30 分鐘），Claude 直接送 `/reload-plugins`；Codex 與 Antigravity 走 `acg msg` 的 herdr 路徑送出通知，請它告知使用者重開或執行 `acg agents restart <窗格>`。超過 30 分鐘仍未閒置或仍有草稿會寫進排程結果（`autoupdate-last.json`）。
+- 停在確認畫面（`blocked`）以及呼叫者自己所在的窗格（`HERDR_PANE_ID`），一律略過並列出原因；所有打字都走 `pane_driver` 並遵守窗格鎖。
+- 若要在 `acg update` 或每晚自動更新實際把 plugin 換成新版後自動執行，使用者可開啟 `acg autoupdate reload-plugins enable`（預設關閉；plugin 版本沒變不會觸發）。
 
 ## herdr 裡的 Claude 自動開 Remote Control
 
@@ -50,7 +70,7 @@ acg agents rc enable
 acg agents rc disable
 ```
 
-預設關閉；設定存在資料 repo 的 `claude/remote-control.json`（`remote_control: always`，不改動 Claude 執行中的 `~/.claude.json`），可用 `acg push claude` 同步到其他機器。開啟後：
+預設關閉；設定存在資料 repo 的 `claude/remote-control.json`（`remote_control: always`，不改動 Claude 執行中的 `~/.claude.json`），可用 `acg push claude` 同步到其他機器。桌面 app 的自動化頁也有同一個開關。開啟後：
 
 - Claude 在 herdr 窗格啟動或被 herdr 重開機接回時，若 `~/.claude/sessions/<pid>.json` 沒有 `bridgeSessionId`，`SessionStart` hook（需已裝 `memory-entry` hook）會用背景排程等這一輪結束、輸入框空白後對自己窗格送 `/remote-control`（每個窗格實例最多排一次），並確認畫面出現 `remote-control is active`，沒出現則寫入 hook log 與送出 herdr 通知。
 - `acg agents restart` 重開 Claude 窗格時一律帶 `--rc`（不只原本已有 `bridgeSessionId` 的窗格）。
@@ -86,12 +106,12 @@ acg agents rc disable
 1. 自己先開好 worktree：修改給 `git worktree add -b <分支> .worktree/<名稱> <base>`，審查給唯讀副本
    `git worktree add --detach .worktree/<名稱> <base>`。不要讓小弟改共用分支的 worktree。
 2. 在老大的 herdr 窗格內執行 `acg agents spawn <codex|agy|claude> --name "<任務名稱>" --cwd .worktree/<名稱> --brief <交辦檔>`。
-   簡短任務也可以用 `--prompt <文字>`。同分頁有閒置且沒有待辦的小弟時，CLI 會先列出來讓你選沿用。每頁約 4～6 格，
+   簡短任務也可以用 `--prompt <文字>`。同分頁有閒置、非舊版且沒有待辦的小弟時，CLI 會先列出來讓你選沿用。每頁約 4～6 格，
    已有 5 格時會在同 workspace 開新分頁。任務標籤最多 12 字；省略 `--name` 時 `--brief` 取交辦檔檔名。啟動失敗會關閉剛建立的窗格。
 3. 沿用的小弟用 `acg msg send <窗格> "讀交辦檔 <路徑> 照做，做完用 acg msg send <老大窗格> 回報"`。直接在空白輸入框送字用
    `acg agents send <窗格> "<文字>"`。遇到 Codex 的 Hooks need review 請使用者審查，不要代按。
 4. 跟使用者說交給誰、交辦在哪、預計回來什麼，然後繼續別的事。不要輪詢；小弟會用 `acg msg send` 回報到你的窗格。
-5. 做完用 `acg agents close <窗格>` 關掉 acg 開的窗格（可驗證的 Codex thread 會一併封存），用
+5. 做完用 `acg agents close <窗格>` 關掉 acg 開的窗格（herdr 重開恢復後若 `terminal_id` 變動，會改用幫手專屬的 `helper-<hash>` 名稱確認擁有權；可驗證的 Codex thread 會一併封存），用
    `acg agents remove-worktree <worktree>` 刪 worktree（它會先確認沒有窗格停在裡面；不要直接 `git worktree remove`）。
 
 ### 交辦檔怎麼寫
@@ -131,7 +151,7 @@ acg agents rc disable
 - 不在 herdr 裡時，在副本或 worktree 目錄跑 `agy -p "$(cat <交辦檔>)" --print-timeout 900s > <回報檔> 2>&1`。
 - agy 也能選 Claude 模型，但額度很少；需要多一位審查者時才用。
 
-Codex 顯示額度用完且本機有另一個帳號時，用 `acg agents switch-account <窗格>`。它依 keepalive 的用量紀錄選帳號，`/exit` 前先用 `/status` 確認 thread，等舊的 Codex 離開並比對它印出的 id，在同一窗格接回原 thread，再確認 ID。舊的 Codex 離開後任何一步失敗、窗格又回到空 shell 時，會用原帳號把同一段對話接回。沒有 `/proc` 的系統不換帳號。
+Codex 顯示額度用完且本機有另一個帳號時，用 `acg agents switch-account <窗格>`。它依 keepalive 的用量紀錄選帳號，`/exit` 前先用 `/status` 確認 thread，等舊的 Codex 離開並比對它印出的 id，在同一窗格接回原 thread，再確認 ID。舊的 Codex 離開後任何一步失敗、窗格又回到空 shell 時，會用原帳號把同一段對話接回。沒有 `/proc` 的系統（macOS、原生 Windows）讀不到 Codex 行程的 `CODEX_HOME`／`CODEX_SQLITE_HOME`，不換帳號。
 
 ## 封存拋棄式 Codex 對話
 
@@ -141,6 +161,6 @@ acg agents tidy --dry-run
 acg agents tidy --yes
 ```
 
-前兩個指令只預覽。若只想處理最近 N 小時沒有寫入的對話，加 `--older-than-hours N`。加 `--yes` 才會跨本機 Codex home 封存從暫存目錄或已移除的 `.worktree/<名稱>` 啟動的對話。正在使用的 thread 會略過，每個 ID 最多封存一次。需要 Codex 0.174 以上，可用原封存帳號的 `codex unarchive <id>` 還原。
+前兩個指令只預覽。若只想處理最近 N 小時沒有寫入的對話，加 `--older-than-hours N`。加 `--yes` 才會跨本機 Codex home 封存從暫存目錄或已移除的 `.worktree/<名稱>` 啟動的對話。正在使用的 thread 會略過，每個 ID 最多封存一次。需要 `/proc`（沒有 `/proc` 的平台會在每晚排程自動略過）與 Codex 0.174 以上，可用原封存帳號的 `codex unarchive <id>` 還原。
 
 引數：`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

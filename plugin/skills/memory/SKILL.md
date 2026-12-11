@@ -37,8 +37,14 @@ allowed-tools: Bash(acg memory status), Bash(ai-config memory status), Bash(acg 
     再變,所以排程不碰。要同步就手動 `acg memory adopt <路徑>`,不要就刪掉,讓使用者決定。
   兩種都不要代跑:adopt 會搬動專案裡的檔案。
 
+- **衝突副本**(檔名像 `<名稱>.conflict-<主機>-<日期>.md`)。兩台都改了同一則筆記時,pull、
+  memory push 與每晚的排程會自動合併,兩邊的行都保留;只有合併不了的(遠端刪掉或搬走了、
+  不是 markdown、二進位檔)才會原位放遠端版本,這台的版本另存成副本並一起上傳,session 開頭
+  會列出來。副本裡是某台當時的內容,不是垃圾:讀過、跟使用者確認要併回哪裡,併好再刪掉副本,
+  然後 `acg memory push`。不要自己整份丟掉任何一邊。
+
 若有未保存的記憶變更,提醒可以用 `acg memory push` 保存。由你代跑時要加 `--yes`:它推之前
 會問「Commit and push these changes? [y/N]」,agent 的 shell 沒有終端機可以回答,不加就只會
-印出取消。
+印出「沒有終端機可以回答這個確認;要接受請加 --yes 重新執行」並取消。
 
 引數:`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

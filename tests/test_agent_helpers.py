@@ -117,8 +117,10 @@ def test_idle_helpers_exclude_open_handoffs(herdr, monkeypatch):
     assert not any(call[:2] in {("pane", "split"), ("agent", "start")} for call in herdr.calls)
 
 
-def test_timeout_checks_running_agent_and_hooks_never_get_input(herdr):
-    herdr.startup[:] = [1, '{"error":{"message":"timeout waiting for agent startup"}}']
+@pytest.mark.parametrize("wording", ["timeout waiting for agent startup", "timed out waiting for agent startup"])
+def test_timeout_checks_running_agent_and_hooks_never_get_input(herdr, wording):
+    """2026-12-11: herdr said "timed out", the check only knew "timeout", and every Claude spawn was closed."""
+    herdr.startup[:] = [1, f'{{"error":{{"message":"{wording}"}}}}']
     assert "已啟動" in helpers.spawn("codex", prompt="task")
     helpers.close(HELPER)
     herdr.screens[HELPER] = "Hooks need review"
@@ -215,6 +217,16 @@ def test_close_rejects_an_unowned_or_recreated_terminal(herdr):
     with pytest.raises(helpers.HelperError, match="不是 acg 建立"):
         helpers.close(HELPER)
     assert not any(call[:2] == ("pane", "close") for call in herdr.calls)
+
+
+def test_close_accepts_restored_terminal_with_original_managed_name(herdr):
+    helpers.spawn("claude", prompt="task")
+    start = next(call for call in herdr.calls if call[:2] == ("agent", "start"))
+    row = herdr.rows[HELPER]
+    row.update(terminal_id="restored-terminal", name=start[2])
+
+    assert helpers.close(HELPER) == f"已關閉 {HELPER}"
+    assert not helpers._state_path(HELPER).exists()
 
 
 @pytest.mark.parametrize("running_elsewhere", [False, True])
@@ -324,6 +336,8 @@ def test_switch_requires_confirmed_available_alternate(herdr, monkeypatch, tmp_p
     monkeypatch.setattr(helpers.pane_agents, "pane_pid", lambda *_: 7)
     monkeypatch.setattr(helpers.pane_agents, "codex_env", lambda _: {"CODEX_HOME": str(old)})
     monkeypatch.setattr(helpers, "_limits", lambda: {new.name: quota(12, 100)})
+    # 這裡測的是額度判斷:沒有 /proc 的平台(macOS、Windows)會更早以讀不到環境拒絕
+    monkeypatch.setattr(helpers.pane_agents, "_is_proc_available", lambda root: True)
     with pytest.raises(helpers.HelperError, match="沒有記錄可用"):
         helpers.switch_account(HELPER)
     assert not any(call[:2] == ("pane", "send-text") for call in herdr.calls)
@@ -371,3 +385,40 @@ def test_remove_worktree_force_survives_the_global_flag_strip(monkeypatch, tmp_p
     finally:
         console.set_force(False)
     assert seen == {"force": True}
+
+
+def test_idle_helpers_do_not_match_empty_author_or_empty_name(herdr, monkeypatch):
+    herdr.rows["w1:p3"] = pane("w1:p3", kind="codex")
+    herdr.screens["w1:p3"] = "› "
+    monkeypatch.setattr(helpers.handoff, "load_all", lambda: [
+        SimpleNamespace(state=helpers.handoff.OPEN, author="", session_name=""),
+    ])
+
+    listing = helpers.spawn("codex", prompt="task")
+    assert "w1:p3" in listing
+    assert not any(call[:2] in {("pane", "split"), ("agent", "start")} for call in herdr.calls)
+
+
+def test_idle_helpers_skip_stale_helpers(herdr, monkeypatch):
+    herdr.rows[HELPER] = pane(HELPER, kind="codex")
+    herdr.rows["w1:p3"] = pane("w1:p3", kind="codex")
+    herdr.screens.update({HELPER: "› ", "w1:p3": "› "})
+    pids = {HELPER: 101, "w1:p3": 202}
+    monkeypatch.setattr(helpers.pane_agents, "pane_pid", lambda p, k: pids.get(p))
+    monkeypatch.setattr(helpers.pane_agents, "pane_stale", lambda k, pid: pid == 101)
+
+    listing = helpers.spawn("codex", prompt="task")
+    assert "w1:p3" in listing
+    assert HELPER not in listing
+
+    # When the only idle helper is stale, spawn a fresh one instead of reusing it.
+    del herdr.rows["w1:p3"]
+    herdr.calls.clear()
+    # Clean HELPER so FakeHerdr can allocate a fresh pane id if needed
+    herdr.rows["w1:p4"] = herdr.rows.pop(HELPER)
+    herdr.rows["w1:p4"]["pane_id"] = "w1:p4"
+    herdr.screens["w1:p4"] = "› "
+    pids["w1:p4"] = 101
+    result = helpers.spawn("codex", prompt="task")
+    assert "w1:p4" not in result
+    assert any(call[:2] == ("agent", "start") for call in herdr.calls)

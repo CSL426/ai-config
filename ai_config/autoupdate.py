@@ -26,6 +26,7 @@ from .subproc import UTF8
 TOOLS = ("claude", "codex", "agy")
 _STEP_TIMEOUT = 600
 _VERSION = re.compile(r"\d+(?:\.\d+)+")
+SKIP_PLUGIN_RELOAD_ENV = "AI_CONFIG_SKIP_PLUGIN_RELOAD"
 
 
 def state_dir() -> Path:
@@ -398,7 +399,22 @@ def _update_herdr() -> "Step | None":
             f"有新版 {latest}(目前 {before}),但有 {running} 個 session 在跑;"
             "herdr update 會重開 server、中斷窗格裡的 agent,方便時自己執行 herdr update"
         ))
-    return _update("herdr", [binary], ["update"])
+    step = _update("herdr", [binary], ["update"])
+    if step.ok and step.after and step.after != step.before:
+        _refresh_herdr_integrations(step, binary)
+    return step
+
+
+def _refresh_herdr_integrations(step: Step, binary: str) -> None:
+    from . import herdr
+
+    count, ok = herdr.refresh_integrations(binary)
+    version_text = f"{step.before} → {step.after}" if step.before else step.after
+    if not ok:
+        step.warn = True
+        step.note = f"{version_text}（herdr integration 重整失敗，請執行 {paths.ENTRYPOINT} apply）"
+    elif count:
+        step.note = f"{version_text}（已重整 {count} 個 integration）"
 
 
 def _update_acg() -> Step:
@@ -408,9 +424,13 @@ def _update_acg() -> Step:
 # ─── one run ──────────────────────────────────────────────────
 
 def _tidy_codex() -> Step:
+    from . import pane_agents
+
     binary = _binary("codex")
     if not binary:
         return Step("Codex 封存", note="未安裝 Codex，略過")
+    if not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+        return Step("Codex 封存", note="這個平台不支援（沒有 /proc），略過")
     bin_dirs = dict.fromkeys(
         str(Path(executable).absolute().parent) for executable in (binary, _herdr_binary()) if executable
     )
@@ -459,7 +479,18 @@ def _run_all(*, scheduled: bool) -> int:
     herdr = _update_herdr()
     if herdr:
         steps.append(herdr)
-    steps.append(_update_acg())
+    if scheduled:
+        prev_skip = os.environ.get(SKIP_PLUGIN_RELOAD_ENV)
+        os.environ[SKIP_PLUGIN_RELOAD_ENV] = "1"
+        try:
+            steps.append(_update_acg())
+        finally:
+            if prev_skip is None:
+                os.environ.pop(SKIP_PLUGIN_RELOAD_ENV, None)
+            else:
+                os.environ[SKIP_PLUGIN_RELOAD_ENV] = prev_skip
+    else:
+        steps.append(_update_acg())
     for step in steps:
         print(step.line(), flush=True)
     if scheduled and tidy_enabled():
@@ -493,6 +524,18 @@ def last_run() -> "dict | None":
             warn=raw.get("warn") is True,
         ))
     return {"when": str(record.get("when", "")), "steps": steps}
+
+
+def record_step(step: Step) -> None:
+    """Append or replace one named step in the last autoupdate run record."""
+    from .memory_paths import _write_text_atomic
+
+    last = last_run()
+    when = last["when"] if last else datetime.now(UTC).isoformat()
+    steps = [existing for existing in (last["steps"] if last else []) if existing.name != step.name]
+    steps.append(step)
+    record = {"when": when, "steps": [asdict(s) for s in steps]}
+    _write_text_atomic(result_path(), json.dumps(record, ensure_ascii=False))
 
 
 def failures() -> "tuple[str, list[Step]]":
@@ -541,6 +584,26 @@ def set_restart_sessions(enabled: bool) -> bool:
     return bool(enabled)
 
 
+def reload_plugins_path() -> Path:
+    return state_dir() / "reload-plugins.json"
+
+
+def reload_plugins_enabled() -> bool:
+    """Whether to reload plugins in idle herdr panes after an acg plugin update (default off)."""
+    try:
+        raw = json.loads(reload_plugins_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(raw, dict) and raw.get("enabled") is True
+
+
+def set_reload_plugins(enabled: bool) -> bool:
+    from .memory_paths import _write_text_atomic
+
+    _write_text_atomic(reload_plugins_path(), json.dumps({"enabled": bool(enabled)}))
+    return bool(enabled)
+
+
 def _tidy_path() -> Path:
     return state_dir() / "autoupdate-tidy.json"
 
@@ -570,6 +633,7 @@ def status() -> dict:
         "installed": nightly.enabled("autoupdate"),
         "time": f"{at[0]:02d}:{at[1]:02d}" if at else "",
         "restart_sessions": restart_sessions_enabled(),
+        "reload_plugins": reload_plugins_enabled(),
         "tidy": tidy_enabled(),
         "last_run": last["when"] if last else "",
         "steps": [asdict(step) for step in last["steps"]] if last else [],

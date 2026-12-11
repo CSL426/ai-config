@@ -684,3 +684,31 @@ def test_desktop_preview_shows_pending_herdr_integrations_and_confirm_installs(
     ])
     assert out["confirm_apply"]["code"] == 0, out["confirm_apply"]
     assert _commands(root) == [["integration", "install", "antigravity-cli"]]
+
+
+def test_refresh_integrations_updates_only_outdated_without_touching_config(
+    setup, monkeypatch,
+) -> None:
+    _, _, root, _ = setup
+    bin_dir = root.parent / "tools-bin"
+    bin_dir.mkdir()
+    _make_fake_tools(bin_dir, ("claude", "agy"))
+    herdr_bin = Path(os.environ["PATH"].split(os.pathsep)[0])
+    monkeypatch.setenv("PATH", f"{herdr_bin}{os.pathsep}{bin_dir}")
+
+    # Seed config.toml with local content that must stay untouched by refresh_integrations
+    (root / "config.toml").write_text("local_only = true\n", encoding="utf-8")
+    _json(root / "integrations.json", {
+        "claude": {"state": "outdated", "version": "v0.9.3"},
+        "antigravity-cli": {"state": "current", "version": "v0.9.4"},
+    })
+
+    count, ok = herdr.refresh_integrations(str(herdr_bin / "herdr"))
+    assert (count, ok) == (1, True)
+    assert _commands(root) == [["integration", "install", "claude"]]
+    assert (root / "config.toml").read_text(encoding="utf-8") == "local_only = true\n"
+
+    # Second run sees everything current and executes nothing
+    (root / "commands.log").unlink(missing_ok=True)
+    assert herdr.refresh_integrations(str(herdr_bin / "herdr")) == (0, True)
+    assert _commands(root) == []
