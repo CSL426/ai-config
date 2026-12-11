@@ -6,9 +6,12 @@ its live session id, and how to compare its running binary against the
 installed version. Keeping those facts in one module lets handoff restart,
 session naming, and pane-agent flows share one source of truth.
 
-Host inspection (/proc/<pid>/environ, /proc/<pid>/exe, /proc/<pid>/fd,
-/proc/locks) is used only where /proc exists. On Windows (or any platform
-without /proc), process inspection returns empty values instead of guessing.
+Host inspection (`/proc/<pid>/environ`, `/proc/<pid>/exe`, `/proc/<pid>/fd`,
+`/proc/locks`) is used on Linux where `/proc` exists. Without `/proc` (macOS
+and native Windows), `pane_pid` falls back to `herdr pane process-info` and
+`running_exe` falls back to native OS queries (`QueryFullProcessImageNameW` /
+`/bin/ps`), while `/proc`-only probes (environ, fd, locks, cmdline) return
+empty values instead of guessing.
 """
 
 import contextlib
@@ -21,7 +24,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import paths
+from . import paths, processes
 from .subproc import UTF8
 
 PROC_ROOT = Path("/proc")
@@ -40,8 +43,10 @@ _CODEX_EXE_VERSION = re.compile(
     r"(?:-(?:x86_64|aarch64|arm64|i686|armv7)[^/\\]*)?(?:[/\\]|$)"
 )
 _CLAUDE_EXE_VERSION = re.compile(
-    r"(?:^|[/\\])versions[/\\](\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)(?:\s+\(deleted\))?$"
+    r"(?:^|[/\\])versions[/\\](\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+?)?)(?:\.exe)?(?:\s+\(deleted\))?$",
+    re.IGNORECASE,
 )
+_OLD_EXE_SUFFIX = re.compile(r"\.old(?:\.\d+)?$", re.IGNORECASE)
 _CODEX_ENV_KEYS = ("CODEX_HOME", "CODEX_SQLITE_HOME")
 _UUID_EXACT = re.compile(rf"^{_UUID}$", re.IGNORECASE)
 _HELPER_SUBCOMMANDS = {
@@ -656,6 +661,59 @@ def _matches_proc_kind(entry: Path, kind: Kind) -> "tuple[bool, bool]":
     return False, False
 
 
+def _herdr_process_matches(row: dict, kind: Kind) -> bool:
+    raw_argv = row.get("argv")
+    argv = raw_argv if isinstance(raw_argv, list) and all(isinstance(arg, str) for arg in raw_argv) else []
+    names = (row.get("name"), row.get("argv0"), argv[0] if argv else None)
+    basenames = {
+        value.replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+        for value in names if isinstance(value, str)
+    }
+    excluded = _HELPER_SUBCOMMANDS.get(kind.name, frozenset())
+    if kind == CLAUDE and any(arg in {"-p", "--print"} for arg in argv[1:]):
+        return False
+    matched_claude_version = kind == CLAUDE and any(
+        parse_exe_version(value, kind) for value in names if isinstance(value, str)
+    )
+    if not matched_claude_version and kind == CLAUDE and any(_SEMVER.fullmatch(b) for b in basenames):
+        pid = row.get("pid")
+        if type(pid) is int and 0 < pid <= 0xffffffff:
+            matched_claude_version = bool(parse_exe_version(processes.executable_path(pid), kind))
+    if kind.name in basenames or matched_claude_version:
+        return not (len(argv) > 1 and argv[1] in excluded)
+    if not basenames.intersection({"node", "nodejs"}) or len(argv) < 2:
+        return False
+    script = argv[1].replace("\\", "/")
+    return (len(argv) < 3 or argv[2] not in excluded) and (
+        script.rsplit("/", 1)[-1] in {kind.name, f"{kind.name}.js", f"{kind.name}.mjs"}
+        or (kind == CLAUDE and "@anthropic-ai/claude-code/" in script)
+    )
+
+
+def _herdr_pane_pid(pane: str, kind: Kind, socket_path: "str | None") -> "int | None":
+    from . import pane_driver
+
+    try:
+        if socket_path:
+            active_socket = pane_driver.socket()
+            if not active_socket or os.path.normcase(os.path.normpath(socket_path)) != os.path.normcase(
+                os.path.normpath(active_socket)
+            ):
+                return None
+        info = pane_driver.process_info(pane)
+    except pane_driver.PaneError:
+        return None
+    rows = info.get("foreground_processes")
+    if not isinstance(rows, list):
+        return None
+    candidates = {
+        pid for row in rows if isinstance(row, dict) and type(pid := row.get("pid")) is int
+        and 0 < pid <= 0xffffffff and _herdr_process_matches(row, kind)
+    }
+    # Picking an arbitrary match can select a subprocess owned by the actual agent.
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
 def pane_pid(
     pane: str,
     kind: "Kind | str",
@@ -669,11 +727,13 @@ def pane_pid(
 
     Matches processes whose `/proc/<pid>/environ` carries `HERDR_PANE_ID=<pane>`
     (and `HERDR_SOCKET_PATH` when known) and whose process identity matches
-    `kind`. Returns None where `/proc` does not exist (including Windows).
+    `kind`. Without `/proc`, require an unambiguous agent in herdr's foreground job.
     """
     resolved_kind = get_kind(kind)
-    if not pane or resolved_kind is None or not _is_proc_available(proc_root):
+    if not pane or resolved_kind is None:
         return None
+    if not _is_proc_available(proc_root):
+        return _herdr_pane_pid(pane, resolved_kind, socket_path) if proc_root == PROC_ROOT else None
     if socket_path is None:
         if proc_root == PROC_ROOT:
             from . import messaging
@@ -751,9 +811,11 @@ def parse_version_output(text: str) -> str:
 
 
 def running_exe(pid: "int | None", *, proc_root: Path = PROC_ROOT) -> str:
-    """Resolved `/proc/<pid>/exe` target for a running process, or '' when unavailable."""
-    if pid is None or pid <= 0 or not _is_proc_available(proc_root):
+    """Executable path of a running process, or '' when unavailable."""
+    if pid is None or pid <= 0:
         return ""
+    if not _is_proc_available(proc_root):
+        return processes.executable_path(pid) if proc_root == PROC_ROOT else ""
     try:
         return os.readlink(proc_root / str(pid) / "exe")
     except OSError:
@@ -875,7 +937,7 @@ def _exe_stale(running_path: str, installed_path: str) -> "bool | None":
     raw_run = running_path.strip()
     if not raw_run:
         return None
-    if raw_run.endswith(" (deleted)") or raw_run.lower().endswith(".old"):
+    if raw_run.endswith(" (deleted)") or _OLD_EXE_SUFFIX.search(raw_run):
         return True
     raw_inst = installed_path.strip()
     if not raw_inst:
@@ -936,7 +998,7 @@ def pane_stale(
     proc_root: Path = PROC_ROOT,
     claude_home: "Path | None" = None,
 ) -> "bool | None":
-    """Convenience staleness check for a pane process combining version and `/proc/<pid>/exe`."""
+    """Convenience staleness check combining a pane process's version and executable path."""
     resolved_kind = get_kind(kind)
     if resolved_kind is None or pid is None or pid <= 0:
         return None

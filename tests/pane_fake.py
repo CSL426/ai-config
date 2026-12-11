@@ -79,17 +79,28 @@ class FakeHerdr:
         self.queries_down = False                   # herdr stops answering queries; sends still land
         self.on_submit: Callable[[Pane, str], bool] | None = None
         self.next_pid = 1000
+        self.next_shell_pid = 50
         self.dead: set[int] = set()
         self.resume_status = "idle"
         self.caller = ""
 
     # ── scenario helpers ──────────────────────────────────────
     def add(self, pane_id: str, **kwargs) -> Pane:
+        if "shell_pid" not in kwargs:
+            kwargs["shell_pid"] = self.next_shell_pid
+            self.next_shell_pid += 1
         pane = Pane(pane_id, **kwargs)
         if pane.kind and not pane.pid:
             pane.pid = self._new_pid()
         self.panes[pane_id] = pane
         return pane
+
+    def windows_parents(self) -> dict[int, int]:
+        parents = {p.shell_pid: 20 for p in self.panes.values()}
+        for p in self.panes.values():
+            if p.kind and p.pid:
+                parents[p.pid] = p.shell_pid
+        return parents
 
     def _new_pid(self) -> int:
         self.next_pid += 1
@@ -336,6 +347,7 @@ def install(monkeypatch, clock: "Clock | None" = None) -> FakeHerdr:
         ),
     )
     monkeypatch.setattr(processes, "pid_alive", fake.alive)
+    monkeypatch.setattr(processes, "_windows_process_parents", fake.windows_parents)
     monkeypatch.setattr(
         pane_agents, "codex_env",
         lambda pid, **_kw: next(

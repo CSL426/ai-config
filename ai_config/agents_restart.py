@@ -7,8 +7,8 @@ blocked, or draft-holding panes are skipped and reported. Every keystroke goes
 through `pane_driver`, under the pane's lock, from the identity check to the
 verified resume. The pane hosting this acg process is never exited in the
 foreground — it is handed to a detached `__agents-restart` child so `/exit`
-cannot kill the caller. Without /proc (Windows) nothing is restarted: the
-process, its account and its remote-control state cannot be confirmed.
+cannot kill the caller. Without /proc, Claude can restart when herdr confirms
+the foreground process and a separate shell, and its session record is readable.
 """
 
 import contextlib
@@ -329,6 +329,16 @@ def _identity(pane: str, agent: dict, kind: pane_agents.Kind, pid: int) -> str:
     """The conversation to resume: typed `/status` for Codex, the session record otherwise."""
     if kind == pane_agents.CODEX:
         return pane_driver.codex_status_session(pane, pid)
+    if kind == pane_agents.CLAUDE and not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+        record = pane_agents.claude_session_record(pid)
+        session = record.get("sessionId")
+        if (
+            record.get("kind", "interactive") == "interactive"
+            and record.get("entrypoint", "cli") == "cli"
+            and isinstance(session, str) and pane_agents._UUID_EXACT.fullmatch(session)
+        ):
+            return session
+        raise PaneError("讀不到可驗證的 Claude session 記錄，無法安全重開")
     return pane_driver.current_session(pane, agent, kind, pid)
 
 
@@ -379,7 +389,7 @@ def _resume_and_verify(
     return ""
 
 
-def _before_retry(pane: str, kind: pane_agents.Kind) -> str:
+def _before_retry(pane: str, kind: pane_agents.Kind, session: str) -> str:
     """Get back to a bare shell before the second attempt; '' when ready, else why not.
 
     The first attempt may have left an agent that is blocked, busy, still
@@ -396,7 +406,8 @@ def _before_retry(pane: str, kind: pane_agents.Kind) -> str:
     if pid is None:
         return "找不到重開後的行程"
     try:
-        pane_driver.exit_agent(pane, kind, "", pid)
+        expected = "" if pane_agents._is_proc_available(pane_agents.PROC_ROOT) else session
+        pane_driver.exit_agent(pane, kind, expected, pid)
     except PaneError as exc:
         return str(exc)
     return ""
@@ -414,6 +425,22 @@ def _fail(pane: str, kind: str, reason: str) -> RestartOutcome:
     return RestartOutcome(pane, kind, "failed", reason)
 
 
+def _native_restart_target(pane: str, agent: dict, kind: pane_agents.Kind) -> int:
+    if kind == pane_agents.CODEX:
+        raise PaneError("讀不到原行程的 CODEX_HOME／CODEX_SQLITE_HOME，無法保留 Codex 帳號與資料庫")
+    if kind == pane_agents.AGY:
+        raise PaneError("讀不到 Antigravity 的即時對話記錄（presence lock），無法安全重開")
+    pid = pane_agents.pane_pid(pane, kind)
+    if pid is None:
+        raise PaneError("herdr 無法確認窗格裡的 Claude 前景行程，無法安全重開")
+    info = pane_driver.process_info(pane)
+    shell = info.get("shell_pid")
+    if type(shell) is not int or shell <= 0 or shell == pid or not info.get("foreground_process_group_id"):
+        raise PaneError("herdr 無法確認 Claude 離開後可以回到窗格的 shell，無法安全重開")
+    _identity(pane, agent, kind, pid)
+    return pid
+
+
 def restart_pane(
     pane: str,
     *,
@@ -422,13 +449,19 @@ def restart_pane(
     allow_self: bool = False,
 ) -> RestartOutcome:
     """Safely restart one herdr pane agent in place while preserving its session."""
-    # 沒有 /proc 連背景重開都不排:排了也只會在背景失敗
-    if not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
-        return RestartOutcome(
-            pane, "", "skipped", "這台沒有 /proc,確認不了窗格裡的行程、帳號與遠端控制;不重開",
-        )
-
+    has_proc = pane_agents._is_proc_available(pane_agents.PROC_ROOT)
     if not allow_self and not dry_run and pane == _current_self_pane():
+        if not has_proc:
+            kind_name = ""
+            try:
+                current = pane_driver.agent(pane) or {}
+                kind_name = str(current.get("agent") or "")
+                kind = pane_agents.get_kind(kind_name)
+                if kind is None:
+                    raise PaneError("窗格裡沒有支援重開的 agent")
+                _native_restart_target(pane, current, kind)
+            except PaneError as exc:
+                return RestartOutcome(pane, kind_name, "skipped", str(exc))
         try:
             schedule_self_restart(pane)
         except PaneError as exc:
@@ -447,7 +480,10 @@ def restart_pane(
             pane, str(agent.get("agent") or ""), "skipped",
             "不是支援的 agent（僅支援 claude/codex/agy）",
         )
-    pid = pane_agents.pane_pid(pane, kind)
+    try:
+        pid = pane_agents.pane_pid(pane, kind) if has_proc else _native_restart_target(pane, agent, kind)
+    except PaneError as exc:
+        return RestartOutcome(pane, kind.name, "skipped", str(exc))
     if pid is None:
         return RestartOutcome(pane, kind.name, "skipped", f"找不到窗格裡的 {kind.name} 行程;不重開")
 
@@ -465,7 +501,7 @@ def restart_pane(
                 pane, kind.name, "dry_run",
                 "將重開（執行時先以 /status 取得 session id,離開時再比對 Codex 印出的 id）",
             )
-        session = pane_driver.current_session(pane, agent, kind, pid)
+        session = _identity(pane, agent, kind, pid)
         if not session:
             return RestartOutcome(pane, kind.name, "skipped", "讀不到 session id，無法安全重開")
         bridge = _bridge(kind, pid)
@@ -494,7 +530,10 @@ def _restart_locked(pane: str, kind: pane_agents.Kind) -> RestartOutcome:
     agent = pane_driver.agent(pane)
     if agent is None or agent.get("agent") != kind.name:
         return RestartOutcome(pane, kind.name, "skipped", "窗格裡的 agent 在上鎖前換了")
-    pid = pane_agents.pane_pid(pane, kind)
+    pid = (
+        pane_agents.pane_pid(pane, kind) if pane_agents._is_proc_available(pane_agents.PROC_ROOT)
+        else _native_restart_target(pane, agent, kind)
+    )
     if pid is None:
         return RestartOutcome(pane, kind.name, "skipped", f"找不到窗格裡的 {kind.name} 行程;不重開")
     terminal = str(pane_driver.pane_info(pane).get("terminal_id") or "")
@@ -531,7 +570,7 @@ def _restart_locked(pane: str, kind: pane_agents.Kind) -> RestartOutcome:
     last_error = ""
     for attempt in range(2):
         if attempt:
-            blocker = _before_retry(pane, kind)
+            blocker = _before_retry(pane, kind, session)
             if blocker:
                 last_error = f"{last_error}；沒有重試：{blocker}"
                 break

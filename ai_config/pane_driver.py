@@ -244,6 +244,10 @@ def shell_ready(pane: str, old_pid: "int | None" = None) -> bool:
     procs = info.get("foreground_processes")
     if not shell or shell != info.get("foreground_process_group_id") or not isinstance(procs, list):
         return False
+    # Windows herdr can report the shell when its process selector finds no agent,
+    # even if the shell still has a different program running under it.
+    if not processes.shell_has_no_windows_children(shell):
+        return False
     if old_pid is None:
         return True
     if any(isinstance(row, dict) and row.get("pid") == old_pid for row in procs):
@@ -314,6 +318,10 @@ def current_session(pane: str, record: dict, kind: pane_agents.Kind, pid: "int |
     """
     if kind == pane_agents.CODEX:
         return ""
+    if kind == pane_agents.CLAUDE and not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+        value = pane_agents.claude_session_record(pid).get("sessionId")
+        if isinstance(value, str) and value.strip():
+            return value.strip()
     return pane_agents.session_id(record, pid)
 
 

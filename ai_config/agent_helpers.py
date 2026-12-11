@@ -102,6 +102,27 @@ def _state_path(pane: str) -> Path:
     return state_dir() / "agent-helpers" / f"{key}.json"
 
 
+def _managed_agent_name(terminal: str) -> str:
+    return "helper-" + hashlib.sha256(terminal.encode()).hexdigest()[:16]
+
+
+def _pane_agent_name(pane: dict) -> str:
+    direct = pane.get("name")
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    if not pane.get("agent"):
+        return ""
+    pane_id = pane.get("pane_id")
+    if not isinstance(pane_id, str) or not pane_id:
+        return ""
+    try:
+        agent = pane_driver.agent(pane_id)
+    except pane_driver.PaneError:
+        return ""
+    name = (agent or {}).get("name")
+    return name.strip() if isinstance(name, str) and name.strip() else ""
+
+
 def _owner(pane: dict) -> tuple[Path, dict]:
     key = _state_path(_field(pane, "pane_id"))
     assert_plain_path(key, directory=False)
@@ -109,8 +130,18 @@ def _owner(pane: dict) -> tuple[Path, dict]:
         record = json.loads(key.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return key, {}
-    if isinstance(record, dict) and record.get("terminal_id") == _field(pane, "terminal_id"):
+    if not isinstance(record, dict):
+        return key, {}
+    recorded_terminal = record.get("terminal_id")
+    if recorded_terminal == _field(pane, "terminal_id"):
         return key, record
+    # herdr 重開恢復後 terminal_id 可能換新,但幫手專屬的 agent 名稱 helper-<hash> 會保留
+    if isinstance(recorded_terminal, str) and recorded_terminal:
+        expected = record.get("agent_name")
+        if not isinstance(expected, str) or not expected.startswith("helper-"):
+            expected = _managed_agent_name(recorded_terminal)
+        if _pane_agent_name(pane) == expected:
+            return key, record
     return key, {}
 
 
@@ -210,7 +241,7 @@ def _close_failed_spawn(created: dict, registered: bool) -> None:
 
 
 def _start_helper(pane: str, terminal: str, kind: str, label: str, initial: str) -> None:
-    agent_name = "helper-" + hashlib.sha256(terminal.encode()).hexdigest()[:16]
+    agent_name = _managed_agent_name(terminal)
     start = ("agent", "start", agent_name, "--kind", kind, "--pane", pane)
     # 剛 split 出來的窗格,shell 還沒跑到提示字元前 herdr 會回 not an available shell
     deadline = time.monotonic() + _SHELL_READY_SECONDS
@@ -342,7 +373,14 @@ def spawn(kind: str, *, name: str = "", cwd: Path | None = None,
             terminal = _field(created, "terminal_id")
             target = _state_path(pane)
             registered = True
-            _write_text_atomic(target, json.dumps({"terminal_id": terminal, "name": helper}) + "\n")
+            _write_text_atomic(
+                target,
+                json.dumps({
+                    "terminal_id": terminal,
+                    "name": helper,
+                    "agent_name": _managed_agent_name(terminal),
+                }) + "\n",
+            )
             label = _label(helper, kind, title)
             _result("pane", "rename", pane, label)
 
@@ -393,9 +431,9 @@ def close(pane: str) -> str:
     current = _pane(pane)
     pane = _field(current, "pane_id")
     with pane_driver.pane_lock(pane):
-        key, owner = _owner(current)
         current = _pane(pane)
-        if not owner or owner.get("terminal_id") != current.get("terminal_id"):
+        key, owner = _owner(current)
+        if not owner:
             raise HelperError(f"窗格 {pane} 不是 acg 建立的幫手窗格")
 
         target = None
@@ -603,9 +641,13 @@ def switch_account(pane: str, *, home: str = "") -> str:
     pane = _field(current, "pane_id")
     terminal = _field(current, "terminal_id")
     with pane_driver.pane_lock(pane):
+        if not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+            raise HelperError(
+                f"無法讀取窗格 {pane} 的 Codex 環境變數（CODEX_HOME／CODEX_SQLITE_HOME，需要 /proc），不換帳號"
+            )
         pid = pane_agents.pane_pid(pane, pane_agents.CODEX)
         if current.get("agent") != "codex" or pid is None:
-            raise HelperError(f"確認不了窗格 {pane} 的 Codex 行程(沒有 /proc 的系統不換帳號)")
+            raise HelperError(f"確認不了窗格 {pane} 的 Codex 行程")
         env = pane_agents.codex_env(pid)
         # 沒設 CODEX_HOME 的 Codex 用預設目錄
         old = Path(env.get("CODEX_HOME") or str(paths.CODEX_HOME))
