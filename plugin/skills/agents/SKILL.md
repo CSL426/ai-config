@@ -19,6 +19,9 @@ acg agents list
 唯讀，不對任何窗格打字。會列出每個支援窗格的：窗格 id、窗格名稱（pane label）、種類、
 session id（讀不到顯示 `-`）、執行中版本、已安裝版本、是否舊版（`yes`／`no`／`?`）與狀態。
 
+窗格裡的 session 自己也會知道:Linux 上每次 SessionStart(`/clear`、壓縮、resume)若這格跑的不是裝好的那版,
+hook 會說一行,建議 `acg agents restart <窗格>` 或交接後重開;判斷不了就不說。收到時轉告使用者,不要自己重開。
+
 ## 安全重開舊版或指定窗格
 
 先用 `--dry-run` 確認會動哪些窗格與重開指令，獲得使用者確認後再實際執行：

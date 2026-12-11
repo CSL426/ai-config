@@ -110,6 +110,7 @@ def usage() -> None:
     print("                  and staleness, or safely restart idle empty-box panes in place")
     print("                  (preserving session id, Claude --rc, and Codex CODEX_HOME/")
     print("                  CODEX_SQLITE_HOME; self-pane restarts detach to background)")
+    print("                  a session in an old pane is told so at SessionStart (Linux)")
     print("  agents rc [status|enable|disable]")
     print("                  auto-enable Claude Remote Control in herdr panes (off by default;")
     print("                  stored in claude/remote-control.json as remote_control: always;")

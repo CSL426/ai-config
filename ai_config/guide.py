@@ -417,7 +417,11 @@ updates tools only.
 `{entrypoint} agents list` shows every Claude Code, Codex, and Antigravity
 pane in the local herdr session: pane id, pane label, kind, session id
 (read-only, never types), running version, installed version, staleness, and
-status.
+status. The session in such a pane hears it too: on Linux, at each
+SessionStart (a `/clear`, compact or resume in a process that outlived an
+update) the hook says when its own pane's binary is not the installed one
+and suggests `agents restart <pane>` or a handoff. It compares only what it
+can read without running the CLI, and says nothing when it cannot tell.
 
 `{entrypoint} agents restart <pane> | --stale [--dry-run]` restarts idle panes
 in place while keeping the same conversation. Each target must stay `idle`

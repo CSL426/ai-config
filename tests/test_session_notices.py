@@ -1,0 +1,118 @@
+"""What a session hears at SessionStart about itself: an old binary in its own pane."""
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from ai_config import memory_hooks, pane_agents, session_notices
+
+PANE = "w1:p3"
+
+
+def _proc(root: Path, pid: int, *, comm: str, ppid: int, exe: "Path | None" = None,
+          environ: "dict[str, str] | None" = None) -> None:
+    entry = root / str(pid)
+    entry.mkdir(parents=True)
+    (entry / "comm").write_text(comm + "\n", encoding="utf-8")
+    (entry / "cmdline").write_bytes(comm.encode() + b"\0")
+    (entry / "stat").write_text(f"{pid} ({comm}) S {ppid} 1 1 0\n", encoding="utf-8")
+    if environ is not None:
+        (entry / "environ").write_bytes(
+            b"\0".join(f"{k}={v}".encode() for k, v in environ.items()) + b"\0"
+        )
+    if exe is not None:
+        (entry / "exe").symlink_to(exe)
+
+
+@pytest.fixture
+def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    """A Claude 2.1.340 in PANE, its hook two processes below it, 2.1.345 installed."""
+    if os.name == "nt":
+        pytest.skip("needs symlinks for the fake /proc")
+    proc = tmp_path / "proc"
+    versions = tmp_path / "share" / "claude" / "versions"
+    versions.mkdir(parents=True)
+    old, new = versions / "2.1.340", versions / "2.1.345"
+    old.write_text("", encoding="utf-8")
+    new.write_text("", encoding="utf-8")
+    launcher = tmp_path / "bin" / "claude"
+    launcher.parent.mkdir()
+    launcher.symlink_to(new)
+    env = {"HERDR_PANE_ID": PANE}
+    _proc(proc, 801, comm="claude", ppid=1, exe=old, environ=env)
+    _proc(proc, 850, comm="sh", ppid=801, environ=env)
+    _proc(proc, 900, comm="acg", ppid=850, environ=env)
+    claude_home = tmp_path / ".claude"
+    (claude_home / "sessions").mkdir(parents=True)
+    (claude_home / "sessions" / "801.json").write_text(
+        json.dumps({"pid": 801, "sessionId": "s-1", "version": "2.1.340"}), encoding="utf-8",
+    )
+    monkeypatch.setattr(pane_agents, "PROC_ROOT", proc)
+    monkeypatch.setattr(pane_agents, "_resolve_binary", lambda kind, binary: str(launcher))
+    monkeypatch.setattr(pane_agents.subprocess, "run", lambda *a, **k: pytest.fail("no subprocess in a hook"))
+    monkeypatch.setenv("HERDR_PANE_ID", PANE)
+    return {"proc": proc, "claude_home": claude_home, "launcher": launcher, "new": new, "old": old}
+
+
+def _line(host: dict, **overrides) -> str:
+    kwargs = {"proc_root": host["proc"], "claude_home": host["claude_home"], "self_pid": 900,
+              "socket_path": "", **overrides}
+    return session_notices.stale_line(pane_agents.CLAUDE, **kwargs)
+
+
+def test_an_old_claude_in_its_own_pane_is_told_how_to_restart(host: dict) -> None:
+    line = _line(host)
+
+    assert "2.1.340" in line and "2.1.345" in line
+    assert f"acg agents restart {PANE}" in line
+
+
+def test_nothing_when_current(host: dict) -> None:
+    host["launcher"].unlink()
+    host["launcher"].symlink_to(host["old"])
+
+    assert _line(host) == ""
+
+
+def test_nothing_when_the_pane_process_is_not_this_hooks_ancestor(host: dict) -> None:
+    # 窗格裡找到的 claude 不是叫這個 hook 的那個:可能是別的行程,不替它說話
+    assert _line(host, self_pid=801 + 10_000) == ""
+
+
+def test_nothing_outside_herdr_or_without_proc(host: dict, monkeypatch: pytest.MonkeyPatch,
+                                               tmp_path: Path) -> None:
+    monkeypatch.delenv("HERDR_PANE_ID")
+    assert _line(host) == ""
+    monkeypatch.setenv("HERDR_PANE_ID", PANE)
+    assert _line(host, proc_root=tmp_path / "no-proc") == ""
+
+
+def test_nothing_when_the_installed_version_is_unknown(host: dict,
+                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pane_agents, "_resolve_binary", lambda kind, binary: None)
+
+    assert _line(host) == ""
+
+
+def test_the_claude_hook_says_it_only_at_session_start(
+    host: dict, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(session_notices, "stale_line", lambda kind, **_: f"old {kind.name}")
+
+    memory_hooks._announce_stale_agent({"hook_event_name": "UserPromptSubmit"})
+    assert capsys.readouterr().out == ""
+    memory_hooks._announce_stale_agent({"hook_event_name": "SessionStart", "source": "clear"})
+    assert capsys.readouterr().out.strip() == "old claude"
+
+
+def test_a_failing_check_never_reaches_the_journal_repair(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    def boom(kind, **_):
+        raise OSError("proc vanished")
+
+    monkeypatch.setattr(session_notices, "stale_line", boom)
+    memory_hooks._announce_stale_agent({"hook_event_name": "SessionStart"})
+    assert capsys.readouterr().out == ""
