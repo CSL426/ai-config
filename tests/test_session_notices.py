@@ -174,3 +174,11 @@ def test_claude_runs_the_same_notice_list(monkeypatch: pytest.MonkeyPatch) -> No
     assert "SESSION_NOTICES" in source
     for notice in memory_hooks.SESSION_NOTICES:
         assert notice.__name__ not in source
+
+
+def test_a_nested_session_is_not_told_about_the_one_that_started_it(host: dict) -> None:
+    # `claude -p` 在窗格裡跑:繼承了 HERDR_PANE_ID,但舊的是外面那個,不是它
+    _proc(host["proc"], 870, comm="claude", ppid=801, exe=host["new"], environ={"HERDR_PANE_ID": PANE})
+    (host["proc"] / "850" / "stat").write_text("850 (sh) S 870 1 1 0\n", encoding="utf-8")
+
+    assert _line(host) == ""

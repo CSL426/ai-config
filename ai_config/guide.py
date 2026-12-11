@@ -928,7 +928,8 @@ Antigravity acg's own SessionStart notices as two built-in entries
 `acg __agent-notices <codex|agy>` says what Claude's hook says at session
 start (a failed nightly push, update, agent restart or repo sync, held
 notes, reset coupons) plus an old binary in its own pane, as
-`additionalContext`. They leave with memory. Claude-only parts stay with
+`additionalContext`. Once memory is off, the next `apply` removes them
+(until then `status` shows them pending). Claude-only parts stay with
 Claude: herdr pane naming reads Claude's session record (`handoff name`
 names any pane directly), and the context reminder needs Claude's
 statusLine.

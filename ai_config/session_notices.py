@@ -21,15 +21,20 @@ from . import pane_agents
 _MAX_DEPTH = 64
 
 
-def _is_ancestor(pid: int, self_pid: int, proc_root: Path) -> bool:
+def _own_agent(kind: "pane_agents.Kind", self_pid: int, proc_root: Path) -> "int | None":
+    """The nearest `kind` process above this hook: the session that called it.
+
+    Not just any ancestor: a `claude -p` run inside the pane inherits the
+    pane id, and the interactive one above it is not the one asking.
+    """
     current = self_pid
     for _ in range(_MAX_DEPTH):
-        if current == pid:
-            return True
         if current <= 1:
-            return False
+            return None
         current = pane_agents._read_ppid(proc_root / str(current))
-    return False
+        if current > 1 and pane_agents._matches_proc_kind(proc_root / str(current), kind)[0]:
+            return current
+    return None
 
 
 def stale_line(
@@ -45,11 +50,14 @@ def stale_line(
     pane = os.environ.get("HERDR_PANE_ID", "").strip()
     if not pane or not pane_agents._is_proc_available(root):
         return ""
+    if socket_path is None:
+        # 不問 herdr(那要開子行程);下面比對祖先行程,窗格編號撞到別的 herdr session 也認得出來
+        socket_path = os.environ.get("HERDR_SOCKET_PATH", "").strip()
     pid = pane_agents.pane_pid(
         pane, kind, socket_path=socket_path, proc_root=root, claude_home=claude_home,
     )
     # 窗格裡找到的行程要是叫起這個 hook 的那個,才是在說「你」
-    if pid is None or not _is_ancestor(pid, self_pid or os.getpid(), root):
+    if pid is None or pid != _own_agent(kind, self_pid or os.getpid(), root):
         return ""
     installed_exe = pane_agents.installed_exe(kind)
     installed = pane_agents.parse_exe_version(installed_exe, kind)
