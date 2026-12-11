@@ -53,8 +53,8 @@ acg 的提醒說這個 session 還沒有名字時，自己判斷它是不是長�
 acg memory handoff name "<名稱>"
 ```
 
-在 herdr 窗格裡，這一輪結束後會自動打 `/rename` 並把窗格改成同名（限 Claude Code）；不在 herdr 裡時，Claude Code 請使用者自己打
-`/rename <名稱>`。臨時的 session 不要取名。
+在 herdr 窗格裡，這一輪結束後會自動打 `/rename`（Claude Code、Codex）並把窗格改成同名；Antigravity 沒有 `/rename`,
+只改窗格名稱。不在 herdr 裡時，請使用者自己打 `/rename <名稱>`。臨時的 session 不要取名。
 
 ## 寫入交接
 
@@ -107,6 +107,16 @@ context 快滿是你自己判斷要交接、使用者沒開口;`write` 失敗或
 
 不在 herdr 裡，或 restart 失敗時，把結果回報給使用者，告訴他可以清空對話（Claude Code、Antigravity 用 `/clear`，Codex 用 `/new`）,
 之後打 `/acg:pickup`（支援外掛斜線指令的工具）、`/acg pickup` 或說「接著做」就能接回來。
+
+## 自己替別的窗格清空或重開時
+
+能用 `acg memory handoff restart`、`acg agents restart` 就用它們,下面這些陷阱它們都處理掉了。非得自己動手
+(例如替小弟窗格清空)時:
+
+- 送 `/clear` 前先確認交接檔存在(`acg memory handoff list` 看得到那條線);沒有交接就清空,這條線就丟了。
+- `claude --resume` 不等於清空:它重開行程、接回同一段對話,只能拿來套用新版,context 一點都沒少。
+- 從 Windows 的 Git Bash 送斜線指令要加 `MSYS_NO_PATHCONV=1`,不然 `/clear` 會被改寫成 Windows 路徑。
+- `herdr agent prompt` 的 `--timeout` 要配 `--wait`,單獨用會被拒絕。
 
 它說「這條線已經被 X 接走了」,表示別的 session 已經在做這條線,你手上的是舊進度。不要加
 `--force` 蓋過去(那會把線變回待接手、清掉接手紀錄);換一個名稱寫成新的一條,或先跟

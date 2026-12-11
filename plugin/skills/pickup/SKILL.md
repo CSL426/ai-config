@@ -58,6 +58,16 @@ acg memory handoff claim "<工作線名稱>"
 再列出一堆同名的對話;輸出裡提到這件事時照實轉告,要找回就把檔案搬回 `~/.claude/projects/`。讀完之後,用你自己的話跟使用者
 確認理解的接手點,再開始工作。收工時若還沒做完,用 `/acg:handoff`（支援外掛斜線指令的工具）、`/acg handoff` 或說「交接」寫一份新的交接。
 
+## 自己替別的窗格清空或重開時
+
+能用 `acg memory handoff restart`、`acg agents restart` 就用它們,下面這些陷阱它們都處理掉了。非得自己動手
+(例如替小弟窗格清空)時:
+
+- 送 `/clear` 前先確認交接檔存在(`acg memory handoff list` 看得到那條線);沒有交接就清空,這條線就丟了。
+- `claude --resume` 不等於清空:它重開行程、接回同一段對話,只能拿來套用新版,context 一點都沒少。
+- 從 Windows 的 Git Bash 送斜線指令要加 `MSYS_NO_PATHCONV=1`,不然 `/clear` 會被改寫成 Windows 路徑。
+- `herdr agent prompt` 的 `--timeout` 要配 `--wait`,單獨用會被拒絕。
+
 被拒絕表示這條線已經被別的 session 接走了。把是誰告訴使用者,不要自己重試。
 
 引數:`$ARGUMENTS`（若未代換而直接看到字面 `$ARGUMENTS`，就以使用者在指令後面接的話為引數）

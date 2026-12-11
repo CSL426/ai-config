@@ -573,6 +573,14 @@ the thread is checked again right before clearing, and each command waits
 conversation. It is for continuing in the same pane: a
 thread meant for another session would be claimed back by this one.
 
+Driving another pane by hand (a lead clearing a helper, say) has traps the
+commands above avoid: `claude --resume` restarts the process on the same
+conversation, so it applies an update but is not a clear; from Git Bash on
+Windows a slash command needs `MSYS_NO_PATHCONV=1` or `/clear` arrives as a
+Windows path; `herdr agent prompt --timeout` is refused without `--wait`;
+and before typing `/clear` check that the handoff file exists
+(`handoff list`), since a clear without one loses the thread.
+
 Long-running sessions carry a name (handoffs and herdr go by it). A project
 usually has at least one session that runs for days; a one-off task, a test
 or a subagent needs no name. While memory is enabled, the session-start hook
@@ -580,8 +588,9 @@ tells an unnamed interactive Claude session on its first prompt when no
 other live session in the same project has a name (it is probably the
 long-running one), and on its tenth prompt otherwise. `handoff name <name>`
 names it: in a herdr pane it types `/rename <name>` once the turn has ended
-(same checks as `restart`) and gives the pane the same name; elsewhere it
-says what to type. The same hook gives a herdr pane the session's name
+(same checks as `restart`; Claude and Codex, since Antigravity has no
+`/rename` and only its pane is named) and gives the pane the same name;
+elsewhere it says what to type. The same hook gives a herdr pane the session's name
 whenever the two differ.
 Inside a Claude session a thread belongs to the project the session was
 started in (read from Claude Code's session record), not the directory its
@@ -702,6 +711,14 @@ listens on a named pipe; listing and sending work the same way.
   pane id. When an Antigravity
   runs outside herdr, `msg list` says to open it inside herdr, with herdr's
   install command if herdr is missing; acg does not install herdr.
+
+When Claude's built-in `ListAgents`/`SendMessage` cannot see an agent, it
+is usually only outside Remote Control, not gone: find its pane with
+`{entrypoint} msg list` (`--remote` for other machines) and `msg send` to it
+through herdr; if it must be the built-in channel, open Remote Control for
+it with `{entrypoint} agents send <pane> "/remote-control"` (the box is
+checked first; do the same for your own pane). Report it missing only after
+both fail, saying which step stopped.
 
 A message to Codex carries the exact reply command, with `--from` set to
 the recipient's name, when the sender can receive. A failed delivery or
