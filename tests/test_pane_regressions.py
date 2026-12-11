@@ -678,3 +678,65 @@ def test_a_relaunch_that_does_not_come_up_resumes_the_old_conversation(
 
     assert pane.kind == "claude" and pane.real == "s1"
     assert "/acg:pickup" not in fake.typed_lines("w1:p2")
+
+
+def test_a_relaunch_stuck_blocked_does_not_claim_the_old_conversation_is_back(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 1.0.180: a blocked new binary swallowed the resume and the report said it was back."""
+    _stale(monkeypatch, True)
+    fake.resume_status = "blocked"
+    fake.add("w1:p2", kind="claude", real="s1", session="s1", name="n")
+
+    with pytest.raises(handoff_restart.RestartError) as caught:
+        handoff_restart.restart("w1:p2", "s1", "")
+
+    assert "已接回" not in str(caught.value)
+    assert "claude -r s1" in str(caught.value)
+
+
+def test_a_relaunch_whose_new_binary_is_idle_but_wrong_is_exited_and_resumed(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fresh process that came up on the old conversation is exited before the resume."""
+    _stale(monkeypatch, True)
+    fake.fresh_session = "s1"
+    pane = fake.add("w1:p2", kind="claude", real="s1", session="s1", name="n")
+
+    with pytest.raises(handoff_restart.RestartError, match="已接回原本的對話"):
+        handoff_restart.restart("w1:p2", "s1", "")
+
+    assert pane.kind == "claude" and pane.real == "s1"
+    assert fake.typed_lines("w1:p2")[-1].startswith("claude -r s1")
+
+
+def test_an_old_binary_that_exits_late_is_resumed_not_left_a_bare_shell(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 1.0.180: /exit timed out, the old program left later, the pane stayed a shell."""
+    import time
+
+    _stale(monkeypatch, True)
+    pane = fake.add("w1:p2", kind="claude", real="s1", session="s1", name="n")
+    late: dict = {}
+
+    def submit(p: pane_fake.Pane, line: str) -> bool:
+        if line == "/exit" and "at" not in late:
+            late["at"] = fake.clock.now + pane_driver.EXIT_TIMEOUT + 5
+            return True
+        return False
+
+    def sleep(seconds: float) -> None:
+        fake.clock.sleep(seconds)
+        if late.get("at") and fake.clock.now >= late["at"] and pane.kind:
+            late["at"] = 0
+            pane_fake.default_submit(fake, pane, "/exit")
+
+    fake.on_submit = submit
+    monkeypatch.setattr(time, "sleep", sleep)
+
+    with pytest.raises(handoff_restart.RestartError, match="已接回原本的對話"):
+        handoff_restart.restart("w1:p2", "s1", "")
+
+    assert pane.kind == "claude" and pane.real == "s1"
+    assert "/acg:pickup" not in fake.typed_lines("w1:p2")

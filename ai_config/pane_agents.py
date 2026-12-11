@@ -51,7 +51,8 @@ _CODEX_ENV_KEYS = ("CODEX_HOME", "CODEX_SQLITE_HOME")
 _UUID_EXACT = re.compile(rf"^{_UUID}$", re.IGNORECASE)
 _HELPER_SUBCOMMANDS = {
     "claude": frozenset({"plugin", "--version", "-V", "--help", "-h"}),
-    "codex": frozenset({"app-server", "plugin", "--version", "-V", "--help", "-h"}),
+    # exec(別名 e)是一次性的非互動執行,不是窗格裡那個可以打字的 Codex
+    "codex": frozenset({"app-server", "exec", "e", "plugin", "--version", "-V", "--help", "-h"}),
     "agy": frozenset({"plugin", "--version", "-V", "--help", "-h"}),
 }
 _VERSION_TIMEOUT = 15.0
@@ -678,6 +679,10 @@ def _matches_proc_kind(entry: Path, kind: Kind) -> "tuple[bool, bool]":
     return False, False
 
 
+# claude 的一次性輸出模式:-p、併在一起的短旗標(-cp)、--print 與 --print=<值>
+_CLAUDE_PRINT = re.compile(r"-[A-Za-z]*p[A-Za-z]*|--print(?:=.*)?")
+
+
 def _herdr_process_matches(row: dict, kind: Kind) -> bool:
     raw_argv = row.get("argv")
     argv = raw_argv if isinstance(raw_argv, list) and all(isinstance(arg, str) for arg in raw_argv) else []
@@ -687,7 +692,7 @@ def _herdr_process_matches(row: dict, kind: Kind) -> bool:
         for value in names if isinstance(value, str)
     }
     excluded = _HELPER_SUBCOMMANDS.get(kind.name, frozenset())
-    if kind == CLAUDE and any(arg in {"-p", "--print"} for arg in argv[1:]):
+    if kind == CLAUDE and any(_CLAUDE_PRINT.fullmatch(arg) for arg in argv[1:]):
         return False
     matched_claude_version = kind == CLAUDE and any(
         parse_exe_version(value, kind) for value in names if isinstance(value, str)

@@ -192,7 +192,7 @@ def fast_forward_to_upstream(behind: int, target: "str | None" = None) -> bool:
         if not merged:
             aside.undo()
             if noted:
-                note_merge.settle(SCRIPT_DIR)
+                note_merge.report(note_merge.settle(SCRIPT_DIR))
     if not merged:
         if not explain_merge_refusal(fast_forward):
             _git_failure("Fast-forwarding repository updates", fast_forward)

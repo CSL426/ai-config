@@ -648,8 +648,6 @@ def _plugin_version_for(kind: pane_agents.Kind) -> str:
 
 def _plugin_reload_notice(pane: str, kind: pane_agents.Kind, version: str = "") -> str:
     prefix = f"acg plugin 已更新到 {version}" if version else "acg plugin 已更新"
-    if kind == pane_agents.CLAUDE:
-        return f"{prefix}，請執行 {_CLAUDE_RELOAD_COMMAND}"
     return (
         f"{prefix}，請告知使用者需要重開這個窗格，"
         f"或執行 {paths.ENTRYPOINT} agents restart {pane} 以載入新版 plugin"
@@ -752,6 +750,15 @@ def _wait_and_notify_panes(
                 quiet[pane] = 0
                 continue
             if not shown.strip() or messaging._input_state(shown, kind.name) != "empty":
+                continue
+            if kind == pane_agents.CLAUDE:
+                # Claude 自己會執行斜線指令:閒下來就直接重新載入,不用請它轉告使用者
+                outcome = _reload_claude_pane(pane)
+                if outcome.status == "skipped":
+                    quiet[pane] = 0
+                    continue
+                results[pane] = outcome
+                del pending[pane]
                 continue
             notice = _plugin_reload_notice(pane, kind, version)
             try:

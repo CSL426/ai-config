@@ -165,12 +165,9 @@ def test_reload_plugins_wait_notifies_busy_and_draft_via_acg_msg_herdr_path(
     assert by_pane[p_idle.id].status == "reloaded"
     assert fake.typed_lines("w1:p1") == ["/reload-plugins"]
 
-    assert by_pane["w1:p2"].status == "notified"
-    c_lines = fake.typed_lines("w1:p2")
-    assert len(c_lines) == 1
-    assert "[acg 訊息 #" in c_lines[0]
-    assert "acg plugin 已更新到 1.0.180" in c_lines[0]
-    assert "/reload-plugins" in c_lines[0]
+    # Claude 能自己執行斜線指令:等它閒下來直接打 /reload-plugins,不是傳一則請它執行的訊息
+    assert by_pane["w1:p2"].status == "reloaded"
+    assert fake.typed_lines("w1:p2") == ["/reload-plugins"]
 
     assert by_pane["w1:p3"].status == "notified"
     codex_lines = fake.typed_lines("w1:p3")
@@ -225,8 +222,7 @@ def test_run_notify_detached_sends_when_ready_and_records_timeout_in_schedule(
     monkeypatch.setattr(agents_restart.time, "sleep", become_idle)
     assert cli_dispatch.main([agents_restart.NOTIFY_COMMAND, "w1:p2", "claude", "1.0.180", "60"], lambda: None) == 0
     assert not lock_ok.exists()
-    assert len(fake.typed_lines("w1:p2")) == 1
-    assert "/reload-plugins" in fake.typed_lines("w1:p2")[0]
+    assert fake.typed_lines("w1:p2") == ["/reload-plugins"]
 
     # 2. Stays with draft past limit -> records warning in autoupdate-last.json and frees lock.
     monkeypatch.setattr(agents_restart.time, "sleep", real_sleep)

@@ -466,3 +466,15 @@ def test_a_conflict_copy_of_a_schedule_claim_is_not_a_machine(machines, monkeypa
         'host = "gpu"\nslot = "04:30"\n', encoding="utf-8")
 
     assert str(schedule_table.load().hosts["gpu"]) == "04:10"
+
+
+@pytest.mark.parametrize("host", ["工作站", "büro-pc", "DESKTOP-CAO4ENQ", "..."])
+def test_a_conflict_copy_is_recognised_whatever_the_host_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: str,
+) -> None:
+    """Review 1.0.180: a Chinese host name kept its letters and the copy was not recognised."""
+    monkeypatch.setattr(note_merge, "host_name", lambda: host)
+
+    copy = note_merge._copy_path(tmp_path, "memory/topics/note.md")
+
+    assert note_merge.is_conflict_copy(copy.name), copy.name

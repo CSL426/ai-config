@@ -200,3 +200,29 @@ def test_close_accepts_restored_terminal_when_only_agent_get_has_managed_name(
     assert helpers.close(PANE) == f"已關閉 {PANE}"
     assert PANE not in fake.panes
     assert not state_file.exists()
+
+
+@pytest.mark.parametrize(
+    "kind, helper",
+    [
+        (pane_agents.CLAUDE, ["claude", "-cp", "hi"]),
+        (pane_agents.CLAUDE, ["claude", "--print=json", "hi"]),
+        (pane_agents.CLAUDE, ["node", "/x/@anthropic-ai/claude-code/cli.js", "-p", "hi"]),
+        (pane_agents.CODEX, ["codex.exe", "exec", "hi"]),
+        (pane_agents.CODEX, ["node", "/x/bin/codex.js", "exec", "hi"]),
+    ],
+)
+def test_native_pane_process_skips_one_shot_runs(monkeypatch, kind, helper):
+    """Review 1.0.180: `claude -cp` and `codex exec` were taken for the pane's interactive agent."""
+    monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: False)
+    from ai_config import pane_driver
+
+    rows = [
+        {"name": helper[0], "pid": 200, "argv": helper},
+        {"name": helper[0], "pid": 201, "argv": [helper[0], *helper[1:2]][:1]},
+    ]
+    if helper[0] == "node":
+        rows[1]["argv"] = helper[:2]
+    monkeypatch.setattr(pane_driver, "process_info", lambda pane: {"foreground_processes": rows})
+
+    assert pane_agents.pane_pid(PANE, kind) == 201

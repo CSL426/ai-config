@@ -341,7 +341,10 @@ def _copy_path(root: Path, path: str) -> Path:
     original = root / path
     suffix = original.suffix if original.suffix and len(original.suffix) <= 10 else ""
     stem = original.name[: -len(suffix)] if suffix else original.name
-    host = "".join(c if c.isalnum() or c in "-_" else "-" for c in host_name()).strip("-") or "host"
+    # 只留 ASCII:memory_paths.is_conflict_copy 只認 ASCII 主機名,中文主機名的副本會被當成一般筆記
+    host = "".join(
+        c if (c.isascii() and c.isalnum()) or c in "-_" else "-" for c in host_name()
+    ).strip("-") or "host"
     stamp = datetime.now().strftime("%Y%m%d")
     for count in range(1, 1000):
         extra = "" if count == 1 else f"-{count}"

@@ -289,7 +289,14 @@ def _relaunch(
     fresh_cmd = kind.fresh_command(home=home, sqlite_home=cenv.get("CODEX_SQLITE_HOME", ""), rc=rc)
     back = agents_restart._resume_command(kind, session, cenv, bridge, force_rc=rc)
 
-    pane_driver.exit_agent(pane, kind, session, pid)
+    try:
+        pane_driver.exit_agent(pane, kind, session, pid)
+    except pane_driver.ExitNotConfirmed as exc:
+        # 舊程式可能晚一點才結束:等到它離開就接回原本的對話,不留一個空 shell
+        if not pane_driver.wait_for_shell(pane, pid):
+            raise RestartError(f"{exc};沒有換版,窗格維持原狀") from exc
+        outcome = _put_back(pane, kind, session, bridge, back, pid, terminal, rc)
+        raise RestartError(f"窗格 {pane} 換新版重開失敗({exc});{outcome}") from exc
     try:
         pane_driver.type_into_shell(pane, fresh_cmd, pid, terminal=terminal)
         started, err = pane_driver.wait_settled(pane, kind, agents_restart.RESUME_TIMEOUT)
@@ -306,14 +313,34 @@ def _relaunch(
             if rc_err:
                 raise RestartError(f"新版的 Remote Control 沒開:{rc_err}")
     except RestartError as exc:
-        agents_restart._ensure_not_bare_shell(pane, back, pid, terminal)
-        raise RestartError(f"窗格 {pane} 換新版重開失敗,已接回原本的對話:{exc}") from exc
+        outcome = _put_back(pane, kind, session, bridge, back, pid, terminal, rc)
+        raise RestartError(f"窗格 {pane} 換新版重開失敗({exc});{outcome}") from exc
     agents_restart._restore_agent_name(pane, agent_name)
     if name:
         # 新的 Claude 沒有名字:取回原本的名字,不帶線名的 pickup 才認得出是自己的線
         pane_driver.type_into_agent(pane, kind, fresh, f"/rename {name}", pid=new_pid)
         _wait_stopped(pane, STEP_LIMIT)
     pane_driver.type_into_agent(pane, kind, fresh, kind.pickup_text(thread), pid=new_pid)
+
+
+def _put_back(
+    pane: str, kind: pane_agents.Kind, session: str, bridge: str, back: str,
+    old_pid: int, terminal: str, rc: bool,
+) -> str:
+    """Resume the old conversation after a failed relaunch; what to tell the user, truthfully."""
+    from . import agents_restart
+
+    # 新版可能已經起來(對話不對、RC 沒開):只有閒著、輸入框空的才結束它,卡住的不碰
+    blocker = agents_restart._before_retry(pane, kind, session)
+    if blocker:
+        return f"沒能接回原本的對話({blocker});請在窗格 {pane} 手動執行:{back}"
+    err = agents_restart._resume_and_verify(
+        pane, kind, session, bridge, back, old_pid, terminal, force_rc=rc,
+    )
+    if err:
+        agents_restart._ensure_not_bare_shell(pane, back, old_pid, terminal)
+        return f"接回原本的對話沒有確認成功({err});請到窗格 {pane} 確認,必要時手動執行:{back}"
+    return "已接回原本的對話"
 
 
 def run_detached(args: list[str]) -> int:
