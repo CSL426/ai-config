@@ -116,3 +116,61 @@ def test_a_failing_check_never_reaches_the_journal_repair(
     monkeypatch.setattr(session_notices, "stale_line", boom)
     memory_hooks._announce_stale_agent({"hook_event_name": "SessionStart"})
     assert capsys.readouterr().out == ""
+
+
+def _notices(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+             args: list[str], payload: dict) -> str:
+    import io
+
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+    assert session_notices.run(args) == 0
+    return capsys.readouterr().out
+
+
+def test_codex_hears_the_same_notices_as_claude_as_context(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(memory_hooks, "SESSION_NOTICES", (lambda value: print("acg:上次自動更新失敗"),))
+    monkeypatch.setattr(session_notices, "stale_line", lambda kind, **_: f"acg:舊版 {kind.name}")
+
+    out = _notices(monkeypatch, capsys, ["codex"], {"hook_event_name": "SessionStart", "cwd": "/x"})
+
+    context = json.loads(out)["hookSpecificOutput"]
+    assert context["hookEventName"] == "SessionStart"
+    assert context["additionalContext"] == "acg:上次自動更新失敗\nacg:舊版 codex"
+
+
+def test_silence_when_there_is_nothing_to_say_or_it_is_not_session_start(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(memory_hooks, "SESSION_NOTICES", (lambda value: print("x"),))
+    monkeypatch.setattr(session_notices, "stale_line", lambda kind, **_: "")
+
+    assert _notices(monkeypatch, capsys, ["agy"], {"hook_event_name": "UserPromptSubmit"}) == ""
+    assert _notices(monkeypatch, capsys, ["claude"], {"hook_event_name": "SessionStart"}) == ""
+    monkeypatch.setattr(memory_hooks, "SESSION_NOTICES", ())
+    assert _notices(monkeypatch, capsys, ["agy"], {"hook_event_name": "SessionStart"}) == ""
+
+
+def test_one_broken_notice_does_not_silence_the_others(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    def broken(value):
+        raise ValueError("bad state file")
+
+    monkeypatch.setattr(memory_hooks, "SESSION_NOTICES", (broken, lambda value: print("acg:repo 停了")))
+    monkeypatch.setattr(session_notices, "stale_line", lambda kind, **_: "")
+
+    out = _notices(monkeypatch, capsys, ["codex"], {"hook_event_name": "SessionStart"})
+
+    assert json.loads(out)["hookSpecificOutput"]["additionalContext"] == "acg:repo 停了"
+
+
+def test_claude_runs_the_same_notice_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    import inspect
+
+    # Claude 的 hook 跟 Codex/agy 走同一份清單,新增一則提醒不會只到一邊
+    source = inspect.getsource(memory_hooks.run)
+    assert "SESSION_NOTICES" in source
+    for notice in memory_hooks.SESSION_NOTICES:
+        assert notice.__name__ not in source

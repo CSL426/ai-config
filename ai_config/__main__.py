@@ -84,6 +84,8 @@ def usage() -> None:
     print("                  write a Claude Code hook once; apply also puts it into")
     print("                  Codex and Antigravity. acg records trust for verified")
     print("                  Codex shared and Herdr hooks. Use /hooks if trust fails")
+    print("                  with memory on, apply also gives Codex and Antigravity")
+    print("                  acg's session-start notices (built in, not listed)")
     print("  keepalive <status|enable [HH:MM ...]|disable|send> [claude|codex|agy]")
     print("                  send codex --home <account> wakes one Codex account only;")
     print("                  status lists each account's reset coupons and")

@@ -358,6 +358,17 @@ def _rc_autostart(value: dict, data_dir: Path) -> None:
         rc_autostart.maybe_schedule(value, data_dir=data_dir)
 
 
+# 跟工具無關的開場提醒:Claude 的 hook 跑這份,Codex 與 Antigravity 經 __agent-notices 跑同一份
+SESSION_NOTICES = (
+    _announce_failed_autopush,
+    _announce_held_notes,
+    _announce_failed_autoupdate,
+    _announce_failed_agent_restarts,
+    _announce_failed_repos,
+    _announce_reset_credits,
+)
+
+
 def run(args: list[str]) -> int:
     """Hook entry point: no transcript reads or provider updates.
 
@@ -376,12 +387,8 @@ def run(args: list[str]) -> int:
         value = json.loads(payload)
         if not isinstance(value, dict) or not isinstance(value.get("cwd"), str):
             return 0
-        _announce_failed_autopush(value)
-        _announce_held_notes(value)
-        _announce_failed_autoupdate(value)
-        _announce_failed_agent_restarts(value)
-        _announce_failed_repos(value)
-        _announce_reset_credits(value)
+        for notice in SESSION_NOTICES:
+            notice(value)
         _announce_stale_agent(value)
         _session_name(value)
         _rc_autostart(value, Path(args[0]))

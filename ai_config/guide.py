@@ -351,7 +351,8 @@ running `memory push` or `push` for the user needs.
 An unattended push that fails is remembered with its reason and the files
 involved, until a later push succeeds or nothing is left to push. `memory
 autopush status` prints it, a new Claude session is told at start (the
-memory-entry hook), and the desktop app's automation page shows it. Tell the
+memory-entry hook; Codex and Antigravity through acg's built-in shared
+hooks), and the desktop app's automation page shows it. Tell the
 user rather than retrying with `--allow-secrets`.
 
 ## Keeping the tools current
@@ -920,6 +921,17 @@ PostToolUse, SessionStart and UserPromptSubmit reach Antigravity; Codex has no
 `Stop`. Antigravity has no UserPromptSubmit, so it arrives through PreInvocation:
 the hook runs once per message and its answer is injected before every step.
 `hooks list` says which tool misses which hook.
+
+While the memory-entry hook is installed, `apply` also gives Codex and
+Antigravity acg's own SessionStart notices as two built-in entries
+(`acg-notices-codex`, `acg-notices-agy`, names a definition cannot take):
+`acg __agent-notices <codex|agy>` says what Claude's hook says at session
+start (a failed nightly push, update, agent restart or repo sync, held
+notes, reset coupons) plus an old binary in its own pane, as
+`additionalContext`. They leave with memory. Claude-only parts stay with
+Claude: herdr pane naming reads Claude's session record (`handoff name`
+names any pane directly), and the context reminder needs Claude's
+statusLine.
 
 On Windows, `bash` on PATH can be WSL's launcher, which gets Windows paths
 wrong and fails silently. There Codex's copy calls `acg __agy-hook --run

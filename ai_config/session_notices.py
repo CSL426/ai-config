@@ -9,7 +9,11 @@ Only what can be checked without running anything: a hook has a few
 seconds, and `claude --version` alone can take most of them.
 """
 
+import contextlib
+import io
+import json
 import os
+import sys
 from pathlib import Path
 
 from . import pane_agents
@@ -64,3 +68,55 @@ def stale_line(
         f"請告訴使用者:要換成裝好的版本,可以 `acg agents restart {pane}`(這一輪結束後在原窗格重開、"
         "接回同一段對話),或寫交接後開新的 session。"
     )
+
+
+COMMAND = "__agent-notices"
+_MAX_INPUT = 4 * 1024 * 1024
+
+
+def collect(kind: "pane_agents.Kind", value: dict) -> list[str]:
+    """Every SessionStart notice for a `kind` session; one that breaks is skipped, not fatal."""
+    from . import memory_hooks
+
+    lines: list[str] = []
+    for notice in memory_hooks.SESSION_NOTICES:
+        buffer = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buffer):
+                notice(value)
+        except Exception as exc:  # noqa: BLE001 — 一則提醒壞掉不能讓其他的也說不出來
+            from .shared_hooks import _log
+
+            _log(COMMAND, f"{getattr(notice, '__name__', notice)}: {exc!r}")
+            continue
+        lines.extend(line for line in buffer.getvalue().splitlines() if line.strip())
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
+        line = stale_line(kind)
+        if line:
+            lines.append(line)
+    return lines
+
+
+def run(args: list[str]) -> int:
+    """Codex and Antigravity call this at SessionStart; it answers in Claude Code's JSON.
+
+    Antigravity's adapter keeps only `additionalContext` (plain text fails
+    its protojson parse), and Codex reads the same field.
+    """
+    kind = pane_agents.get_kind(args[0]) if len(args) == 1 else None
+    if kind is None or kind == pane_agents.CLAUDE:
+        # Claude 有自己的 memory-entry hook,那裡還要修日誌入口、開 RC
+        return 0
+    try:
+        raw = sys.stdin.read(_MAX_INPUT + 1)
+        value = json.loads(raw) if raw.strip() and len(raw) <= _MAX_INPUT else {}
+    except ValueError:
+        value = {}
+    if not isinstance(value, dict) or value.get("hook_event_name") != "SessionStart":
+        return 0
+    lines = collect(kind, value)
+    if lines:
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "SessionStart", "additionalContext": "\n".join(lines),
+        }}, ensure_ascii=False))
+    return 0

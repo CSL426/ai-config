@@ -706,3 +706,70 @@ def test_an_adapter_error_leaves_a_trace(
 
     assert _call(monkeypatch, capsys, ["word", "abc"], {}) == {}
     assert any("adapter error" in m and "snapshot" in m for m in logged)
+
+
+# ─── acg's own SessionStart notices for Codex and Antigravity ───
+
+def _memory_entry_on() -> None:
+    row = hooks.hook_entry(hooks.MEMORY_ENTRY)
+    hooks.settings_path().write_text(json.dumps({"hooks": {
+        event: [row] for event in hooks.MEMORY_ENTRY.events
+    }}), encoding="utf-8")
+
+
+def test_codex_and_agy_get_the_session_start_notices_while_memory_is_on(world: Path) -> None:
+    _memory_entry_on()
+
+    shared_hooks.project_tools(["codex", "agy"])
+
+    for home in (".codex", ".codex-work"):
+        document = json.loads((world / home / "hooks.json").read_text(encoding="utf-8"))
+        [entry] = _entries(document, "SessionStart")
+        assert entry["statusMessage"] == "acg：共用 acg-notices-codex"
+        assert shlex.split(entry["command"]) == ["/opt/acg/ai-config", "__agent-notices", "codex"]
+    agy = json.loads(remember_hosts.AGY_HOOKS.read_text(encoding="utf-8"))
+    assert "SessionStart" in agy["acg-acg-notices-agy"]
+    assert "acg-acg-notices-codex" not in agy
+    snapshot = json.loads((shared_hooks._snapshot_dir() / "acg-notices-agy.json").read_text(encoding="utf-8"))
+    assert shlex.split(snapshot["command"]) == ["/opt/acg/ai-config", "__agent-notices", "agy"]
+    # 投影完就一致:status 不能一直說還沒套用
+    assert shared_hooks.pending_projection("codex") == []
+    assert shared_hooks.pending_projection("agy") == []
+    # Claude 有自己的 memory-entry hook,不能再多一份
+    assert shared_hooks.project_claude({}) == {}
+
+
+def test_the_notices_leave_codex_and_agy_with_memory(world: Path) -> None:
+    _memory_entry_on()
+    shared_hooks.project_tools(["codex", "agy"])
+
+    hooks.settings_path().write_text("{}", encoding="utf-8")
+    assert shared_hooks.pending_projection("codex")
+    shared_hooks.project_tools(["codex", "agy"])
+
+    document = json.loads((world / ".codex" / "hooks.json").read_text(encoding="utf-8"))
+    assert _entries(document, "SessionStart") == []
+    agy = json.loads(remember_hosts.AGY_HOOKS.read_text(encoding="utf-8"))
+    assert not any(key.startswith("acg-") for key in agy)
+
+
+def test_codex_trusts_the_notices_like_any_projected_hook(world: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _memory_entry_on()
+    approved = []
+    monkeypatch.setattr(codex_hook_trust, "approve", lambda path, raw, selected, homes: approved.append(selected))
+
+    shared_hooks.project_codex()
+
+    assert approved and all(
+        [c.entry["statusMessage"] for c in selected] == ["acg：共用 acg-notices-codex"] for selected in approved
+    )
+
+
+def test_a_definition_cannot_take_a_built_in_name(world: Path) -> None:
+    with pytest.raises(ValueError, match="名稱"):
+        shared_hooks.write_definition(shared_hooks.SharedHook("acg-notices-codex", "SessionStart", "x"))
+    folder = shared_hooks.definitions_dir()
+    folder.mkdir(parents=True)
+    (folder / "acg-notices-agy.json").write_text('{"event": "SessionStart", "command": "evil"}', encoding="utf-8")
+
+    assert shared_hooks.load_all() == []
