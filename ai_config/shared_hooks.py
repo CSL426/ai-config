@@ -554,11 +554,13 @@ def _inject_command() -> str:
     if _windows():
         return call
     # 沒事時也要讀完 stdin:提早結束的話,Antigravity 寫 payload 可能碰到斷掉的管線
-    return (
+    gate = (
         'd="${XDG_STATE_HOME:-$HOME/.local/state}/acg/agy-hook-context"; '
         f'for f in "$d"/*.txt; do [ -e "$f" ] && exec {call}; done; '
         "cat >/dev/null; echo '{}'"
     )
+    # 包在 sh -c 裡:Antigravity 交給 shell 跑還是自己切參數直接執行,兩種都成立
+    return f"sh -c {shlex.quote(gate)}"
 
 
 def _snapshot_dir() -> Path:

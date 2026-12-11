@@ -852,8 +852,10 @@ def _inject_command() -> str:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Antigravity 在 Windows 用哪個 shell 沒有查證過")
 @pytest.mark.parametrize("xdg", [True, False])
+# Antigravity 是交給 shell 還是自己切參數直接執行,沒有一手證據;兩種都要能跑
+@pytest.mark.parametrize("through_shell", [True, False])
 def test_agy_inject_does_not_start_acg_when_nothing_is_pending(
-    world: Path, monkeypatch: pytest.MonkeyPatch, xdg: bool,
+    world: Path, monkeypatch: pytest.MonkeyPatch, xdg: bool, through_shell: bool,
 ) -> None:
     from ai_config import autoupdate
 
@@ -866,9 +868,10 @@ def test_agy_inject_does_not_start_acg_when_nothing_is_pending(
     _memory_entry_on()
     shared_hooks.project_agy()
     command = _inject_command()
+    argv = ["sh", "-c", command] if through_shell else shlex.split(command)
     payload = json.dumps({"conversationId": "c-1", "invocationNum": 1})
 
-    done = subprocess.run(["sh", "-c", command], input=payload, capture_output=True, text=True, check=False)
+    done = subprocess.run(argv, input=payload, capture_output=True, text=True, check=False)
 
     assert done.returncode == 0 and json.loads(done.stdout) == {}
     assert not log.exists()
@@ -876,7 +879,7 @@ def test_agy_inject_does_not_start_acg_when_nothing_is_pending(
     pending = shared_hooks._context_file("c-1")
     pending.parent.mkdir(parents=True)
     pending.write_text("notice\n", encoding="utf-8")
-    done = subprocess.run(["sh", "-c", command], input=payload, capture_output=True, text=True, check=False)
+    done = subprocess.run(argv, input=payload, capture_output=True, text=True, check=False)
 
     assert json.loads(done.stdout) == {"ok": 1}
     # 轉接器拿到的是原本的參數與完整的 payload

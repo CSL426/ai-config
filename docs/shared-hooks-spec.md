@@ -44,7 +44,7 @@ A shared hook is written once, in Claude Code's format, and acg projects it.
     to the model before its next step. PreInvocation fires before every
     model step, so on Linux and macOS that entry is a shell check that
     starts acg only when a context file is waiting (measured 2026-12-11:
-    about 3 ms a step instead of about 270 ms); context unclaimed for an
+    about 5 ms a step instead of about 275 ms); context unclaimed for an
     hour is pruned so a dead conversation's file cannot hold it open.
     Windows keeps the plain call: Antigravity's shell there is unchecked.
     The entry is written only while a hook that leaves context reaches
