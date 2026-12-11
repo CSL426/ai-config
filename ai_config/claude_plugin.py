@@ -985,13 +985,43 @@ def _ensure_agy(repository: str) -> None:
 # --- Entry point ----------------------------------------------------------
 
 
-def ensure(repository: str) -> None:
+def installed_plugin_versions() -> dict[str, "str | dict[str, str | None] | None"]:
+    """Read-only snapshot of installed acg plugin versions per tool."""
+    return {
+        "claude": _claude_installed_version(),
+        "codex": {str(home): _codex_installed_version(home) for home in codex_plugin_homes()},
+        "agy": _agy_installed_version(),
+    }
+
+
+def changed_plugin_tools(before: dict, after: dict) -> set[str]:
+    """Return tools whose installed acg plugin version changed to a non-empty version."""
+    changed: set[str] = set()
+    for name in ("claude", "agy"):
+        after_ver = after.get(name)
+        if isinstance(after_ver, str) and after_ver and after_ver != before.get(name):
+            changed.add(name)
+    before_codex = before.get("codex")
+    after_codex = after.get("codex")
+    if isinstance(after_codex, dict):
+        prev_map = before_codex if isinstance(before_codex, dict) else {}
+        for home, after_ver in after_codex.items():
+            if isinstance(after_ver, str) and after_ver and after_ver != prev_map.get(home):
+                changed.add("codex")
+                break
+    return changed
+
+
+def ensure(repository: str) -> set[str]:
     if os.environ.get(OPT_OUT):
         log_info(f"{OPT_OUT} 已設定,略過 /acg plugin")
-        return
+        return set()
+    before = installed_plugin_versions()
     _ensure_claude(repository)
     _ensure_codex(repository)
     _ensure_agy(repository)
+    after = installed_plugin_versions()
+    return changed_plugin_tools(before, after)
 
 
 # --- Local read-only status -----------------------------------------------

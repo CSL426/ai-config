@@ -40,8 +40,9 @@ project, status, pull, push, and sync.
 | `deploy --remove [dir]` | take back everything deploy put into that project |
 | `list` | managed tools, file counts, backup snapshot count |
 | `keepalive <status\\|enable [HH:MM ...]\\|disable\\|send> [tool]` | anchor this machine's usage window for claude, codex or agy; off by default, settings stay local |
-| `autoupdate <status\\|enable [hour]\\|disable\\|run\\|restart-sessions [status\\|enable\\|disable]>` | update acg, Claude Code, Codex, Antigravity and herdr nightly, before the memory push; off by default; `restart-sessions` optionally runs `agents restart --stale` afterwards |
+| `autoupdate <status\\|enable [hour]\\|disable\\|run\\|restart-sessions [status\\|enable\\|disable]\\|reload-plugins [status\\|enable\\|disable]>` | update acg, Claude Code, Codex, Antigravity and herdr nightly, before the memory push; off by default; `restart-sessions` optionally runs `agents restart --stale` afterwards, and `reload-plugins` refreshes idle panes when an acg plugin version changes |
 | `agents list \\| restart (<pane> \\| --stale) [--dry-run]` | list local herdr panes running claude/codex/agy with versions and staleness, or safely restart idle panes in place while preserving sessions |
+| `agents reload-plugins [--dry-run] [--wait]` | refresh idle empty-box herdr panes after an acg plugin update (`/reload-plugins` for Claude; in-place restart for Codex/agy); busy/draft panes wait up to 30m to receive an `acg msg` herdr notice |
 | `agents rc [status\\|enable\\|disable]` | auto-enable Claude Remote Control inside herdr panes (default off; synced via `claude/remote-control.json` as `remote_control: always`) |
 | `apps [status\\|setup <app>\\|instructions <app>]` | give an app that cannot run acg (`muse`) the same rules, skills and notebook: writes `memory/APPS.md` for it to read through its GitHub access, and prints the line to paste into the app; the guide travels with the next memory push |
 | `autoupdate tidy [status\\|enable\\|disable]` | control nightly archiving of unused disposable Codex threads inactive for over 24 hours; on by default |
@@ -409,6 +410,17 @@ platforms without `/proc` (macOS, native Windows), `restart-sessions enable`
 warns and the nightly step records a ⚠ warning in the schedule result rather
 than silently reporting nothing to restart.
 
+`{entrypoint} autoupdate reload-plugins enable|disable|status` (off by
+default) controls whether acg automatically refreshes idle herdr panes via
+`{entrypoint} agents reload-plugins` after `acg update` or a nightly update
+actually installs a different acg plugin version (unchanged versions never
+trigger it). During a nightly run, it runs after `restart-sessions` with
+`--wait` and records its outcome (including any 30-minute wait timeouts) in
+the schedule result. On platforms without `/proc`, Claude Code panes still
+receive `/reload-plugins` in place while idle Codex and Antigravity panes are
+skipped with a clear reason (busy/draft panes of all tools can still receive
+the deferred herdr notification).
+
 When nightly updates are enabled, the newly installed acg also runs
 `agents tidy --yes --older-than-hours 24` by default, before the memory push
 (on platforms without `/proc`, such as macOS and native Windows, the nightly
@@ -430,6 +442,20 @@ SessionStart (a `/clear`, compact or resume in a process that outlived an
 update) the hook says when its own pane's binary is not the installed one
 and suggests `agents restart <pane>` or a handoff. It compares only what it
 can read without running the CLI, and says nothing when it cannot tell.
+
+`{entrypoint} agents reload-plugins [--dry-run] [--wait]` refreshes every idle,
+empty-box agent pane in local herdr after an acg plugin update: Claude Code
+panes receive `/reload-plugins` in place through `pane_driver` (respecting its
+per-pane lock and draft/busy/blocked checks; works even without `/proc`),
+while Codex and Antigravity panes have no hot reload and delegate to
+`agents restart` (resuming the same conversation; skipped on platforms without
+`/proc`). Working or draft-holding panes are not dropped: acg waits up to 30
+minutes (in a detached background worker by default, or inline with `--wait`
+as used by the nightly run) until the pane is idle with an empty input box and
+sends an `acg msg` herdr notification (`acg plugin 已更新到 X，請執行
+/reload-plugins` for Claude; ask the user to restart or run `agents restart
+<pane>` for Codex/Antigravity), recording timeouts in the schedule result.
+Blocked panes and the caller's own pane are always skipped.
 
 `{entrypoint} agents restart <pane> | --stale [--dry-run]` restarts idle panes
 in place while keeping the same conversation. Each target must stay `idle`

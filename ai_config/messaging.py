@@ -1176,23 +1176,54 @@ def _wait_herdr_reply(peer: Peer, body: str, tag: str, wait: float, remote: dict
     return _after_tag(read, tag, body)
 
 
-def send_herdr(peer: Peer, body: str, tag: str, wait: float) -> str:
+def send_herdr(
+    peer: Peer,
+    body: str,
+    tag: str,
+    wait: float,
+    *,
+    allow_working: "bool | None" = None,
+) -> str:
     """Have herdr type the message into the agent's pane; with wait, read its reply."""
     from . import pane_driver
 
     remote = {"machine": peer.machine} if peer.machine else {}
+    allow = (wait <= 0) if allow_working is None else allow_working
     try:
         # 打字前在窗格鎖裡重新確認:agent 還在(回到 shell 後 ❯ / > 提示字元會像空輸入框)、
         # 是同一種、沒停在確認畫面、輸入框是空的。沒加 --wait 的訊息可以排進忙碌中的 agent;
         # 加了 --wait 就不行,否則會把正在跑的那一輪當成回覆
         pane_driver.type_into_agent(
-            peer.id, peer.tool, "", body, allow_working=wait <= 0, machine=peer.machine,
+            peer.id, peer.tool, "", body, allow_working=allow, machine=peer.machine,
         )
     except pane_driver.PaneError as exc:
         raise MessagingError(f"{peer.label}:{exc}") from exc
     if wait <= 0:
         return ""
     return _wait_herdr_reply(peer, body, tag, wait, remote)
+
+
+def send_herdr_notice(
+    pane: str,
+    tool: str,
+    text: str,
+    *,
+    sender: str = "acg",
+    allow_working: bool = False,
+) -> None:
+    """Send a one-way `acg msg` notification to a local herdr pane."""
+    peer = Peer(
+        tool=tool,
+        id=pane,
+        name=pane,
+        account="herdr",
+        cwd="",
+        status="",
+        via="herdr",
+        pane=pane,
+    )
+    body, tag = compose(text, sender, reply_as="")
+    send_herdr(peer, body, tag, wait=0.0, allow_working=allow_working)
 
 
 def _through_pane(peer: Peer, target: str, wait: float) -> bool:

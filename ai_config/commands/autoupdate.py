@@ -6,10 +6,14 @@ from ..paths import ENTRYPOINT
 
 USAGE = (
     "Usage: {entry} autoupdate "
-    "[status|enable [時]|disable|run|restart-sessions [status|enable|disable]|tidy [status|enable|disable]]"
+    "[status|enable [時]|disable|run|restart-sessions [status|enable|disable]"
+    "|reload-plugins [status|enable|disable]|tidy [status|enable|disable]]"
 )
 _RESTART_SESSIONS_USAGE = (
     "Usage: {entry} autoupdate restart-sessions [status|enable|disable]"
+)
+_RELOAD_PLUGINS_USAGE = (
+    "Usage: {entry} autoupdate reload-plugins [status|enable|disable]"
 )
 
 
@@ -42,6 +46,13 @@ def _status() -> int:
         log_info(
             f"更新後自動重開舊版 agent 窗格：未啟用"
             f"（開啟：{ENTRYPOINT} autoupdate restart-sessions enable）"
+        )
+    if state.get("reload_plugins"):
+        log_info("plugin 更新後自動重新載入閒置窗格：已啟用（acg agents reload-plugins）")
+    else:
+        log_info(
+            f"plugin 更新後自動重新載入閒置窗格：未啟用"
+            f"（開啟：{ENTRYPOINT} autoupdate reload-plugins enable）"
         )
     log_info(_tidy_status(state["tidy"]))
     last = autoupdate.last_run()
@@ -86,6 +97,41 @@ def _run_restart_sessions(args: list) -> int:
         log_info(
             f"更新後自動重開舊版 agent 窗格：未啟用"
             f"（開啟：{ENTRYPOINT} autoupdate restart-sessions enable）"
+        )
+    return 0
+
+
+def _run_reload_plugins(args: list) -> int:
+    sub = args[0] if args else "status"
+    if sub in {"--help", "-h"}:
+        log_info(_RELOAD_PLUGINS_USAGE.format(entry=ENTRYPOINT))
+        return 0
+    if len(args) > 1 or sub not in {"status", "enable", "disable"}:
+        log_error(_RELOAD_PLUGINS_USAGE.format(entry=ENTRYPOINT))
+        return 1
+    if sub == "enable":
+        from .. import pane_agents
+
+        autoupdate.set_reload_plugins(True)
+        log_success(
+            "已啟用：acg plugin 更新成新版後會自動對閒置窗格執行 acg agents reload-plugins"
+        )
+        if not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+            log_warn(
+                "提醒：這個平台沒有 /proc，Claude Code 仍會送出 /reload-plugins，"
+                "但 Codex 與 Antigravity 窗格會略過"
+            )
+        return 0
+    if sub == "disable":
+        autoupdate.set_reload_plugins(False)
+        log_info("已關閉：plugin 更新後不再自動重新載入閒置窗格")
+        return 0
+    if autoupdate.reload_plugins_enabled():
+        log_success("plugin 更新後自動重新載入閒置窗格：已啟用（acg agents reload-plugins）")
+    else:
+        log_info(
+            f"plugin 更新後自動重新載入閒置窗格：未啟用"
+            f"（開啟：{ENTRYPOINT} autoupdate reload-plugins enable）"
         )
     return 0
 
@@ -138,6 +184,8 @@ def run_autoupdate(args: list) -> int:
             return _run_tidy(args[1:])
         if action == "restart-sessions":
             return _run_restart_sessions(args[1:])
+        if action == "reload-plugins":
+            return _run_reload_plugins(args[1:])
     except (OSError, RuntimeError, ValueError) as exc:
         log_error(str(exc))
         return 1

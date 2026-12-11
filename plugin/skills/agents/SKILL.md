@@ -1,9 +1,9 @@
 ---
 name: agents
 description: 管理本機 herdr 窗格裡的 Claude、Codex、Antigravity：列出版本與狀態、工具更新後安全重開舊版窗格、招小弟派工、封存拋棄式 Codex 對話，或在 Codex 額度用完時切換帳號
-argument-hint: '[list | restart <窗格> | restart --stale [--dry-run] | rc [status|enable|disable] | spawn | send | close | switch-account | tidy [--dry-run | --yes]]'
+argument-hint: '[list | restart <窗格> | restart --stale [--dry-run] | reload-plugins [--dry-run] [--wait] | rc [status|enable|disable] | spawn | send | close | switch-account | tidy [--dry-run | --yes]]'
 disable-model-invocation: true
-allowed-tools: Bash(acg agents list), Bash(ai-config agents list), Bash(acg agents restart:*), Bash(ai-config agents restart:*), Bash(acg agents rc status), Bash(ai-config agents rc status), Bash(acg agents tidy), Bash(acg agents tidy --dry-run), Bash(ai-config agents tidy), Bash(ai-config agents tidy --dry-run)
+allowed-tools: Bash(acg agents list), Bash(ai-config agents list), Bash(acg agents restart:*), Bash(ai-config agents restart:*), Bash(acg agents reload-plugins:*), Bash(ai-config agents reload-plugins:*), Bash(acg agents rc status), Bash(ai-config agents rc status), Bash(acg agents tidy), Bash(acg agents tidy --dry-run), Bash(ai-config agents tidy), Bash(ai-config agents tidy --dry-run)
 ---
 
 # agents：本機 herdr 窗格裡的 agent
@@ -44,6 +44,23 @@ acg agents restart <窗格>
 - 每晚的 `--stale` 只在剩下的時間夠一格最壞情況時才開始重開下一格，不會在 `/exit` 與接回之間被砍掉。
 - 沒有 `/proc` 的系統（macOS、原生 Windows）不重開：確認不了行程、帳號與遠端控制；`--stale` 會警告並回非 0 結束碼，不會誤報「沒有需要重開」。
 - 若要在每晚自動更新後自動重開舊版窗格，使用者可開啟 `acg autoupdate restart-sessions enable`（預設關閉）。
+
+## 重新載入閒置窗格的 plugin
+
+acg plugin 更新成新版後，可讓本機 herdr 裡所有閒置且輸入框空白的窗格重新載入最新 plugin，並通知忙碌中或有草稿的窗格：
+
+```
+acg agents reload-plugins --dry-run
+acg agents reload-plugins
+acg agents reload-plugins --wait
+```
+
+安全規則：
+
+- 閒置且輸入框空白的窗格：Claude Code 透過 `pane_driver` 原地送出 `/reload-plugins`（不需重開，沒有 `/proc` 的 macOS／原生 Windows 也能運作）；Codex 與 Antigravity 沒有熱重載，改走 `acg agents restart` 原地重開並接回同一段對話（沒有 `/proc` 時明確略過）。
+- 忙碌中（`working`）或輸入框有草稿的窗格：不直接略過，改為排程等待它停下且輸入框空白後（預設開背景程序、加 `--wait` 則在前景等，上限 30 分鐘），走 `acg msg` 的 herdr 路徑送出通知（Claude 請執行 `/reload-plugins`；Codex 與 Antigravity 請它告知使用者重開或執行 `acg agents restart <窗格>`）。超過 30 分鐘仍未閒置或仍有草稿會寫進排程結果（`autoupdate-last.json`）。
+- 停在確認畫面（`blocked`）以及呼叫者自己所在的窗格（`HERDR_PANE_ID`），一律略過並列出原因；所有打字都走 `pane_driver` 並遵守窗格鎖。
+- 若要在 `acg update` 或每晚自動更新實際把 plugin 換成新版後自動執行，使用者可開啟 `acg autoupdate reload-plugins enable`（預設關閉；plugin 版本沒變不會觸發）。
 
 ## herdr 裡的 Claude 自動開 Remote Control
 

@@ -565,6 +565,26 @@ class ManagementApi:
         finally:
             self._lock.release()
 
+    def set_reload_plugins(self, wanted):
+        """After an acg plugin version update, refresh idle herdr panes (agents reload-plugins)."""
+        if not isinstance(wanted, bool):
+            return outcome(1, "參數不正確", "INVALID_ARGUMENT")
+        if not self._lock.acquire(blocking=False):
+            return outcome(1, "另一個動作正在執行", "BUSY")
+        try:
+            from . import autoupdate
+
+            autoupdate.set_reload_plugins(wanted)
+            message = (
+                "plugin 更新後會自動重新載入閒置的 agent 窗格"
+                if wanted else "plugin 更新後不再自動重新載入窗格"
+            )
+            return {**outcome(), "output": message}
+        except (OSError, RuntimeError, ValueError) as exc:
+            return failure(exc)
+        finally:
+            self._lock.release()
+
     def set_remote_control(self, wanted):
         """`agents rc enable|disable`: herdr's Claude panes open Remote Control by themselves."""
         if not isinstance(wanted, bool):
