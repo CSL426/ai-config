@@ -244,3 +244,17 @@ def test_a_windows_launcher_does_not_bounce_between_two_writers(settings, monkey
     assert entry == hooks.hook_entry(hooks.HANDOFF_REMINDER)["hooks"][0]
     # statusLine 是交給 shell 的字串,那裡仍要正斜線
     assert "C:/Users/someone" in json.loads(settled)["statusLine"]["command"]
+
+
+@pytest.mark.parametrize(("printed", "expected"), [
+    ("model | ⏱️ 22h36m\nbar 17% left\n", "model | ⏱️ 22h36m | Context 83% · 建議準備 /acg handoff\nbar 17% left\n"),
+    ("model | ⏱️ 22h36m", "model | ⏱️ 22h36m | Context 83% · 建議準備 /acg handoff"),
+    ("", "Context 83% · 建議準備 /acg handoff\n"),
+])
+def test_the_reminder_joins_the_first_status_line(settings, monkeypatch, capsys, printed, expected):
+    """2026-12-11: the user wants it after the timer on line one, not on a line of its own."""
+    original = {"type": "command", "command": f"printf '%s' {shlex.quote(printed)}"}
+    monkeypatch.setattr(remind, "record", lambda payload, threshold: 83)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload(83))))
+    assert remind.run_statusline([remind._encode(original), "70"]) == 0
+    assert capsys.readouterr().out == expected
