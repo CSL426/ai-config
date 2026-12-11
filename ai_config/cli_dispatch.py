@@ -165,10 +165,17 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
 
             if len(args) == 3:
                 try:
-                    set_update_channel(args[2])
-                except ValueError as exc:
+                    synced = set_update_channel(args[2])
+                except (OSError, RuntimeError, ValueError) as exc:
                     log_error(str(exc))
                     return 1
+                if synced:
+                    log_info(
+                        "saved in the data repository (claude/update-channel.json); "
+                        f"run `{ENTRYPOINT} push claude` so the other machines follow it"
+                    )
+                else:
+                    log_info("no data repository here: the channel is saved on this machine only")
             log_info(f"update channel: {update_channel()} (stable: tested releases; preview: every new one)")
             return 0
         if len(args) > 2:

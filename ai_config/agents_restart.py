@@ -722,6 +722,7 @@ def _wait_and_notify_panes(
     }
     quiet: dict[str, int] = dict.fromkeys(pending, 0)
     results: dict[str, RestartOutcome] = {}
+    last_skip: dict[str, str] = {}
 
     while pending:
         for pane in list(pending):
@@ -754,7 +755,8 @@ def _wait_and_notify_panes(
             if kind == pane_agents.CLAUDE:
                 # Claude 自己會執行斜線指令:閒下來就直接重新載入,不用請它轉告使用者
                 outcome = _reload_claude_pane(pane)
-                if outcome.status == "skipped":
+                if outcome.status == "skipped" and not _gone(outcome.detail):
+                    last_skip[pane] = outcome.detail
                     quiet[pane] = 0
                     continue
                 results[pane] = outcome
@@ -781,9 +783,12 @@ def _wait_and_notify_panes(
         if time.monotonic() >= deadline:
             limit_text = _format_wait_limit(limit)
             for pane, (kind, _version) in pending.items():
+                why = (
+                    f"最後一次沒送出的原因：{last_skip[pane]}" if pane in last_skip
+                    else "仍未閒置或輸入框仍有草稿"
+                )
                 results[pane] = RestartOutcome(
-                    pane, kind.name, "timed_out",
-                    f"等候超過 {limit_text}仍未閒置或輸入框仍有草稿，未送出通知",
+                    pane, kind.name, "timed_out", f"等候超過 {limit_text}{why}，未送出{_action(kind)}",
                 )
             break
         time.sleep(POLL_SECONDS)
@@ -844,6 +849,15 @@ def _reload_claude_pane(pane: str, *, dry_run: bool = False) -> RestartOutcome:
     return RestartOutcome(pane, kind.name, "reloaded", f"已送出 {_CLAUDE_RELOAD_COMMAND}")
 
 
+def _gone(detail: str) -> bool:
+    """A skip that waiting cannot fix: the Claude in the pane left or was replaced."""
+    return any(mark in detail for mark in ("沒有 agent", "已不是", "上鎖前換了", "行程"))
+
+
+def _action(kind: pane_agents.Kind) -> str:
+    return _CLAUDE_RELOAD_COMMAND if kind == pane_agents.CLAUDE else "通知"
+
+
 def _is_deferrable_skip(outcome: RestartOutcome) -> bool:
     return outcome.status == "skipped" and ("正在忙" in outcome.detail or "草稿" in outcome.detail)
 
@@ -861,7 +875,7 @@ def _schedule_or_dry_run_notify(
     if dry_run:
         return RestartOutcome(
             pane, kind.name, "dry_run",
-            f"{reason}；正式執行將排程等待閒置且輸入框空白後送出通知（上限 {limit_text}）",
+            f"{reason}；正式執行將排程等待閒置且輸入框空白後送出{_action(kind)}（上限 {limit_text}）",
         )
     ver = version or _plugin_version_for(kind)
     try:
@@ -870,7 +884,7 @@ def _schedule_or_dry_run_notify(
         return RestartOutcome(pane, kind.name, "skipped", str(exc))
     return RestartOutcome(
         pane, kind.name, "scheduled",
-        f"{reason}，已排程等待閒置且輸入框空白後送出通知（上限 {limit_text}）",
+        f"{reason}，已排程等待閒置且輸入框空白後送出{_action(kind)}（上限 {limit_text}）",
     )
 
 

@@ -621,3 +621,40 @@ def test_completion_and_surfaces_document_reload_plugins(capsys: pytest.CaptureF
 
     autoupdate_skill = (REPO_ROOT / "plugin/skills/autoupdate/SKILL.md").read_text(encoding="utf-8")
     assert "reload-plugins" in autoupdate_skill
+
+
+def test_a_deferred_claude_reload_reports_why_it_did_not_send(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 1.0.180: every skip was retried and the timeout claimed the pane was still busy."""
+    fake.add("w1:p2", kind="claude", status="working", session="s2", real="s2")
+    real_sleep = fake.clock.sleep
+    ticks = 0
+
+    def idle_without_a_process(seconds: float) -> None:
+        nonlocal ticks
+        real_sleep(seconds)
+        ticks += 1
+        if ticks == 2:
+            fake.panes["w1:p2"].status = "idle"
+            monkeypatch.setattr(pane_agents, "pane_pid", lambda pane, kind, **_kw: None)
+
+    monkeypatch.setattr(agents_restart.time, "sleep", idle_without_a_process)
+
+    outcomes = agents_restart._wait_and_notify_panes(
+        [("w1:p2", pane_agents.CLAUDE, "1.0.180")], wait_limit=600.0,
+    )
+
+    assert outcomes[0].status == "skipped"
+    assert "行程" in outcomes[0].detail
+    assert fake.typed_lines("w1:p2") == []
+
+
+def test_scheduling_a_claude_reload_says_it_will_reload_not_notify(
+    fake: pane_fake.FakeHerdr,
+) -> None:
+    fake.add("w1:p2", kind="claude", status="working", session="s2", real="s2")
+
+    outcome = agents_restart.reload_plugin_pane("w1:p2", dry_run=True)
+
+    assert "/reload-plugins" in outcome.detail and "通知" not in outcome.detail

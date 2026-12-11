@@ -21,7 +21,7 @@ allowed-tools: Bash(acg autoupdate tidy status), Bash(ai-config autoupdate tidy 
 plugin),然後才用剛裝好的 acg 上傳記憶。所以白天發布的修正,當晚上傳就會用到。這台沒裝的
 工具直接略過;一個失敗不會擋住其他的,也不會擋住上傳。
 
-acg 跟的是哪個管道由 `acg update channel` 決定(每台各自設定):預設 `stable` 只拿測過一週、
+acg 跟的是哪個管道由 `acg update channel` 決定:設定寫進資料 repo 的 `claude/update-channel.json`,`acg push claude` 推上去後每台都跟著同一個管道(每晚排程先更新再同步,所以別台晚一天生效;沒有資料 repo 的機器只存在本機)。預設 `stable` 只拿測過一週、
 升成正式版的版本;`preview` 每個新版一發就拿。新版一律先以預覽版(prerelease)發布，每天由
 GitHub 的排程把放了一週的那版升成正式版，並刪掉最新 20 版以外的 release(標籤保留)。
 

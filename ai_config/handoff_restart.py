@@ -272,9 +272,11 @@ def _relaunch(
 ) -> None:
     """Exit the old binary, start a fresh conversation on the new one, name it, pick up.
 
-    Until pickup runs the thread stays unclaimed, so any failure after the
-    exit resumes the old conversation and reports: the pane is never left a
-    bare shell, and the handoff can be picked up again.
+    Until pickup runs the thread stays unclaimed, so a failure after the exit
+    tries to resume the old conversation (exiting the new binary first only
+    when it is idle with an empty box) and reports what actually happened,
+    with the resume command when the pane needs a person; the handoff can be
+    picked up again either way.
     """
     from . import agents_restart, rc_autostart
 

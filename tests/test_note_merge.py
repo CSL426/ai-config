@@ -478,3 +478,22 @@ def test_a_conflict_copy_is_recognised_whatever_the_host_name(
     copy = note_merge._copy_path(tmp_path, "memory/topics/note.md")
 
     assert note_merge.is_conflict_copy(copy.name), copy.name
+
+
+def test_a_refused_fast_forward_still_reports_what_settle_did(machines, monkeypatch) -> None:
+    """Review 1.0.180: the put-back after a refused pull dropped its result, copies included."""
+    mine, other = machines
+    (other / "claude/settings.json").write_text('{"a": 1}\n', encoding="utf-8")
+    (other / TOPIC).write_text(_insert_row(TABLE, OTHER_ROW), encoding="utf-8")
+    git(other, "commit", "-qam", "both")
+    git(other, "push", "-q", "origin", "main")
+    (mine / "claude/settings.json").write_text('{"b": 2}\n', encoding="utf-8")
+    (mine / TOPIC).write_text(_insert_row(TABLE, MINE_ROW), encoding="utf-8")
+    git(mine, "fetch", "-q")
+    reported: list = []
+    monkeypatch.setattr(note_merge, "report", reported.append)
+
+    assert sync.fast_forward_to_upstream(_behind(mine)) is False
+
+    assert len(reported) == 1
+    assert not reported[0].merged

@@ -86,25 +86,67 @@ def channel_path() -> Path:
     return state_dir() / "update-channel"
 
 
+# 跟著資料 repo 同步:每台機器各設一次,總有一台忘了而停在舊版
+SYNCED_CHANNEL_FILE = Path("claude") / "update-channel.json"
+
+
+def synced_channel_path() -> Path:
+    from .. import paths
+
+    return paths.SCRIPT_DIR / SYNCED_CHANNEL_FILE
+
+
+def _synced_channel() -> str:
+    """The channel the data repository sets; '' when it sets none or cannot be read."""
+    from .. import memory_paths
+
+    path = synced_channel_path()
+    try:
+        memory_paths.assert_plain_path(path, directory=False)
+        if not path.is_file():
+            return ""
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, RuntimeError, ValueError):
+        return ""
+    value = raw.get("channel") if isinstance(raw, dict) else None
+    return value if value in CHANNELS else ""
+
+
+def _local_channel() -> str:
+    try:
+        value = channel_path().read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    return value if value in CHANNELS else ""
+
+
 def update_channel() -> str:
     """Which releases this machine follows: stable (GitHub's latest) or preview (any newest).
 
     New versions are published as prereleases and promoted to latest once
     they have held up, so installs that nobody watches stay on a tested one.
+    The data repository's setting wins; this machine's own is the fallback
+    when it has none. Reading either wrong only means stable, which never
+    moves an install down.
     """
-    try:
-        value = channel_path().read_text(encoding="utf-8").strip()
-    except OSError:
-        return "stable"
-    return value if value in CHANNELS else "stable"
+    return _synced_channel() or _local_channel() or "stable"
 
 
-def set_update_channel(value: str) -> None:
+def set_update_channel(value: str) -> bool:
+    """Save the channel here and, when there is a data repository, there too; True if synced."""
+    from .. import memory_paths, paths
+
     if value not in CHANNELS:
         raise ValueError(f"channel must be one of {', '.join(CHANNELS)}")
     path = channel_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(value + "\n", encoding="utf-8")
+    if not (paths.SCRIPT_DIR / SYNCED_CHANNEL_FILE.parent).is_dir():
+        return False
+    synced = synced_channel_path()
+    memory_paths.assert_plain_path(synced, directory=False)
+    memory_paths._write_text_atomic(synced, json.dumps({"channel": value}) + "\n")
+    return True
 
 
 def _newest_tag_from_api(timeout: int) -> object:
