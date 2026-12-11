@@ -222,6 +222,12 @@ function renderMemoryHealth(info: MemoryInfo): void {
     },
     {
       kind: "warn",
+      heading: "同步時無法自動合併的筆記",
+      hint: "兩台都改了這幾則，合併不了（遠端刪掉或搬走、不是 markdown）。原檔是遠端的版本，這幾份是某台當時的版本；把需要的內容併回原檔後刪掉副本，再執行 acg memory push。",
+      paths: info.conflict_copies ?? [],
+    },
+    {
+      kind: "warn",
       heading: "沒有寫進索引的筆記",
       hint: "索引沒連到它們，下次開新對話不會被讀到。",
       paths: info.index_unlisted ?? [],

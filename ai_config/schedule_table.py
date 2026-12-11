@@ -16,7 +16,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from .memory_paths import memory_dir
+from .memory_paths import is_conflict_copy, memory_dir
 
 TABLE_DIR = "autopush-schedule"
 DEFAULT_HOUR = 4
@@ -78,6 +78,8 @@ def load() -> Table:
     if not root.is_dir():
         return Table(hour, spacing, hosts)
     for path in sorted(root.glob("*.toml")):
+        if is_conflict_copy(path.name):
+            continue  # 同步合併不了時另存的舊認領,不是一台機器
         try:
             raw = tomllib.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):

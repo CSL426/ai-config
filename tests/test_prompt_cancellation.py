@@ -209,4 +209,4 @@ def test_only_a_push_confirmation_suggests_force(
 
     assert console.confirm("Remove these skill copies permanently? [y/N] ", forceable=forceable) is False
     out = capsys.readouterr().out
-    assert "--force" not in out and "No terminal" in out
+    assert "--force" not in out and "沒有終端機" in out and "--yes" not in out

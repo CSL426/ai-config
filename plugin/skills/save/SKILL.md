@@ -19,7 +19,7 @@ allowed-tools: Bash(acg status:*), Bash(ai-config status:*), Bash(acg push:*), B
 
 - push 會停在確認提示。若這個 session 沒有終端機,加 `--yes` 讓它自動同意(舊名 `--force`,auto mode 會把它當成破壞性操作);
   那表示使用者已經在上一步看過內容了。
-- 落後遠端時會被拒絕,要先 `/acg sync`。
+- 推工具設定時落後遠端會被拒絕,要先 `/acg sync`。`acg memory push` 會自己先接上遠端,兩邊都改過的筆記自動合併,合併不了的另存成衝突副本(見 `/acg memory`)。
 - 若它擋下憑證內容,先自己讀被抓到的那一行。值只是佔位詞(`=unused` 這類)就改寫成
   `<unused>` 再推,不需要放行。其他誤判(講規則的字面、說明文字)就跟使用者說明,請使用者
   放行:只推記憶時是 `acg memory push --allow-secret-path <路徑> --yes`,只放行讀過的那份;設定檔沒有這種逐檔放行,要用 `--allow-secrets` 時先確認

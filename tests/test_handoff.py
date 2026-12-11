@@ -1328,3 +1328,12 @@ def test_codex_claim_records_taker_and_protects_from_other_codex(
     rehanded = handoff.write("交接線", "新進度")
     assert rehanded.state == handoff.OPEN
     assert rehanded.author == "019bb8db-4d20-78ec-b186-000000000002"
+
+
+def test_a_conflict_copy_is_not_listed_as_a_thread(notebook: Path) -> None:
+    """Sync saves an unmergeable handoff next to the remote's; it is not a second thread."""
+    note = handoff.write("acg 收尾", "## Next\n- ship\n")
+    copy = note.path.with_name(f"{note.path.stem}.conflict-gpu-20261211.md")
+    copy.write_text(note.path.read_text(encoding="utf-8"), encoding="utf-8")
+
+    assert [found.path for found in handoff.load_all()] == [note.path]

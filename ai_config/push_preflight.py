@@ -9,7 +9,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import herdr, push_review
+from . import herdr, note_merge, push_review
 from .commands.apply import _selected_tools
 from .commands.sync import (
     _git_failure,
@@ -102,6 +102,8 @@ def _push_preflight(
                 f"Data repository has a {operation} in progress; push cancelled."
             )
         return None
+    # 上次同步被打斷而暫存在 .git 裡的筆記,先放回工作區才看得到、推得上去
+    note_merge.recover(SCRIPT_DIR)
 
     status = _run_repo_git("status", "--porcelain=v1", "--untracked-files=all")
     if status.returncode != 0:
@@ -274,7 +276,7 @@ def _push_preflight(
     target = _upstream_commit() if behind and not ahead and selected == [MEMORY_SCOPE] else None
     if target and not _caught_up and _incoming_only_memory(target):
         # 筆記不經 apply,其他機器推了 commit 就讓這台先跟上;以前每次都要人先 pull
-        # 再推(2026-12-10 一則被放行的筆記推了四次)。重疊時 git 拒絕,照舊停下來
+        # 再推(2026-12-10 一則被放行的筆記推了四次)。兩邊都改過的筆記在快轉時合併
         log_info(f"Data repository is {behind} behind its upstream; catching up before the memory push")
         if not fast_forward_to_upstream(behind, target):
             log_info(f"Resolve it with {ENTRYPOINT} pull, then push again")
