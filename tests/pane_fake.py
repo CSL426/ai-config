@@ -21,6 +21,8 @@ RULE = "─" * 20
 _RESUME = re.compile(
     r"(?:^|\s)(?:claude -r (?P<claude>\S+)|codex resume (?P<codex>\S+)|agy --conversation=(?P<agy>\S+))"
 )
+# 不接回、開全新對話的啟動指令(換新版重開用)
+_FRESH = re.compile(r"^(?:\S+=\S+\s+)*(?:command\s+)?(?P<kind>claude|codex|agy)(?P<rc>\s+--rc)?\s*$")
 _ENV = re.compile(r"\b(CODEX_HOME|CODEX_SQLITE_HOME)=('[^']*'|\S+)")
 
 
@@ -81,6 +83,8 @@ class FakeHerdr:
         self.next_pid = 1000
         self.dead: set[int] = set()
         self.resume_status = "idle"
+        self.fresh_starts = True                    # False: a fresh launch never comes up
+        self.fresh_session = "01a25546-2222-7222-82c9-0d01f4b0fffe"
         self.caller = ""
 
     # ── scenario helpers ──────────────────────────────────────
@@ -264,6 +268,19 @@ def next_id(session: str) -> str:
 def default_submit(fake: FakeHerdr, pane: Pane, line: str) -> None:
     """What an Enter does by default: agents run slash commands, shells start agents."""
     if pane.kind is None:
+        fresh = _FRESH.match(line)
+        if fresh and fake.fresh_starts:
+            kind = fresh.group("kind")
+            pane.kind = kind
+            pane.real = fake.fresh_session
+            pane.session = pane.real if kind != "codex" else ""
+            pane.pid = fake._new_pid()
+            pane.status = fake.resume_status
+            pane.name = ""
+            pane.env = {k: v.strip("'") for k, v in _ENV.findall(line)}
+            if kind == "claude" and fresh.group("rc"):
+                pane.bridge = "bridge-fresh"
+            return
         match = _RESUME.search(line)
         if not match:
             pane.recent.append(f"$ {line}")
@@ -345,7 +362,7 @@ def install(monkeypatch, clock: "Clock | None" = None) -> FakeHerdr:
     monkeypatch.setattr(
         pane_agents, "claude_session_record",
         lambda pid, **_kw: next(
-            ({"sessionId": p.real, "bridgeSessionId": p.bridge, "pid": pid}
+            ({"sessionId": p.real, "bridgeSessionId": p.bridge, "pid": pid, "name": p.name}
              for p in fake.panes.values() if p.pid == pid and p.kind == "claude"), {},
         ),
     )

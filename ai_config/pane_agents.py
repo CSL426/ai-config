@@ -149,6 +149,23 @@ class Kind:
             self.resume_argv(session, home=home, sqlite_home=sqlite_home, rc=rc)
         )
 
+    def fresh_command(self, *, home: str = "", sqlite_home: str = "", rc: bool = False) -> str:
+        """Shell-safe command that starts a brand-new conversation of this agent (no resume)."""
+        if self.name == "claude":
+            argv = ["claude", "--rc"] if rc else ["claude"]
+        elif self.name == "codex":
+            argv = []
+            if home:
+                argv.append(f"CODEX_HOME={_validate_env_value('CODEX_HOME', home)}")
+            if sqlite_home:
+                argv.append(f"CODEX_SQLITE_HOME={_validate_env_value('CODEX_SQLITE_HOME', sqlite_home)}")
+            argv += ["command", "codex"]
+        elif self.name == "agy":
+            argv = ["agy"]
+        else:
+            raise ValueError(f"unsupported agent kind: {self.name!r}")
+        return format_shell_command(argv)
+
     def pickup_text(self, thread: str = "") -> str:
         """Text to type into a fresh conversation to claim and resume `thread`."""
         if "\n" in thread or "\r" in thread:

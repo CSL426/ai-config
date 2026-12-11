@@ -600,3 +600,80 @@ def test_switch_account_accepts_a_resumed_codex_that_reports_done(
     agent_helpers.switch_account("w1:pA", home=new.name)
 
     assert pane.kind == "codex" and pane.env.get("CODEX_HOME") == str(new)
+
+
+# ─── pickup on an old binary: relaunch the new one instead of /clear ──
+
+def _stale(monkeypatch: pytest.MonkeyPatch, value: "bool | None") -> None:
+    monkeypatch.setattr(pane_agents, "pane_stale", lambda kind, pid, **_kw: value)
+    monkeypatch.setattr(handoff_restart, "_require_pending", lambda thread: None)
+    from ai_config import rc_autostart
+
+    monkeypatch.setattr(rc_autostart, "enabled", lambda: False)
+
+
+def test_a_stale_claude_is_relaunched_named_and_picks_up(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-11: /clear kept the old binary; the pickup should run on the new one."""
+    _stale(monkeypatch, True)
+    pane = fake.add("w1:p2", kind="claude", real="s1", session="s1", name="acg 下一版")
+
+    handoff_restart.restart("w1:p2", "s1", "")
+
+    lines = fake.typed_lines("w1:p2")
+    assert lines[-4:] == ["/exit", "claude", "/rename acg 下一版", "/acg:pickup"]
+    assert "/clear" not in lines
+    assert pane.real == fake.fresh_session
+
+
+def test_a_stale_codex_is_relaunched_on_its_own_account(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stale(monkeypatch, True)
+    fake.add("w1:p2", kind="codex", real=TA, env={"CODEX_HOME": "/h/.codex-csl"})
+
+    handoff_restart.restart("w1:p2", TA, "線")
+
+    lines = fake.typed_lines("w1:p2")
+    assert "CODEX_HOME=/h/.codex-csl command codex" in lines
+    assert lines[-1] == pane_agents.CODEX.pickup_text("線")
+    assert "/new" not in lines
+
+
+@pytest.mark.parametrize("stale", [False, None])
+def test_a_current_or_unknown_binary_keeps_the_clear(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch, stale: "bool | None",
+) -> None:
+    _stale(monkeypatch, stale)
+    fake.add("w1:p2", kind="claude", real="s1", session="s1", name="n")
+
+    handoff_restart.restart("w1:p2", "s1", "")
+
+    assert fake.typed_lines("w1:p2")[-2:] == ["/clear", "/acg:pickup"]
+
+
+def test_a_stale_claude_without_a_name_keeps_the_clear(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fresh Claude has no name, so a bare pickup could not find its threads."""
+    _stale(monkeypatch, True)
+    fake.add("w1:p2", kind="claude", real="s1", session="s1")
+
+    handoff_restart.restart("w1:p2", "s1", "")
+
+    assert fake.typed_lines("w1:p2")[-2:] == ["/clear", "/acg:pickup"]
+
+
+def test_a_relaunch_that_does_not_come_up_resumes_the_old_conversation(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stale(monkeypatch, True)
+    fake.fresh_starts = False
+    pane = fake.add("w1:p2", kind="claude", real="s1", session="s1", name="n")
+
+    with pytest.raises(handoff_restart.RestartError, match="已接回原本的對話"):
+        handoff_restart.restart("w1:p2", "s1", "")
+
+    assert pane.kind == "claude" and pane.real == "s1"
+    assert "/acg:pickup" not in fake.typed_lines("w1:p2")

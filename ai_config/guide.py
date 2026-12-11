@@ -562,7 +562,15 @@ and its input box holds no draft, types `/clear` (or `/new` for Codex), waits
 for a new session id (herdr `agent_session`, Codex `/status` + `Escape`, or
 Antigravity's presence lock), checks the box again, then types `/acg:pickup`
 for Claude or a plain `acg memory handoff claim` instruction for Codex and
-Antigravity (thread name required for Codex and Antigravity). It refuses
+Antigravity (thread name required for Codex and Antigravity). When the pane
+runs an older binary than the one installed (Linux, where `/proc` shows it),
+`/clear` would keep the old program, so it exits the agent instead, starts a
+fresh conversation on the new binary (Claude with `--rc` when Remote Control
+was on or `agents rc` is enabled; Codex on the same `CODEX_HOME`), restores
+the pane name and, for a thread-less Claude pickup, the session name with
+`/rename`, then picks up; if the new binary does not come up it resumes the old
+conversation and reports, leaving the thread unclaimed. `claude --resume`
+applies an update but keeps the context, so it never replaces this. It refuses
 outside herdr, for unsupported agents, when Codex/Antigravity omits a thread
 name, when Codex's own thread id (`CODEX_THREAD_ID`) or its process (no
 `/proc`, native Windows) cannot be found, and when no thread is waiting; a Codex pane is confirmed with `/status` to still hold that

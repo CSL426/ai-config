@@ -50,7 +50,7 @@ acg memory handoff claim "<工作線名稱>"
 
 如果 `claim` 發現要接的線就是**目前這段對話自己寫的**(使用者還沒清空對話就跑了 pickup):
 
-- 在 herdr 窗格裡（Claude Code、Codex、Antigravity 皆適用）:`claim` 不會認領那條線,而是直接排好背景程序、印出「這一輪結束後會自動清空再接手」（Claude／Antigravity 送 `/clear`，Codex 送 `/new`）。照 `claim` 的輸出轉告使用者(輸入框有草稿時不會動作)就結束這一輪,**不要自己叫使用者手動清空**,也不要再重試 `claim`。
+- 在 herdr 窗格裡（Claude Code、Codex、Antigravity 皆適用）:`claim` 不會認領那條線,而是直接排好背景程序、印出「這一輪結束後會自動清空再接手」（Claude／Antigravity 送 `/clear`，Codex 送 `/new`）。窗格跑的是舊版程式時(Linux 判斷得出來),不只清空,會結束舊程式、用新版開全新的對話(原本開著 Remote Control 就帶 `--rc`),取回名字後再接手;新版起不來就接回原本的對話並回報。照 `claim` 的輸出轉告使用者(輸入框有草稿時不會動作)就結束這一輪,**不要自己叫使用者手動清空**,也不要再重試 `claim`。
 - 不在 herdr 裡:`claim` 會照舊認領並印一句提醒請使用者先清空對話,把這句提醒轉告使用者。
 
 認領會印出那條線的進度,同時把這則交接結案、記下是誰接走的。寫交接的那個舊 Claude Code session
