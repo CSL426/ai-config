@@ -92,13 +92,18 @@ function renderSharedHooks(info: MemoryInfo): void {
   const hooks = info.shared_hooks ?? [];
   const list = $("#shared-hooks-list");
   list.replaceChildren();
-  $("#shared-hooks-hint").textContent = hooks.length
-    ? "apply 時會部署共用 hook，並把通過驗證的 Codex 共用 hook 記為已信任。"
-    : "還沒有。在終端機執行 acg hooks share，把 Claude Code 的 hook 分享給另外兩個工具。";
+  const shareHint = "在終端機執行 acg hooks share，把 Claude Code 的 hook 分享給另外兩個工具。";
+  const own = hooks.some((hook) => !hook.builtin);
+  $("#shared-hooks-hint").textContent = !hooks.length
+    ? `還沒有。${shareHint}`
+    : "apply 時會部署共用 hook，並把通過驗證的 Codex 共用 hook 記為已信任。"
+      + (own ? "" : `還沒有自己分享的；${shareHint}`);
   for (const hook of hooks) {
     const item = document.createElement("li");
     const label = document.createElement("code");
     label.textContent = hook.name;
+    // 內建的開場提醒不能 unshare，跟著記憶的 memory-entry hook 裝上與移除
+    const origin = hook.builtin ? "（acg 內建，跟著記憶開關）" : "";
     const where = [
       `Codex ${hook.codex ? `不會收到（${hook.codex}）` : "✓"}`,
       `Antigravity ${hook.agy ? `不會收到（${hook.agy}）` : "✓"}`,
@@ -106,7 +111,7 @@ function renderSharedHooks(info: MemoryInfo): void {
     if (hook.codex_untrusted.length) {
       where.push(`請在 Codex（${hook.codex_untrusted.join("、")}）用 /hooks 審查`);
     }
-    item.append(label, `：${hook.event}${hook.matcher ? ` [${hook.matcher}]` : ""}；${where.join("；")}`);
+    item.append(label, `${origin}：${hook.event}${hook.matcher ? ` [${hook.matcher}]` : ""}；${where.join("；")}`);
     list.append(item);
   }
 }

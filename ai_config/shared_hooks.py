@@ -178,6 +178,11 @@ def builtin_hooks() -> list[SharedHook]:
     ]
 
 
+def is_builtin(name: str) -> bool:
+    """One of acg's own notices: shown beside the definitions, never unshared."""
+    return name in _BUILTIN
+
+
 def projected_hooks() -> list[SharedHook]:
     """What Codex and Antigravity get: the definitions plus acg's own notices."""
     return load_all() + builtin_hooks()
@@ -528,11 +533,32 @@ def agy_document(existing: dict, hooks: list[SharedHook]) -> dict:
             handlers = [call]
         event = AGY_EVENT_NAMES.get(hook.event, hook.event)
         result[f"{AGY_PREFIX}{hook.name}"] = {"enabled": True, event: handlers}
-    if reached:
+    # 提示 hook 自己注入;只有把內容留到下一步的 hook 才需要 acg-inject
+    if any(hook.event not in AGY_EVENT_NAMES for hook in reached):
         result[AGY_INJECT] = {"enabled": True, "PreInvocation": [{
-            "type": "command", "command": _acg_command(_ADAPTER, "--inject"), "timeout": 10,
+            "type": "command", "command": _inject_command(), "timeout": 10,
         }]}
     return result
+
+
+def _inject_command() -> str:
+    """acg-inject runs before every model step, so it starts acg only when something waits.
+
+    Starting acg costs a few hundred milliseconds, and most steps have
+    nothing to hand over. The folder is worked out when the hook runs, the
+    way _context_dir() does, not fixed at apply: apply's environment need
+    not be Antigravity's. Windows keeps the plain call; which shell
+    Antigravity uses there has not been checked.
+    """
+    call = _acg_command(_ADAPTER, "--inject")
+    if _windows():
+        return call
+    # 沒事時也要讀完 stdin:提早結束的話,Antigravity 寫 payload 可能碰到斷掉的管線
+    return (
+        'd="${XDG_STATE_HOME:-$HOME/.local/state}/acg/agy-hook-context"; '
+        f'for f in "$d"/*.txt; do [ -e "$f" ] && exec {call}; done; '
+        "cat >/dev/null; echo '{}'"
+    )
 
 
 def _snapshot_dir() -> Path:
@@ -904,8 +930,27 @@ def _relay(args: list[str], payload: dict) -> dict:
     return {}
 
 
+# acg-inject 的閘門看不出是哪段對話的提醒:對話在下一步之前就結束,留下的檔案會讓
+# 每段對話的每一步都啟動 acg。正常情況下一步就會接走,放一小時還在就是沒人要了
+_CONTEXT_MAX_AGE = 3600
+
+
+def _prune_context(keep: "Path | None") -> None:
+    import time
+
+    root = _context_dir()
+    now = time.time()
+    for path in root.glob("*.txt") if root.is_dir() else []:
+        try:
+            if path != keep and now - path.lstat().st_mtime > _CONTEXT_MAX_AGE:
+                path.unlink()
+        except OSError:
+            pass
+
+
 def _inject(payload: dict) -> dict:
     conversation = str(payload.get("conversationId", ""))
+    _prune_context(_context_file(conversation) if conversation else None)
     if not conversation:
         return {}
     path = _context_file(conversation)

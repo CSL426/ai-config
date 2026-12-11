@@ -915,7 +915,12 @@ Write the hook for Claude Code: Codex takes the same format and payload
 `hookSpecificOutput.additionalContext`). Antigravity runs it through `acg
 __agy-hook <name>`, which rewrites its payload into that shape and keeps the
 returned context for its next step, since Antigravity cannot take context
-from PostToolUse. Antigravity sends no tool output, so a hook that needs to
+from PostToolUse. One `acg-inject` entry on PreInvocation hands it over; it
+exists only while such a hook reaches Antigravity, and on Linux and macOS it
+is a shell check that starts acg only when some conversation has context
+waiting (context left unclaimed for an hour is dropped), so a step with
+nothing to say costs a few milliseconds instead of an acg start. On Windows
+it still starts acg every step. Antigravity sends no tool output, so a hook that needs to
 know what a command did should fall back on `cwd`. Only `Bash` matchers and
 PostToolUse, SessionStart and UserPromptSubmit reach Antigravity; Codex has no
 `Stop`. Antigravity has no UserPromptSubmit, so it arrives through PreInvocation:
@@ -929,7 +934,9 @@ Antigravity acg's own SessionStart notices as two built-in entries
 start (a failed nightly push, update, agent restart or repo sync, held
 notes, reset coupons) plus an old binary in its own pane, as
 `additionalContext`. Once memory is off, the next `apply` removes them
-(until then `status` shows them pending). Claude-only parts stay with
+(until then `status` shows them pending). `hooks list` and the desktop app
+show them after the definitions, marked built in, with the same per-tool
+and Codex trust status; `hooks unshare` refuses them. Claude-only parts stay with
 Claude: herdr pane naming reads Claude's session record (`handoff name`
 names any pane directly), and the context reminder needs Claude's
 statusLine.

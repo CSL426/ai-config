@@ -63,20 +63,24 @@ def _list() -> int:
 
 
 def _list_shared() -> None:
-    from .. import shared_hooks
+    from .. import hooks, shared_hooks
 
     log_header("Shared hooks(Claude Code 寫一次,同步給 Codex 與 Antigravity)")
     defined, broken = shared_hooks.load_readable()
+    builtin = shared_hooks.builtin_hooks()
     for reason in broken:
         # 壞掉的定義會讓 apply 停下來,不會默默把它從各工具移除
         log_error(f"{reason};修好之前 apply 會停在這裡")
-    if not defined and not broken:
+    if not defined and not broken and not builtin:
         log_info(f"還沒有共用的 hook;分享 Claude Code 的 hook:{ENTRYPOINT} hooks share")
         return
     untrusted = set()
-    for hook in defined:
+    for hook in [*defined, *builtin]:
         matcher = f" [{hook.matcher}]" if hook.matcher else ""
-        print(f"  {hook.name}  {hook.event}{matcher}")
+        tag = ""
+        if shared_hooks.is_builtin(hook.name):
+            tag = f"  (acg 內建,跟著 {hooks.MEMORY_ENTRY.name} hook 裝上與移除)"
+        print(f"  {hook.name}  {hook.event}{matcher}{tag}")
         print(f"      {hook.command}")
         for tool, label in (("codex", "Codex"), ("agy", "Antigravity")):
             reason = hook.unsupported(tool)
@@ -86,8 +90,10 @@ def _list_shared() -> None:
                 home for home in shared_hooks.codex_homes()
                 if (home / "hooks.json").is_file() and not shared_hooks.codex_trusted(home, hook)
             )
-    if defined:
+    if defined or builtin:
         log_info(f"apply 時寫進各工具;改了定義或分享新的之後跑一次 {ENTRYPOINT} apply")
+    if not defined and not broken:
+        log_info(f"還沒有自己分享的 hook;分享 Claude Code 的 hook:{ENTRYPOINT} hooks share")
     for home in sorted(untrusted):
         log_warn(
             f"Codex({home.name})尚無這些 hook 的信任紀錄。"
@@ -177,6 +183,12 @@ def _unshare(name: str) -> int:
     from .. import hooks, shared_hooks
     from ..locking import apply_lock
 
+    if shared_hooks.is_builtin(name):
+        log_error(
+            f"{name} 是 acg 內建的開場提醒,不能取消分享;"
+            f"它跟著 {hooks.MEMORY_ENTRY.name} hook 裝上與移除(記憶啟用時自動裝)"
+        )
+        return 1
     with apply_lock():
         defined, _broken = shared_hooks.load_readable()
         hook = next((h for h in defined if h.name == name), None)
