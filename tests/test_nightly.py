@@ -258,3 +258,25 @@ def test_nightly_tidy_skips_without_proc_instead_of_failing(
     assert step.ok is True
     assert step.warn is False
     assert "這個平台不支援" in step.note
+
+
+def test_the_nightly_run_finds_tools_installed_in_the_users_bin(
+    tmp_path, monkeypatch,
+) -> None:
+    """2026-12-11: systemd's PATH lacks ~/.local/bin, so the nightly run could not find codex or herdr."""
+    import shutil
+
+    from ai_config import nightly
+
+    home = tmp_path / "home"
+    local_bin = home / ".local" / "bin"
+    local_bin.mkdir(parents=True)
+    tool = local_bin / "herdr"
+    tool.write_text("#!/bin/sh\n", encoding="utf-8")
+    tool.chmod(0o755)
+    monkeypatch.setattr(nightly.paths, "HOME", home)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+
+    nightly.ensure_user_paths()
+
+    assert shutil.which("herdr") == str(tool)

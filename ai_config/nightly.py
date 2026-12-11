@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 from . import autopush, paths
 from .subproc import UTF8
@@ -89,8 +90,28 @@ def turn_off(feature: str) -> list:
     return lines
 
 
+def ensure_user_paths() -> None:
+    """Put the user's own bin directories on PATH, as a login shell would.
+
+    systemd and launchd start the nightly run with a bare system PATH, so
+    every tool installed under ~/.local/bin (codex, herdr, claude) was "not
+    found": the Remember snapshot skipped Codex and the herdr update, the
+    session restarts and the plugin refresh did nothing (2026-12-11).
+    """
+    if os.name == "nt":
+        return
+    home = paths.HOME
+    wanted = [home / ".local" / "bin", home / "bin", home / ".cargo" / "bin",
+              Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
+    current = [part for part in os.environ.get("PATH", "").split(os.pathsep) if part]
+    missing = [str(path) for path in wanted if path.is_dir() and str(path) not in current]
+    if missing:
+        os.environ["PATH"] = os.pathsep.join(missing + current)
+
+
 def run(stale_hours: float) -> int:
     """What the timer runs. Both halves always get their turn."""
+    ensure_user_paths()
     code = 0
     if enabled("autoupdate"):
         from . import autoupdate, claude_plugin
