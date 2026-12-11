@@ -410,6 +410,13 @@ codex plugin add acg@acg</textarea>
               <span class="autopush-hint">自動更新完，把還在跑舊版的 Claude、Codex、Antigravity 在原本的 herdr 窗格重開、接回同一段對話。要先開每天自動更新。</span>
             </span>
           </label>
+          <label class="autopush-row" id="remote-control-row">
+            <input type="checkbox" id="remote-control-toggle" />
+            <span class="autopush-text">
+              <span class="autopush-title">herdr 裡的 Claude 自動開 Remote Control</span>
+              <span class="autopush-hint" id="remote-control-hint">herdr 重開機恢復的 Claude 窗格不會帶 --rc，手機 app 就看不到；開了之後新窗格會自動送 /remote-control，重開窗格時也帶 --rc。設定存在資料庫，上傳後其他機器也一樣。</span>
+            </span>
+          </label>
           <p class="package-hint autopush-failure" id="autoupdate-failure" role="status" hidden></p>
           <div class="autopush-slot" id="autoupdate-steps-row" hidden>
             <ul class="keepalive-accounts" id="autoupdate-steps"></ul>

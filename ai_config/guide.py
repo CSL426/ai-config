@@ -459,7 +459,8 @@ detached `pane_driver` job (at most once per pane instance) that waits for the
 turn to finish and the input box to be empty, types `/remote-control`, and
 verifies `remote-control is active` (reporting failures via hook log and herdr
 notification). `{entrypoint} agents restart` also passes `--rc` unconditionally
-for Claude panes while this setting is enabled.
+for Claude panes while this setting is enabled. The desktop app's automation
+page has the same switch, and says when this machine lacks the hook.
 
 ## Keeping other git repositories in step
 

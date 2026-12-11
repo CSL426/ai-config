@@ -50,7 +50,7 @@ acg agents rc enable
 acg agents rc disable
 ```
 
-預設關閉；設定存在資料 repo 的 `claude/remote-control.json`（`remote_control: always`，不改動 Claude 執行中的 `~/.claude.json`），可用 `acg push claude` 同步到其他機器。開啟後：
+預設關閉；設定存在資料 repo 的 `claude/remote-control.json`（`remote_control: always`，不改動 Claude 執行中的 `~/.claude.json`），可用 `acg push claude` 同步到其他機器。桌面 app 的自動化頁也有同一個開關。開啟後：
 
 - Claude 在 herdr 窗格啟動或被 herdr 重開機接回時，若 `~/.claude/sessions/<pid>.json` 沒有 `bridgeSessionId`，`SessionStart` hook（需已裝 `memory-entry` hook）會用背景排程等這一輪結束、輸入框空白後對自己窗格送 `/remote-control`（每個窗格實例最多排一次），並確認畫面出現 `remote-control is active`，沒出現則寫入 hook log 與送出 herdr 通知。
 - `acg agents restart` 重開 Claude 窗格時一律帶 `--rc`（不只原本已有 `bridgeSessionId` 的窗格）。

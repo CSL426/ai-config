@@ -278,3 +278,34 @@ def test_detached_worker_refuses_draft_and_reports_failure(
     assert fake.submitted == []
     assert logged and "草稿" in logged[0][1]
     assert not pane_driver._schedule_path("w1:p9").exists()
+
+
+def test_the_desktop_app_toggles_remote_control(isolated: Path) -> None:
+    from ai_config.gui_api import GuiApi
+    from ai_config.gui_management import _remote_control_state
+
+    api = GuiApi()
+    assert _remote_control_state() == {"enabled": False, "hook": False}
+
+    result = api.set_remote_control(True)
+    assert result["code"] == 0
+    assert rc_autostart.enabled()
+    # 跟 CLI 一樣:沒裝 SessionStart hook 時要說新窗格不會自動開
+    assert "SessionStart" in result["output"]
+    assert _remote_control_state()["enabled"] is True
+
+    assert api.set_remote_control(False)["code"] == 0
+    assert not rc_autostart.enabled()
+    assert api.set_remote_control("yes")["error"] == "INVALID_ARGUMENT"
+    assert not api._lock.locked()
+
+
+def test_the_desktop_app_reports_a_broken_remote_control_file(isolated: Path) -> None:
+    from ai_config.gui_api import GuiApi
+
+    rc_autostart.settings_path().write_text("[]\n", encoding="utf-8")
+
+    result = GuiApi().set_remote_control(True)
+
+    assert result["code"] == 1
+    assert "JSON 物件" in result["output"]

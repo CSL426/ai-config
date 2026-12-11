@@ -114,6 +114,17 @@ def _autoupdate_state() -> dict:
         return {"installed": False, "time": "", "last_run": "", "steps": []}
 
 
+def _remote_control_state() -> dict:
+    """`agents rc`: whether herdr's Claude panes get Remote Control, and whether the hook that does it is here."""
+    from . import hooks, rc_autostart
+
+    try:
+        hook = hooks.installed(hooks.read_settings(), hooks.MEMORY_ENTRY)
+    except (OSError, RuntimeError, ValueError):
+        hook = False
+    return {"enabled": rc_autostart.enabled(), "hook": hook}
+
+
 def _folder_dialog():
     import webview  # pyright: ignore[reportMissingImports]  # optional [gui] extra
 
@@ -363,6 +374,7 @@ class ManagementApi:
                  "autopush": {"installed": False, "last_push": "", "reason": "",
                               "slot": "", "host": "", "others": []},
                  "autoupdate": {"installed": False, "time": "", "last_run": "", "steps": []},
+                 "remote_control": {"enabled": False, "hook": False},
                  "handoff_reminder": None, "remember_hosts": None, "shared_hooks": [],
                  "changed_paths": [], "entries": [], "project": None, "locations": [],
                  "actions": {action: {"allowed": False, "reason": "請先設定資料庫"}
@@ -417,6 +429,7 @@ class ManagementApi:
                     "secret_notes": state.secret_notes,
                     "autopush": _autopush_state(),
                     "autoupdate": _autoupdate_state(),
+                    "remote_control": _remote_control_state(),
                     "keepalive": _keepalive_state(),
                     "handoffs": _handoff_threads(),
                     "handoff_reminder": _handoff_reminder_state(),
@@ -548,6 +561,28 @@ class ManagementApi:
             message = "更新後會重開還在跑舊版的 session" if wanted else "更新後不再重開 session"
             return {**outcome(), "output": message}
         except (OSError, RuntimeError, ValueError) as exc:
+            return failure(exc)
+        finally:
+            self._lock.release()
+
+    def set_remote_control(self, wanted):
+        """`agents rc enable|disable`: herdr's Claude panes open Remote Control by themselves."""
+        if not isinstance(wanted, bool):
+            return outcome(1, "參數不正確", "INVALID_ARGUMENT")
+        if not self._lock.acquire(blocking=False):
+            return outcome(1, "另一個動作正在執行", "BUSY")
+        try:
+            from . import rc_autostart
+
+            rc_autostart.set_enabled(wanted)
+            if not wanted:
+                return {**outcome(), "output": "不再自動開啟 herdr 裡 Claude 的 Remote Control"}
+            lines = ["herdr 裡的 Claude 會自動開啟 Remote Control,重開窗格時也會帶 --rc"]
+            if not _remote_control_state()["hook"]:
+                lines.append("這台還沒裝 Claude 的 SessionStart hook(啟用記憶就會裝),新開的窗格暫時不會自動開")
+            lines.append("要同步到其他機器,記得上傳 claude 設定")
+            return {**outcome(), "output": "\n".join(lines)}
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
             return failure(exc)
         finally:
             self._lock.release()
