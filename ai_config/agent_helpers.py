@@ -246,7 +246,8 @@ def _start_helper(pane: str, terminal: str, kind: str, label: str, initial: str)
             return True
         return None
 
-    timed_out = "timeout waiting for agent startup" in reason.casefold()
+    # herdr 的字樣有 "timeout waiting" 和 "timed out waiting" 兩種:只認一種時,慢一點起來的 Claude 都被當成失敗關掉
+    timed_out = re.search(r"time(?:d)?[ -]?out waiting for agent startup", reason.casefold()) is not None
     check_hooks()
     if code and not timed_out:
         raise HelperError(f"{label} [{pane}] 啟動未確認。{reason}")

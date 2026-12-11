@@ -117,8 +117,10 @@ def test_idle_helpers_exclude_open_handoffs(herdr, monkeypatch):
     assert not any(call[:2] in {("pane", "split"), ("agent", "start")} for call in herdr.calls)
 
 
-def test_timeout_checks_running_agent_and_hooks_never_get_input(herdr):
-    herdr.startup[:] = [1, '{"error":{"message":"timeout waiting for agent startup"}}']
+@pytest.mark.parametrize("wording", ["timeout waiting for agent startup", "timed out waiting for agent startup"])
+def test_timeout_checks_running_agent_and_hooks_never_get_input(herdr, wording):
+    """2026-12-11: herdr said "timed out", the check only knew "timeout", and every Claude spawn was closed."""
+    herdr.startup[:] = [1, f'{{"error":{{"message":"{wording}"}}}}']
     assert "已啟動" in helpers.spawn("codex", prompt="task")
     helpers.close(HELPER)
     herdr.screens[HELPER] = "Hooks need review"
