@@ -134,9 +134,9 @@ def confirm(prompt: str, *, forceable: bool = True, force_hint: bool = False) ->
             # 「Cancelled」看不出是沒人回答,兩台 Windows 的 agent 都卡在這裡
             print()
             if forceable and force_hint:
-                log_warn("No terminal to answer this; re-run with --yes to accept it")
+                log_warn("沒有終端機可以回答這個確認;要接受請加 --yes 重新執行")
             else:
-                log_warn("No terminal to answer this; run it in a terminal to answer")
+                log_warn("沒有終端機可以回答這個確認;請在終端機裡執行再回答")
         return False
     return answer.strip().lower() in {"y", "yes"}
 

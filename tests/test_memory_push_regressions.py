@@ -485,7 +485,9 @@ def test_a_memory_push_without_a_terminal_says_to_add_force(
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
 
     assert push.do_push("memory") == 1
-    assert "re-run with --yes" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    # 前後都是中文,這一句也要是:agent 照著唸給使用者的就是這行
+    assert "沒有終端機" in out and "加 --yes 重新執行" in out and "No terminal" not in out
     assert git(data_repo, "rev-list", "--count", "origin/main..HEAD") == "0"
 
 
