@@ -326,7 +326,8 @@ def test_reload_plugins_without_proc_reloads_claude_and_skips_codex_and_agy(
     assert by_pane["w1:p2"].status == "skipped"
     assert "CODEX_HOME" in by_pane["w1:p2"].detail or "/proc" in by_pane["w1:p2"].detail
     assert by_pane["w1:p2"].kind == "codex"
-    assert by_pane["w1:p3"].status == "skipped" and "/proc" in by_pane["w1:p3"].detail
+    assert by_pane["w1:p3"].status == "skipped"
+    assert "presence lock" in by_pane["w1:p3"].detail or "/proc" in by_pane["w1:p3"].detail
     assert by_pane["w1:p3"].kind == "agy"
     assert fake.typed_lines("w1:p2") == []
     assert fake.typed_lines("w1:p3") == []
