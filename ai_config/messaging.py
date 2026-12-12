@@ -1048,10 +1048,16 @@ def _codex_input_state(
     marker = next(m for m in markers if prompt_line.startswith(m))
     box = [prompt_line[len(marker):]]
     for i in range(start + 1, len(clean_lines)):
-        if _codex_footer_starts(raw_lines, i):
+        # Codex 0.177 起輸入框下緣多一條橫線:那是框線，不是草稿
+        if _codex_footer_starts(raw_lines, i) or _is_rule(clean_lines[i]):
             break
         box.append(clean_lines[i])
     return "draft" if any(part.strip() for part in box) else "empty"
+
+
+def _is_rule(line: str) -> bool:
+    text = line.strip()
+    return len(text) >= 3 and set(text) <= set("─━")
 
 
 def _codex_footer_starts(raw_lines: list[str], i: int) -> bool:
