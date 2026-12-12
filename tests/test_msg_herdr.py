@@ -622,6 +622,16 @@ def test_an_unreadable_status_is_not_taken_for_idle(monkeypatch: pytest.MonkeyPa
     ("codex", "› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  GPT-6.2-Sol default · /tmp/a/\n"
               "  b/work · master · 5h 98% left · weekly 49% left\n  ← for agents\n", True),
     ("codex", "› a · b\n\n  GPT-6.2-Sol default · /tmp/a/\n  b · 5h 98% left\n", False),
+    # Codex 0.177 起輸入框上下各一條橫線(2026-12-13 openVman 窗格實際畫面)
+    ("codex", "\x1b[38;2;128;128;128m" + "─" * 40 + "\x1b[0m\n"
+              "\x1b[1m›\x1b[0m \x1b[0m\x1b[2mAsk Codex to do anything\x1b[0m\n"
+              "\x1b[38;2;128;128;128m" + "─" * 40 + "\x1b[0m\n"
+              "  GPT-6.2-Sol high · Context 100% left · ~/openVman · main · 5h 98% left · weekly 78%\n"
+              "  left\n  ← for agents · ? for shortcuts      ⚠ 1 warning · f2 to view\n", True),
+    ("codex", "─" * 40 + "\n› fix this bug\n" + "─" * 40 + "\n"
+              "  GPT-6.2-Sol high · Context 100% left\n", False),
+    ("codex", "─" * 40 + "\n› first line\n  second line\n" + "─" * 40 + "\n"
+              "  GPT-6.2-Sol high · Context 100% left\n", False),
 ])
 def test_input_empty_across_claude_codex_and_agy(tool: str, screen: str, expected: bool) -> None:
     assert messaging.input_empty(screen, tool) is expected
