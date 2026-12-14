@@ -22,7 +22,7 @@ def test_status_lines() -> None:
     assert parse_usage("codex", "GPT-6.2-Sol high · Context\n93% left · /tmp/w…") == Usage(93, None, None)
     assert parse_usage("agy", "1% left\n░▓▓▓▓▓▓▓▓▓ 94% left") == Usage(94, None, None)
     assert parse_usage("codex", CODEX + "\nother" * 8) is None
-    assert parse_usage("codex", "weekly 0% left") == Usage(None, None, 100)
+    assert parse_usage("codex", "Context 90% left · weekly 0% left") == Usage(90, None, 100)
 
 
 @pytest.mark.parametrize(("value", "color"), [(14, "r"), (15, "y"), (29, "y"), (30, "g")])
@@ -43,12 +43,14 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> dict:
     def run(argv, **kwargs):
         state["calls"].append((argv, kwargs))
         _, kind, action, *_ = argv
+        if state.get("fail") == (kind, action):
+            return subprocess.CompletedProcess(argv, 1, "{}", "failed")
         if action == "read":
             output = state["screen"]
         elif action == "list" and kind == "agent":
-            output = json.dumps({"result": {"agents": [{
+            output = json.dumps({"result": {"agents": state.get("agents", [{
                 "agent": "codex", "pane_id": "w3:p4", "agent_status": "working", "cwd": str(Path.cwd()),
-            }]}})
+            }])}})
         elif action == "list" and kind == "session":
             output = json.dumps({"sessions": [{"default": True, "socket_path": "fake.sock"}]})
         elif action == "get":
@@ -101,7 +103,7 @@ def test_codex_resolution_and_length(fake, monkeypatch, tmp_path, field):
     monkeypatch.setattr(pane_agents, "resolve_codex_pane", resolve)
     fake.update(title="標" * 90, name="名" * 90)
     invoke(monkeypatch, tool="codex", raw=json.dumps({"session_id": "old", field: "id", "cwd": str(tmp_path)}))
-    resolve.assert_called_once_with("id", fallback_pane="w1:p2", cwd=tmp_path)
+    resolve.assert_called_once_with("id", fallback_pane="w1:p2", cwd=tmp_path, require_unique=True)
     [report] = reports(fake)
     assert report[3] == "w2:p5"
     assert report[7] == "t_g=Lab " + "標" * 76
@@ -145,7 +147,7 @@ def test_dispatch_includes_nested_lookups(fake, monkeypatch):
     monkeypatch.delenv("HERDR_SOCKET_PATH")
     monkeypatch.delenv("HERDR_SESSION", raising=False)
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"thread_id": "id", "cwd": str(Path.cwd())})))
-    fake.update(label="ALICE", screen="weekly 20% left")
+    fake.update(label="ALICE", screen="Context 90% left · weekly 20% left")
     assert main(["__agent-sidebar", "codex"], lambda: pytest.fail("unexpected usage")) == 0
     [report] = reports(fake)
     assert report[3] == "w3:p4"
@@ -164,3 +166,67 @@ def test_machine_label(monkeypatch):
     assert sidebar.machine_label() == "Local"
     monkeypatch.setenv("HERDR_MACHINE_LABEL", "Override")
     assert sidebar.machine_label() == "Override"
+
+
+@pytest.mark.parametrize("thread", ["", "  "])
+def test_missing_thread_never_uses_daemon_pane(fake, monkeypatch, thread):
+    invoke(monkeypatch, tool="codex", raw=json.dumps({"thread_id": thread}))
+    assert fake["calls"] == []
+
+
+@pytest.mark.parametrize("other", ["working", "idle", None])
+def test_start_does_not_guess_between_matching_panes(fake, monkeypatch, other):
+    fake["agents"] = [
+        {"agent": "codex", "pane_id": "w3:p1", "agent_status": "idle", "cwd": str(Path.cwd())},
+    ]
+    if other:
+        fake["agents"].append(dict(fake["agents"][0], pane_id="w3:p2", agent_status=other))
+    monkeypatch.setenv("HERDR_PANE_ID", "w3:p2")
+    invoke(monkeypatch, tool="codex", raw=json.dumps({
+        "hook_event_name": "SessionStart", "thread_id": "abc", "cwd": str(Path.cwd()),
+    }))
+    assert [r[3] for r in reports(fake)] == ([] if other else ["w3:p1"])
+
+
+def test_throttle_precedes_agent_and_socket_queries(fake, monkeypatch):
+    monkeypatch.delenv("HERDR_SOCKET_PATH")
+    monkeypatch.delenv("HERDR_SESSION", raising=False)
+    invoke(monkeypatch, tool="codex", raw='{"thread_id":"abc"}')
+    assert len(reports(fake)) == 1
+    fake["calls"].clear()
+    invoke(monkeypatch, tool="codex", raw='{"thread_id":"abc"}', now=111)
+    assert fake["calls"] == []
+
+
+@pytest.mark.parametrize("fail", [("pane", "get"), ("agent", "get"), None, ("pane", "report-metadata")])
+def test_failed_refresh_can_retry_immediately(fake, monkeypatch, fail):
+    fake.update(fail=fail, screen=CODEX if fail else "   ")
+    invoke(monkeypatch)
+    if fail != ("pane", "report-metadata"):
+        assert not reports(fake)
+    fake.update(fail=None, screen=CODEX)
+    fake["calls"].clear()
+    invoke(monkeypatch, now=101)
+    assert len(reports(fake)) == 1
+
+
+def test_slow_commands_share_a_deadline(fake, monkeypatch):
+    monkeypatch.setattr(pane_driver.time, "monotonic", lambda: len(fake["calls"]) * 4.0)
+    invoke(monkeypatch)
+    assert not reports(fake)
+    assert all(i * 4 + kwargs["timeout"] < 10 for i, (_, kwargs) in enumerate(fake["calls"]))
+
+
+@pytest.mark.parametrize(("tool", "text", "expected"), [
+    ("agy", "░▓ 94.5% left", Usage(94, None, None)),
+    ("codex", "Context 93\n% left · 5h 12.5% left", Usage(93, 88, None)),
+    ("codex", CODEX + "\n  " * 10, Usage(64, 64, 10)),
+    ("codex", "example 5h 1% left\nContext 98% left", Usage(98, None, None)),
+    ("codex", "Context 98% left\nexample weekly 1% left", Usage(98, None, None)),
+    ("codex", "example 5h 1% left", None),
+    ("codex", "weekly 20% left", None),
+    ("codex", "Context notes\nconversation\n" + CODEX, Usage(64, 64, 10)),
+    ("codex", "Context 90% left ·\n5h 34% left · weekly 93% left", Usage(90, 66, 7)),
+])
+def test_status_boundaries(tool, text, expected):
+    assert parse_usage(tool, text) == expected

@@ -1019,3 +1019,40 @@ def test_an_old_codex_gets_no_sidebar_model_hook(world: Path, monkeypatch: pytes
 
     names = {hook.name for hook in shared_hooks.builtin_hooks()}
     assert "acg-sidebar-codex-model" not in names and "acg-sidebar-codex-start" in names
+
+
+def test_reserved_name_error_lists_every_sidebar_hook(world: Path) -> None:
+    with pytest.raises(ValueError) as error:
+        shared_hooks.definition_path("inject")
+    for name in shared_hooks._SIDEBAR:
+        assert name in str(error.value)
+
+
+def test_sidebar_adapter_runs_again_on_later_steps(world: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+    name = "acg-sidebar-agy-prompt"
+    snapshot = {"event": "UserPromptSubmit", "command": "fake", "timeout": 10}
+    monkeypatch.setattr(shared_hooks, "_load_snapshot", lambda args: (name, snapshot))
+
+    def run(*args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess([], 0, "", "")
+
+    monkeypatch.setattr(shared_hooks, "_run_snapshot", run)
+    for step in range(2):
+        shared_hooks._relay([name], {"conversationId": "c1", "invocationNum": step, "lastUserInput": "hi"})
+    assert len(calls) == 2
+
+
+def test_windows_snapshot_hides_console(world: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    flags = []
+    monkeypatch.setattr(shared_hooks, "_windows", lambda: True)
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+
+    def run(*args, **kwargs):
+        flags.append(kwargs.get("creationflags"))
+        return subprocess.CompletedProcess([], 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    shared_hooks._run_snapshot("acg-sidebar-agy-start", {"command": "fake"}, "{}", None)
+    assert flags == [0x08000000]

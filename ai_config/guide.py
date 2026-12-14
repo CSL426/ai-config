@@ -840,9 +840,13 @@ pane it cannot find, goes to the hook log and a herdr notification. It is
 installed only where Codex knows the event (0.177 or later).
 
 When herdr is available, `apply` installs the built-in sidebar hooks for
-Codex (`SessionStart`, `PostModelRequest`) and Antigravity (`SessionStart`,
-`UserPromptSubmit` mapped to `PreInvocation`). They read the pane at most
-once every 15 seconds and show the worst color across the visible values.
+Codex (`SessionStart`, plus `PostModelRequest` on 0.177 or later) and
+Antigravity (`SessionStart`, `UserPromptSubmit` mapped to `PreInvocation`).
+Codex needs a thread ID and a single matching pane. Only quota values on
+the context status line count. Antigravity can refresh on later steps of
+the same prompt. A successful report pauses updates for that pane for
+15 seconds. An empty screen or failed lookup can retry on the next event.
+The sidebar shows the worst color across the visible values.
 Remaining context below 30% turns yellow and below 15% turns red. Codex
 five-hour or weekly usage above 70% turns yellow and above 90% turns red.
 Otherwise the sidebar stays green. Without herdr no sidebar hook is installed.

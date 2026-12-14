@@ -27,8 +27,10 @@ allowed-tools: Bash(acg hooks:*), Bash(ai-config hooks:*), Bash(acg apply:*), Ba
   一樣標成內建、不能取這個名字當定義。
 - 找得到 herdr 時，`apply` 才裝內建的 `acg-sidebar-codex-start`、`acg-sidebar-codex-model`
   和 `acg-sidebar-agy-start`、`acg-sidebar-agy-prompt`。兩者在 `SessionStart` 更新側欄，
-  Codex 另在 `PostModelRequest`、agy 另在 `UserPromptSubmit`（轉成 `PreInvocation`）更新。
-  同一窗格每 15 秒最多一次。context 剩餘低於 30% 黃、低於 15% 紅，Codex 五小時或週用量
+  Codex 0.177 以上另在 `PostModelRequest` 更新，須有對話 ID 且只有一個符合的窗格，
+  只採計 context 狀態列的用量。agy 的 `UserPromptSubmit` 轉成 `PreInvocation`，後續步驟也會更新。
+  同一窗格成功回報後暫停 15 秒，畫面空白或查詢失敗可在下一事件重試。
+  context 剩餘低於 30% 黃、低於 15% 紅，Codex 五小時或週用量
   超過 70% 黃、超過 90% 紅，取最嚴重的顏色，其餘為綠。這些名稱保留，不能 `unshare`。
 
 ## 分享

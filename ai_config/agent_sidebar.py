@@ -50,23 +50,39 @@ class Usage(NamedTuple):
         return "g"
 
 
+_LEFT = r"(\d+)(?:\.\d+)?\s*%\s+left\b"
+
+
 def parse_usage(tool: str, screen: str) -> Usage | None:
-    text = " ".join(screen.splitlines()[-8:])
-
-    def last(prefix: str) -> int | None:
-        matches = re.findall(rf"\b{prefix}(\d+)%\s+left\b", text)
-        return int(matches[-1]) if matches else None
-
+    lines = [line.strip() for line in screen.splitlines() if line.strip()][-8:]
     if tool == "agy":
-        left = last("")
-        return Usage(left, None, None) if left is not None else None
-    context = last(r"Context\s+")
-    five = last(r"5h\s+")
-    weekly = last(r"weekly\s+")
-    if context is None and five is None and weekly is None:
+        matches = re.findall(r"\b" + _LEFT, " ".join(lines))
+        return Usage(int(matches[-1]), None, None) if matches else None
+
+    # A conversation can quote quota numbers. Start at the last context field
+    # and join only wrapped fields or continuations separated by a status dot.
+    for index in reversed(range(len(lines))):
+        if match := re.search(r"\bContext\b", lines[index]):
+            text = lines[index][match.start():]
+            break
+    else:
         return None
-    return Usage(context, 100 - five if five is not None else None,
-                 100 - weekly if weekly is not None else None)
+    for line in lines[index + 1:]:
+        if not (
+            line.startswith("·") or text.endswith("·")
+            or re.search(r"\b(?:Context|5h|weekly)(?:\s+\d+(?:\.\d+)?\s*%?)?$", text)
+        ):
+            break
+        text += " " + line
+    context = re.match(r"Context\s+" + _LEFT, text)
+    if not context:
+        return None
+
+    def used(field: str) -> int | None:
+        match = re.search(rf"\b{field}\s+" + _LEFT, text)
+        return 100 - int(match[1]) if match else None
+
+    return Usage(int(context[1]), used("5h"), used("weekly"))
 
 
 def machine_label() -> str:
@@ -79,53 +95,73 @@ def machine_label() -> str:
     return _HOST_LABELS.get(hashlib.sha256(host.encode()).hexdigest(), host)
 
 
-def _claim(pane: str, now: float) -> bool:
-    path = autoupdate.state_dir() / f"agent-sidebar-{pane_driver.pane_key(pane)}"
-    # SessionStart and the first model request can overlap.
-    with exclusive_lock(f"{path.name}.lock") as acquired:
-        if not acquired:
-            return False
-        path.parent.mkdir(parents=True, exist_ok=True)
-        assert_safe_write_target(path)
-        with contextlib.suppress(FileNotFoundError, ValueError):
-            if 0 <= now - float(path.read_text(encoding="utf-8")) < 15:
-                return False
-        path.write_text(str(now), encoding="utf-8")
-        return True
+def _recent(path: Path, now: float) -> bool:
+    assert_safe_write_target(path)
+    with contextlib.suppress(FileNotFoundError, ValueError):
+        return 0 <= now - float(path.read_text(encoding="utf-8")) < 15
+    return False
 
 
-def _report(tool: str, pane: str, cwd: Path, color: str) -> None:
-    info = (pane_driver.call("pane", "get", pane) or {}).get("result", {}).get("pane") or {}
-    agent = (pane_driver.call("agent", "get", pane) or {}).get("result", {}).get("agent") or {}
+def _report(tool: str, pane: str, color: str) -> bool:
+    info = (pane_driver.call("pane", "get", pane) or {}).get("result", {}).get("pane")
+    if not isinstance(info, dict) or not info:
+        return False
+    agent = (pane_driver.call("agent", "get", pane) or {}).get("result", {}).get("agent")
+    if not isinstance(agent, dict) or not agent:
+        return False
     name = (agent.get("name") or "").strip() or tool
     label = (info.get("label") or "").strip()
     if label and label.casefold() != name.casefold():
         name = f"{name} · {label}"
     title = (info.get("terminal_title_stripped") or "").strip()
     if not title or title.lower().endswith(".exe") or re.match(r"^\S+@\S+:", title):
-        title = name or cwd.name
+        title = name
     title = f"{machine_label()} {title}"
     args = ["pane", "report-metadata", pane, "--source", "acg-sidebar",
             "--token", f"t_{color}={title[:80]}", "--token", f"n_{color}={name[:80]}"]
     for other in "gyr":
         if other != color:
             args.extend(["--clear-token", f"t_{other}", "--clear-token", f"n_{other}"])
-    pane_driver.run(*args, "--clear-token", "ctx")
+    code, _, _ = pane_driver.run(*args, "--clear-token", "ctx")
+    return code == 0
 
 
 def _refresh(tool: str, payload: dict, now: float) -> None:
     pane = os.environ.get("HERDR_PANE_ID", "").strip()
-    cwd = Path(payload.get("cwd") or ".")
-    if tool == "codex":
-        thread = payload.get("thread_id") or payload.get("session_id") or ""
-        pane = pane_agents.resolve_codex_pane(
-            thread, fallback_pane=pane, cwd=cwd if cwd.is_absolute() else None,
-        )
-    if not pane or not _claim(pane, now):
+    thread = (payload.get("thread_id") or payload.get("session_id") or "").strip() if tool == "codex" else ""
+    identity = thread if tool == "codex" else pane
+    if not identity:
         return
-    code, screen, _ = pane_driver.run("pane", "read", pane)
-    if code == 0 and (usage := parse_usage(tool, screen)):
-        _report(tool, pane, cwd, usage.color())
+
+    # Neither resolving the Codex pane nor discovering the default socket is free.
+    # The early check only skips work and never chooses the pane to write to.
+    state = autoupdate.state_dir()
+    server = os.environ.get("HERDR_SOCKET_PATH") or os.environ.get("HERDR_SESSION", "")
+    key = hashlib.sha256(f"{server}\0{tool}\0{identity}".encode()).hexdigest()
+    early = state / f"agent-sidebar-event-{key}"
+    if _recent(early, now):
+        return
+    if tool == "codex":
+        cwd = Path(payload.get("cwd") or ".")
+        pane = pane_agents.resolve_codex_pane(
+            thread, fallback_pane=pane, cwd=cwd if cwd.is_absolute() else None, require_unique=True,
+        )
+    if not pane:
+        return
+    path = state / f"agent-sidebar-{pane_driver.pane_key(pane)}"
+    # Keep concurrent events out until the report succeeds. A blank startup
+    # screen or failed lookup must not delay the first useful refresh.
+    with exclusive_lock(f"{path.name}.lock") as acquired:
+        if not acquired or _recent(path, now):
+            return
+        code, screen, _ = pane_driver.run("pane", "read", pane)
+        if code != 0 or not (usage := parse_usage(tool, screen)):
+            return
+        if _report(tool, pane, usage.color()):
+            state.mkdir(parents=True, exist_ok=True)
+            for stamp in (path, early):
+                assert_safe_write_target(stamp)
+                stamp.write_text(str(now), encoding="utf-8")
 
 
 def run_hook(args: list[str], *, now: float | None = None) -> int:

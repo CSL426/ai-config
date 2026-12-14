@@ -271,7 +271,7 @@ def load_readable() -> "tuple[list[SharedHook], list[str]]":
 
 def definition_path(name: str) -> Path:
     if not valid_name(name) or is_builtin(name):
-        reserved = ", ".join(sorted({*_RESERVED, *_BUILTIN, _QUOTA}))
+        reserved = ", ".join(sorted({*_RESERVED, *_BUILTIN, _QUOTA, *_SIDEBAR}))
         raise ValueError(f"名稱只能用小寫英數與 . _ -,且不能是 {reserved}:{name}")
     path = definitions_dir() / f"{name}.json"
     memory_paths.assert_plain_path(path, directory=False)
@@ -872,6 +872,7 @@ def _run_snapshot(
         done = subprocess.run(
             _shell(snapshot["command"]), input=stdin, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=timeout, check=False, cwd=cwd or None,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if _windows() else 0,
         )
     except subprocess.TimeoutExpired:
         _log(name, f"timed out after {timeout}s")
@@ -986,7 +987,8 @@ def _relay(args: list[str], payload: dict) -> dict:
     if loaded is None:
         return {}
     name, snapshot = loaded
-    if snapshot["event"] in AGY_EVENT_NAMES:
+    # Sidebar metadata can change between steps. Only cache prompt text for injection.
+    if snapshot["event"] in AGY_EVENT_NAMES and not is_sidebar(name):
         return _prompt_reply(name, snapshot, payload)
     converted = claude_payload(payload, snapshot["event"])
     # 跑的是 apply 當時定案的指令,跟 Claude Code、Codex 拿到的那份一樣

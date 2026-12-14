@@ -95,28 +95,31 @@ class PaneNotReady(PaneError):
 # ─── the herdr executor ───────────────────────────────────────
 
 
-_hook_binary: ContextVar[str] = ContextVar("herdr_hook_binary", default="")
+_hook: ContextVar[tuple[str, float] | None] = ContextVar("herdr_hook", default=None)
 
 
 @contextlib.contextmanager
 def hook_session(binary: str) -> Iterator[None]:
     """Keep nested pane and socket lookups on the same binary and hook deadline."""
-    token = _hook_binary.set(binary)
+    # Leave two seconds of the ten-second hook for process startup and cleanup.
+    token = _hook.set((binary, time.monotonic() + 8))
     try:
         yield
     finally:
-        _hook_binary.reset(token)
+        _hook.reset(token)
 
 
 def run(
     *args: str, timeout: float = 30.0, machine: str = "", socket_path: str = "",
 ) -> "tuple[int, str, str]":
     """Run one herdr command: (exit code, stdout, stderr); code -1 when it never answered."""
-    hook = _hook_binary.get()
-    binary = hook or shutil.which("herdr")
+    hook = _hook.get()
+    binary = hook[0] if hook else shutil.which("herdr")
     flags = 0
     if hook:
-        timeout = min(timeout, 5.0)
+        timeout = min(timeout, 5.0, hook[1] - time.monotonic())
+        if timeout <= 0:
+            return -1, "", "hook deadline exceeded"
         if sys.platform == "win32":
             flags = subprocess.CREATE_NO_WINDOW
     if binary is None:
@@ -152,6 +155,8 @@ def call(
 ) -> "dict | None":
     """herdr's JSON answer (result or error); None when herdr is missing or did not answer."""
     _code, out, err = run(*args, timeout=timeout, machine=machine, socket_path=socket_path)
+    if _hook.get() and _code != 0:
+        return None
     return _json(out, err)
 
 
