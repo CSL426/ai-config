@@ -173,8 +173,16 @@ def _commit_and_push(
         _git_failure("Committing configuration", commit)
         return 1
 
-    head = _run_repo_git("rev-parse", "HEAD")
-    committed_tree = _run_repo_git("rev-parse", "HEAD^{tree}")
+    head = _run_repo_git("rev-parse", "--verify", "HEAD")
+    pinned = (head.stdout or "").strip() if head.returncode == 0 else ""
+    # 樹與父提交都從同一個 SHA 讀:分開讀 HEAD,中間換過 commit 就驗到別的樹
+    committed_tree = _run_repo_git("rev-parse", f"{pinned or 'HEAD'}^{{tree}}")
+    if pinned and not initial_gdrive_commit:
+        above = _run_repo_git("rev-parse", "--verify", f"{pinned}^")
+        if above.returncode != 0 or above.stdout.strip() != parent.stdout.strip():
+            # 推送期間別的寫入者提交了:它的 commit 沒掃描過，整串都不推，也不動它
+            log_error("Another commit landed while pushing; nothing was pushed. Run the push again.")
+            return 1
     if (
         head.returncode != 0
         or committed_tree.returncode != 0

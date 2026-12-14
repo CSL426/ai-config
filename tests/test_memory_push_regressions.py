@@ -1554,3 +1554,51 @@ def test_a_blank_line_does_not_hide_a_deeper_continuation() -> None:
 
     reviewed = safety.reviewed_keys_of([b"password: !!str |\n"])
     assert safety.carries_unreviewed_secret(b"password: !!str |\n\n  Fixture9Real\n", reviewed)
+
+
+def test_a_comment_does_not_hide_a_deeper_continuation() -> None:
+    """Fifth review 1.0.181: a comment line between the key and the indented value."""
+    from ai_config import safety
+
+    reviewed = safety.reviewed_keys_of([b"password: !!str\n"])
+    assert safety.carries_unreviewed_secret(b"password: !!str\n# comment\n  Fixture9Real\n", reviewed)
+
+
+def test_a_commit_landing_between_commit_and_check_is_not_pushed(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fifth review 1.0.181: a secret commit before HEAD was read, a fixing one before its tree was."""
+    from ai_config import push_publish
+
+    tracked_memory(data_repo)
+    (data_repo / "memory/note.md").write_text("clean\n", encoding="utf-8")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    real = push_publish._run_repo_git
+    state = {"committed": False, "step": 0}
+    other = data_repo / "memory/other.md"
+
+    def writer(*args, **kwargs):
+        if args[:1] == ("commit",):
+            reply = real(*args, **kwargs)
+            state["committed"] = True
+            return reply
+        if state["committed"] and args[:1] == ("rev-parse",) and state["step"] < 2:
+            state["step"] += 1
+            if state["step"] == 1:  # 讀 SHA 之前:另一個寫入者提交假密碼
+                other.write_text(_token_line(), encoding="utf-8")
+                git(data_repo, "add", "memory/other.md")
+                git(data_repo, "commit", "-qm", "secret")
+                return real(*args, **kwargs)
+            # 讀樹之前：再提交一個把它刪掉的 commit,讓樹看起來跟審過的一樣
+            git(data_repo, "rm", "-q", "memory/other.md")
+            git(data_repo, "commit", "-qm", "fix")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(push_publish, "_run_repo_git", writer)
+    push.do_push("memory")
+
+    remote = subprocess.run(
+        ["git", "-C", str(data_repo), "log", "--format=%s", "origin/main"],
+        capture_output=True, text=True, check=False,
+    ).stdout
+    assert "secret" not in remote.split()

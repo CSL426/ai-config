@@ -364,9 +364,13 @@ def _continues(view: bytes, line: bytes, line_end: int) -> bool:
     to start a value on this line and carry it on the next; recognizing each
     one missed the next one (third review, 1.0.181), so any deeper line counts.
     """
-    # 空行之後再縮排的也是同一個值(YAML 區塊可以夾空行)
+    # 空行與註解之後再縮排的也是同一個值(YAML 區塊可以夾空行、註解)
     following = next(
-        (row.rstrip(b"\r") for row in view[line_end + 1:].split(b"\n") if row.strip()), b"",
+        (
+            row.rstrip(b"\r") for row in view[line_end + 1:].split(b"\n")
+            if row.strip() and not row.lstrip().startswith(b"#")
+        ),
+        b"",
     )
     if not following:
         return False
