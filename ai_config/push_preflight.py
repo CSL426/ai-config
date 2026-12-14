@@ -4,6 +4,7 @@ Scope, working tree, upstream position, credential files and credential
 content: everything that decides whether a push may go ahead at all.
 """
 
+import hashlib
 import os
 import subprocess
 from dataclasses import dataclass
@@ -33,7 +34,7 @@ from .safety import carries_unreviewed_secret, is_reparse_point, reviewed_keys
 
 _ALLOW_SECRET_PATHS = False
 # 看過、確定是誤判的那幾份:只放行它們,同一次推送裡其他被判定的照樣處理
-_ALLOWED_SECRET_PATHS: "frozenset[str]" = frozenset()
+_ALLOWED_SECRET_PATHS: dict[str, frozenset[bytes]] = {}
 # 這次推送實際送出的 commit:放行記錄只從這一版讀，別的 clone 之後推的版本沒人看過
 _PUSHED_SHA = ""
 
@@ -471,6 +472,9 @@ def _staged_secret_paths() -> "list[str] | None":
             )
             _git_failure("Scanning staged content", text_result)
             return None
+        if path in _ALLOWED_SECRET_PATHS and not _matches_review(path, result.stdout):
+            log_error(f"Reviewed note changed before staging: {path}; push cancelled.")
+            return None
         if _held(path, result.stdout, reviewed):
             matches.append(path)
     return matches
@@ -552,7 +556,6 @@ def _ahead_changed_paths(commits: list[str]) -> "list[str] | None":
 
 
 def _ahead_secret_paths(commits: list[str]) -> "list[str] | None":
-    global _ALLOWED_SECRET_PATHS
     reviewed = reviewed_keys(SCRIPT_DIR)
     matches: set[str] = set()
     stale: set[str] = set()
@@ -582,14 +585,17 @@ def _ahead_secret_paths(commits: list[str]) -> "list[str] | None":
                 return None
             if _held(path, result.stdout, reviewed):
                 matches.add(path)
-                if path in _ALLOWED_SECRET_PATHS and not _is_worktree_copy(path, commit, result.stdout):
+                if path in _ALLOWED_SECRET_PATHS and (
+                    not _matches_review(path, result.stdout)
+                    or not _is_worktree_copy(path, commit, result.stdout)
+                ):
                     stale.add(path)
     if stale:
         # 放行的是讀過的那一版(工作區的檔案);還沒推出去的舊 commit 裡別的版本沒人看過
         log_warn("A reviewed note has older, unreviewed versions in unpushed commits; not waived:")
         for path in sorted(stale):
             print(f"  {path}")
-        _ALLOWED_SECRET_PATHS = _ALLOWED_SECRET_PATHS - stale
+            del _ALLOWED_SECRET_PATHS[path]
     return sorted(matches)
 
 
@@ -899,7 +905,11 @@ def _validate_staged_push(
     return True
 
 
-def _place_reviewed(paths: "frozenset[str]") -> "frozenset[str] | None":
+def _matches_review(path: str, blob: bytes) -> bool:
+    return hashlib.sha256(blob).digest() in _ALLOWED_SECRET_PATHS[path]
+
+
+def _place_reviewed(paths: "frozenset[str]") -> "dict[str, frozenset[bytes]] | None":
     """Spell each --allow-secret-path as the check names notes: memory/... in the data repository.
 
     The hint names notes that way, but people copy the path they can open,
@@ -908,7 +918,7 @@ def _place_reviewed(paths: "frozenset[str]") -> "frozenset[str] | None":
     waiver skips a credential check, so a path it cannot place stops the push.
     """
     repo = Path(os.path.realpath(SCRIPT_DIR))
-    placed: set[str] = set()
+    placed: dict[str, frozenset[bytes]] = {}
     for raw in sorted(paths):
         text = os.path.expanduser(raw)
         if WINDOWS_MODE:
@@ -940,8 +950,18 @@ def _place_reviewed(paths: "frozenset[str]") -> "frozenset[str] | None":
             # 0 是被忽略(不會同步,不必放行);其他是 git 答不出來,寧可停下
             log_error(f"--allow-secret-path {raw}: not a note that syncs; push cancelled.")
             return None
-        placed.add(relative)
-    return frozenset(placed)
+        # Pin the note before fetch, automatic merging or a journal writer can
+        # change it. Git may store a CRLF checkout as LF in the index.
+        try:
+            content = candidate.read_bytes()
+        except OSError as exc:
+            log_error(f"Cannot read reviewed note {relative}: {exc}")
+            return None
+        placed[relative] = frozenset(
+            hashlib.sha256(version).digest()
+            for version in (content, content.replace(b"\r\n", b"\n"))
+        )
+    return placed
 
 
 def remember_reviewed_lines(paths: "frozenset[str]") -> None:

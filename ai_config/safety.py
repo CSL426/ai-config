@@ -298,7 +298,12 @@ def _line_key(line: bytes) -> str:
 
 
 def _note_view(data: bytes) -> bytes:
-    return _SHELL_DEFAULT.sub(b"``", data)
+    def mask_default(match: re.Match[bytes]) -> bytes:
+        # The default is public, but the variable name can itself contain a token.
+        name = match.group()[1:].partition(b":")[0]
+        return match.group() if SECRET_PATTERN.search(name) else b"``"
+
+    return _SHELL_DEFAULT.sub(mask_default, data)
 
 
 def reviewed_keys_of(contents: "list[bytes]") -> "frozenset[str]":
@@ -329,6 +334,9 @@ def _value_on_line(rest: bytes) -> bool:
     """Whether the text after a key on its own line is the value itself, not a pointer to the next line."""
     # Quoted values can continue at column zero, including TOML multiline strings.
     value = rest.strip(b" \t\r")
+    # YAML aliases refer to an anchor whose value is outside the reviewed line.
+    if b"*" in value:
+        return False
     quote = value[:1]
     if quote in (b'"', b"'") and (
         value.startswith(quote * 3) or not value.endswith(quote) or value.endswith(b"\\" + quote)

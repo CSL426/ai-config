@@ -1066,6 +1066,49 @@ def test_a_waiver_covers_only_the_version_that_was_read(
     assert git(data_repo, "rev-list", "--count", "origin/main..HEAD") == "2"
 
 
+def test_waiver_does_not_follow_edits_before_staging(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tracked_memory(data_repo)
+    note = _write_secret_note(data_repo, CJS)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    stage = push_publish._stage_push_changes
+
+    def append_before_staging(*args, **kwargs):
+        note.write_text(CJS + _token_line(), encoding="utf-8")
+        return stage(*args, **kwargs)
+
+    monkeypatch.setattr(push_publish, "_stage_push_changes", append_before_staging)
+    push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE}))
+    assert SECRET_NOTE not in _pushed(data_repo)
+    assert _token_line() in note.read_text(encoding="utf-8")
+    assert not (data_repo / "memory/.secret-reviewed").exists()
+
+
+def test_shell_default_does_not_mask_a_token_in_the_name(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tracked_memory(data_repo)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    token = "ghp_" + "A1" * 18
+    _quote(data_repo, f"`{token}:-admin`\n")
+    push.do_push("memory")
+    assert QUOTING_NOTE not in _pushed(data_repo)
+
+
+def test_reviewed_yaml_alias_does_not_exempt_another_anchor_value(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tracked_memory(data_repo)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    alias = "password: *pw\n"
+    _write_secret_note(data_repo, "config: &pw example\n" + alias)
+    assert push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE})) == 0
+    _quote(data_repo, "config: &pw Fixture9\n" + alias)
+    push.do_push("memory")
+    assert QUOTING_NOTE not in _pushed(data_repo)
+
+
 def test_an_interrupted_step_aside_keeps_notes_saved_meanwhile(
     data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
