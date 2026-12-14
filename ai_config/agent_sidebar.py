@@ -60,7 +60,7 @@ def parse_usage(tool: str, screen: str) -> Usage | None:
         return Usage(int(matches[-1]), None, None) if matches else None
 
     # A conversation can quote quota numbers. Start at the last context field
-    # and join only wrapped fields or continuations separated by a status dot.
+    # and keep wrapped paths and branch names until the next field separator.
     for index in reversed(range(len(lines))):
         if match := re.search(r"\bContext\b", lines[index]):
             text = lines[index][match.start():]
@@ -68,18 +68,18 @@ def parse_usage(tool: str, screen: str) -> Usage | None:
     else:
         return None
     for line in lines[index + 1:]:
-        if not (
-            line.startswith("·") or text.endswith("·")
-            or re.search(r"\b(?:Context|5h|weekly)(?:\s+\d+(?:\.\d+)?\s*%?)?$", text)
-        ):
+        if line.startswith("·") or text.endswith(("·", "%")) or re.search(r"\b(?:Context|5h|weekly)$", text):
+            text += " " + line
+        elif not text.endswith("% left"):
+            text += line
+        else:
             break
-        text += " " + line
     context = re.match(r"Context\s+" + _LEFT, text)
     if not context:
         return None
 
     def used(field: str) -> int | None:
-        match = re.search(rf"\b{field}\s+" + _LEFT, text)
+        match = re.search(rf"(?:·|%\s+left)\s*{field}\s+" + _LEFT, text)
         return 100 - int(match[1]) if match else None
 
     return Usage(int(context[1]), used("5h"), used("weekly"))
@@ -106,10 +106,11 @@ def _report(tool: str, pane: str, color: str) -> bool:
     info = (pane_driver.call("pane", "get", pane) or {}).get("result", {}).get("pane")
     if not isinstance(info, dict) or not info:
         return False
-    agent = (pane_driver.call("agent", "get", pane) or {}).get("result", {}).get("agent")
-    if not isinstance(agent, dict) or not agent:
+    # agent() returns None only for agent_not_found and raises on transport errors.
+    agent = pane_driver.agent(pane)
+    if agent is not None and not agent:
         return False
-    name = (agent.get("name") or "").strip() or tool
+    name = ((agent or {}).get("name") or "").strip() or tool
     label = (info.get("label") or "").strip()
     if label and label.casefold() != name.casefold():
         name = f"{name} · {label}"

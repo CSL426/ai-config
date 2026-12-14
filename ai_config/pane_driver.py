@@ -156,6 +156,11 @@ def call(
     """herdr's JSON answer (result or error); None when herdr is missing or did not answer."""
     _code, out, err = run(*args, timeout=timeout, machine=machine, socket_path=socket_path)
     if _hook.get() and _code != 0:
+        # Preserve structured errors such as agent_not_found, never a failed result.
+        for stream in (out, err):
+            error = (_json(stream) or {}).get("error")
+            if isinstance(error, dict):
+                return {"error": error}
         return None
     return _json(out, err)
 

@@ -43,6 +43,12 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> dict:
     def run(argv, **kwargs):
         state["calls"].append((argv, kwargs))
         _, kind, action, *_ = argv
+        if (kind, action) == ("agent", "get") and "agent_error" in state:
+            if state["agent_error"] == "timeout":
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            error = json.dumps({"error": {"code": state["agent_error"]}})
+            out, err = ("", error) if state.get("stderr") else (error, "")
+            return subprocess.CompletedProcess(argv, 1, out, err)
         if state.get("fail") == (kind, action):
             return subprocess.CompletedProcess(argv, 1, "{}", "failed")
         if action == "read":
@@ -230,3 +236,45 @@ def test_slow_commands_share_a_deadline(fake, monkeypatch):
 ])
 def test_status_boundaries(tool, text, expected):
     assert parse_usage(tool, text) == expected
+
+
+@pytest.mark.parametrize("wrapped", [
+    "~/project · feat/demo-\nbranch · 5h 34% left · weekly 2% left",
+    "~/pro\nject · main · 5h 34% left · weekly 2% left",
+    "~/project/very/\nlong/folder/\nname · feat/demo-\nbranch · 5h 34% left · weekly 2% left",
+])
+def test_wrapped_path_and_branch_keep_quota(wrapped):
+    usage = parse_usage("codex", f"Context 90% left · {wrapped}")
+    assert usage == Usage(90, 66, 98)
+    assert usage.color() == "r"
+
+
+@pytest.mark.parametrize("tool", ["codex", "agy"])
+@pytest.mark.parametrize("stderr", [False, True])
+def test_unregistered_agent_falls_back_to_tool(fake, monkeypatch, tool, stderr):
+    fake.update(agent_error="agent_not_found", stderr=stderr, title="", label="Review")
+    invoke(monkeypatch, tool=tool, raw='{"thread_id":"abc"}')
+    [report] = reports(fake)
+    assert report[7:10] == [f"t_g=Lab {tool} · Review", "--token", f"n_g={tool} · Review"]
+
+
+@pytest.mark.parametrize("error", ["timeout", "server_unavailable", "pane_not_found"])
+def test_other_agent_failures_do_not_overwrite_names(fake, monkeypatch, error):
+    fake.update(agent_error=error)
+    invoke(monkeypatch)
+    assert not reports(fake)
+
+
+def test_status_survives_every_wrap_after_context_label():
+    line = "Context 90% left · ~/project · feat/demo-branch · 5h 34% left · weekly 2% left"
+    for cut in range(len("Context"), len(line)):
+        screen = line[:cut] + "\n" + line[cut:]
+        assert parse_usage("codex", screen) == Usage(90, 66, 98), screen
+
+
+def test_conversation_after_path_is_not_a_quota_field():
+    assert parse_usage("codex", "Context 90% left · ~/src\nexample weekly 1% left") == Usage(90, None, None)
+
+
+def test_space_separated_quota_fields_still_work():
+    assert parse_usage("codex", "Context 90% left 5h 34% left weekly 2% left") == Usage(90, 66, 98)
