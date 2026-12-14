@@ -246,13 +246,22 @@ def _close_failed_spawn(created: dict, registered: bool) -> None:
             key.unlink(missing_ok=True)
 
 
+def _prompt_args(kind: str, initial: str) -> "tuple[str, ...]":
+    """The first prompt as each agent takes it on its command line.
+
+    agy 1.5.30 reads a prompt only from -p, -i or stdin: a bare argument is
+    refused and agy exits, so every agy spawn timed out (2026-12-14).
+    """
+    return ("-i", initial) if kind == "agy" else (initial,)
+
+
 def _start_helper(pane: str, terminal: str, kind: str, label: str, initial: str) -> None:
     agent_name = _managed_agent_name(terminal)
     start = ("agent", "start", agent_name, "--kind", kind, "--pane", pane)
     # 剛 split 出來的窗格,shell 還沒跑到提示字元前 herdr 會回 not an available shell
     deadline = time.monotonic() + _SHELL_READY_SECONDS
     while True:
-        code, out, err = pane_driver.run(*start, "--", initial, timeout=35.0)
+        code, out, err = pane_driver.run(*start, "--", *_prompt_args(kind, initial), timeout=35.0)
         reason = pane_driver.error_text(err or out) if code else ""
         if not (code and _NOT_A_SHELL in reason.casefold()) or time.monotonic() > deadline:
             break

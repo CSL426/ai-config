@@ -159,7 +159,7 @@ def test_spawn_tries_plain_prompt_after_encoding_refusal(herdr, monkeypatch, fai
         assert f"helper-a（Antigravity {expected_title}）" in helpers.spawn("agy", prompt=prompt)
         assert herdr.rows[HELPER]["label"] == f"helper-a（Antigravity {expected_title}）"
     start, retry = [call for call in herdr.calls if call[:2] == ("agent", "start")]
-    assert retry == start[:-2]
+    assert retry == start[:start.index("--")]
     sent = next(call for call in herdr.calls if call[:2] == ("pane", "send-text"))
     assert sent == ("pane", "send-text", HELPER, start[-1])
     assert sent[-1].endswith(prompt) and "[acg 訊息" not in sent[-1]
@@ -422,3 +422,12 @@ def test_idle_helpers_skip_stale_helpers(herdr, monkeypatch):
     result = helpers.spawn("codex", prompt="task")
     assert "w1:p4" not in result
     assert any(call[:2] == ("agent", "start") for call in herdr.calls)
+
+
+@pytest.mark.parametrize(("kind", "flag"), [("agy", ["-i"]), ("claude", []), ("codex", [])])
+def test_the_first_prompt_reaches_each_agent_the_way_it_takes_one(herdr, kind, flag):
+    """2026-12-14: agy 1.5.30 refuses a bare prompt argument, exits, and every agy spawn timed out."""
+    helpers.spawn(kind, prompt="task")
+    start = next(call for call in herdr.calls if call[:2] == ("agent", "start"))
+    after = list(start[start.index("--") + 1:])
+    assert after[:-1] == flag and after[-1].endswith(" task")
