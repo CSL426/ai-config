@@ -887,3 +887,41 @@ def test_a_limit_with_no_pane_found_is_reported_not_dropped(
 
     assert codex_quota.run_hook([]) == 0
     assert reported and "找不到" in reported[0]
+# ─── agy's quota panel swallowed /exit ──────────────────────────
+
+def test_an_open_agy_panel_is_closed_before_typing(fake: pane_fake.FakeHerdr) -> None:
+    """2026-12-14: with its quota panel open, the /exit acg typed went nowhere and the restart failed."""
+    pane = fake.add("w1:p9", kind="agy", real="c1", session="c1", pager=True)
+
+    pane_driver.exit_agent("w1:p9", pane_agents.AGY, "c1", pane.pid)
+
+    assert pane.kind is None
+    assert fake.keys.count(("w1:p9", "Escape")) == 1
+
+
+def test_a_panel_that_opens_as_exit_is_typed_gets_a_second_try(fake: pane_fake.FakeHerdr) -> None:
+    pane = fake.add("w1:p9", kind="agy", real="c1", session="c1")
+    opened = {"n": 0}
+
+    def panel_on_first_exit(target: pane_fake.Pane, line: str) -> bool:
+        if line == "/exit" and not opened["n"]:
+            opened["n"] = 1
+            target.pager = True
+            return True
+        return False
+
+    fake.on_submit = panel_on_first_exit
+
+    pane_driver.exit_agent("w1:p9", pane_agents.AGY, "c1", pane.pid)
+
+    assert pane.kind is None
+
+
+def test_no_escape_is_sent_to_agy_without_a_panel(fake: pane_fake.FakeHerdr) -> None:
+    """Two escapes in agy rewind the conversation: never press one blind."""
+    pane = fake.add("w1:p9", kind="agy", real="c1", session="c1")
+
+    pane_driver.exit_agent("w1:p9", pane_agents.AGY, "c1", pane.pid)
+
+    assert pane.kind is None
+    assert not [k for p, k in fake.keys if p == "w1:p9" and k.lower() in ("esc", "escape")]
