@@ -182,6 +182,8 @@ def test_modified_third_party_script_is_never_auto_approved(tmp_path, capsys):
 def test_passive_shared_hooks_apply_never_trusts_herdr_scripts(tmp_path, monkeypatch):
     hook = shared_hooks.SharedHook("owned", "PostToolUse", "echo owned", matcher="Bash")
     monkeypatch.setattr(shared_hooks, "load_all", lambda: [hook])
+    # 只測定義:這台機器自己的內建 hook(開場提醒、額度換帳號)不能混進來
+    monkeypatch.setattr(shared_hooks, "builtin_hooks", list)
     monkeypatch.setattr(shared_hooks, "_windows", lambda: False)
     mock = Mock()
     monkeypatch.setattr(trust, "approve", mock)
@@ -206,6 +208,8 @@ def test_passive_shared_hooks_apply_never_trusts_herdr_scripts(tmp_path, monkeyp
 def test_each_home_approves_only_its_generated_rows(tmp_path, monkeypatch):
     hook = shared_hooks.SharedHook("owned", "PostToolUse", "echo owned", matcher="Bash")
     monkeypatch.setattr(shared_hooks, "load_all", lambda: [hook])
+    # 只測定義:這台機器自己的內建 hook(開場提醒、額度換帳號)不能混進來
+    monkeypatch.setattr(shared_hooks, "builtin_hooks", list)
     monkeypatch.setattr(shared_hooks, "_windows", lambda: False)
     mock = Mock()
     monkeypatch.setattr(trust, "approve", mock)

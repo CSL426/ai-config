@@ -89,6 +89,8 @@ def _push_existing_commits(selected: list[str], ahead: int) -> int:
         _git_failure("Pushing existing local commits", push)
         log_warn("Existing local commits remain available for review and retry")
         return 1
+    # 這條推的是檢查過的那個 commit 本身(明寫 SHA)
+    push_preflight._PUSHED_SHA = snapshot.head
     log_success("Existing local commits pushed")
     return 0
 
@@ -166,13 +168,31 @@ def _commit_and_push(
         _unstage_tools(selected)
         return 1
 
+    # A concurrent writer can commit and revert during confirmation, leaving
+    # the reviewed diff intact while adding unscanned history below our commit.
+    target = None
+    if configured_remote_provider() != "gdrive":
+        target = push_preflight._push_snapshot()
+        if target is None or target.upstream_commit != parent.stdout.strip():
+            log_error("Cannot verify the reviewed base; push cancelled. Run the push again.")
+            _unstage_tools(selected)
+            return 1
+
     commit = _run_repo_git("commit", "-m", commit_message)
     if commit.returncode != 0:
         _git_failure("Committing configuration", commit)
         return 1
 
-    head = _run_repo_git("rev-parse", "HEAD")
-    committed_tree = _run_repo_git("rev-parse", "HEAD^{tree}")
+    head = _run_repo_git("rev-parse", "--verify", "HEAD")
+    pinned = (head.stdout or "").strip() if head.returncode == 0 else ""
+    # 樹與父提交都從同一個 SHA 讀:分開讀 HEAD,中間換過 commit 就驗到別的樹
+    committed_tree = _run_repo_git("rev-parse", f"{pinned or 'HEAD'}^{{tree}}")
+    if pinned and not initial_gdrive_commit:
+        above = _run_repo_git("rev-list", "--parents", "-n", "1", pinned)
+        if above.returncode != 0 or above.stdout.split() != [pinned, parent.stdout.strip()]:
+            # 推送期間別的寫入者提交了:它的 commit 沒掃描過，整串都不推，也不動它
+            log_error("Another commit landed while pushing; nothing was pushed. Run the push again.")
+            return 1
     if (
         head.returncode != 0
         or committed_tree.returncode != 0
@@ -222,11 +242,16 @@ def _commit_and_push(
     if commit_output:
         print(commit_output)
 
-    if configured_remote_provider() == "gdrive":
+    if target is None:
         from .gdrive_sync import gdrive_push_upload
         return gdrive_push_upload(SCRIPT_DIR)
 
-    push = _run_repo_git("push")
+    if not pinned:
+        log_error("Could not pin the reviewed commit; push cancelled.")
+        return 1
+    push = _run_repo_git("push", target.upstream_remote, f"{pinned}:{target.upstream_ref}")
+    if push.returncode == 0:
+        push_preflight._PUSHED_SHA = pinned
     if push.returncode != 0:
         _git_failure("Pushing configuration", push)
         head = _run_repo_git("rev-parse", "--short", "HEAD")

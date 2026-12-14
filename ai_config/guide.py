@@ -334,7 +334,12 @@ positive pushed with `memory push --allow-secret-path <path> --yes`, which waive
 check for that reviewed note only (`<path>` is `memory/...` as the notice
 names it, or the note's absolute path, the `~/.claude/shared-memory` link
 included; a path outside the notebook stops the push), unlike `--allow-secrets`, which waives it
-for the whole push). A memory push behind its remote catches up first,
+for the whole push). The flagged lines of a waived note, as they went out in the push, are remembered
+as hashes in `memory/.secret-reviewed` (the next memory push syncs them): the
+same line, word for word, in another note is not held again; any other line,
+including a new value after the same key, still is. A shell default written in a
+code span with a public default or placeholder value (`` `NAME:-admin` ``) is not
+taken for a credential in notes. A memory push behind its remote catches up first,
 merging notes both sides changed; a fast-forward that would overwrite an
 ignored local file is refused. Obvious placeholder values (`unused`, `dummy`, `example`, `placeholder`,
 `redacted`; not `none`, `changeme` or `***`, which can be real) and
@@ -825,6 +830,31 @@ ID. If anything fails after the old Codex has exited and the pane is back at
 a bare shell, it resumes the same thread under the original account. Without
 `/proc` (macOS and native Windows), it refuses because the running Codex
 process's `CODEX_HOME` and `CODEX_SQLITE_HOME` cannot be read.
+
+The switch also happens by itself. Where it can work (two or more Codex
+accounts and `/proc`), `apply` gives Codex a built-in `PostModelRequest`
+hook, `acg-quota-codex`: a usage limit ends the turn without `Stop`, but
+that event carries the error. When the error is a usage limit, the hook
+finds the pane by the thread id and starts a detached process, which waits
+for the turn to end, runs the same switch and types `繼續` so the
+interrupted work carries on. A second limit in the same pane within 15
+minutes is not switched again (every account spent, or a stale quota
+record). Before switching it checks with `/status` that the pane still holds
+the conversation that hit the limit; anything it does not do, including a
+pane it cannot find, goes to the hook log and a herdr notification. It is
+installed only where Codex knows the event (0.177 or later).
+
+When herdr is available, `apply` installs the built-in sidebar hooks for
+Codex (`SessionStart`, plus `PostModelRequest` on 0.177 or later) and
+Antigravity (`SessionStart`, `UserPromptSubmit` mapped to `PreInvocation`).
+Codex needs a thread ID and a single matching pane. Only quota values on
+the context status line count. Antigravity can refresh on later steps of
+the same prompt. A successful report pauses updates for that pane for
+15 seconds. An empty screen or failed lookup can retry on the next event.
+The sidebar shows the worst color across the visible values.
+Remaining context below 30% turns yellow and below 15% turns red. Codex
+five-hour or weekly usage above 70% turns yellow and above 90% turns red.
+Otherwise the sidebar stays green. Without herdr no sidebar hook is installed.
 
 ### Archiving disposable Codex threads
 

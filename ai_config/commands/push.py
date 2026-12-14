@@ -26,13 +26,21 @@ def do_push(
                 log_error("另一個 acg push 正在進行(可能正停在確認提示);等它結束再推")
                 return 1
             try:
-                return _do_push(
+                code = _do_push(
                     tool, allow_secrets, scheduled, overwrite_newer, allowed_secret_paths
                 )
+                if (
+                    code == 0 and push_preflight._ALLOWED_SECRET_PATHS
+                    and push_preflight.MEMORY_SCOPE in push_preflight._push_scopes(tool)
+                ):
+                    # 推完才記，讀推出去的那一版:推之前多一個改動，有未推 commit 時整次推送會被拒。
+                    # 這份清單是記憶目錄裡的改動，下一次記憶推送(含每晚)帶上去
+                    push_preflight.remember_reviewed_lines(frozenset(push_preflight._ALLOWED_SECRET_PATHS))
+                return code
             finally:
                 # 放行只對這一次推送有效:GUI 這類同一個行程裡的下一次推送不能接著用
                 push_preflight._ALLOW_SECRET_PATHS = False
-                push_preflight._ALLOWED_SECRET_PATHS = frozenset()
+                push_preflight._ALLOWED_SECRET_PATHS.clear()
     except (OSError, RuntimeError) as exc:
         log_error(f"Could not take the push lock: {exc}")
         return 1
@@ -45,7 +53,8 @@ def _do_push(
     # 憑證內容檢查的放行旗標:每次呼叫重設,只有 CLI 明示 --allow-secrets
     # 才會為 True(GUI 走不到,維持硬擋)。
     push_preflight._ALLOW_SECRET_PATHS = allow_secrets
-    push_preflight._ALLOWED_SECRET_PATHS = frozenset()
+    push_preflight._ALLOWED_SECRET_PATHS.clear()
+    push_preflight._PUSHED_SHA = ""
     try:
         reviewed = push_preflight._place_reviewed(frozenset(allowed_secret_paths))
     except FileNotFoundError:

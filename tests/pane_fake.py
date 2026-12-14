@@ -57,6 +57,7 @@ class Pane:
     env: dict = field(default_factory=dict)
     recent: list = field(default_factory=list)
     overlay: int = -1                  # Codex /status tab index; -1 = closed
+    pager: bool = False                # agy's scrollable panel (quota/usage): eats typing, esc closes
     name: str = ""
     label: str = ""
     tab: str = "w1:t1"
@@ -168,6 +169,10 @@ class FakeHerdr:
         if pane.kind == "claude":
             banner = "remote-control is active\n" if pane.bridge else ""
             return f"{banner}{RULE}\n❯ {pane.draft}\n{RULE}\n"
+        if pane.kind == "agy" and pane.pager:
+            return ("GEMINI MODELS\n  Weekly Limit Remaining\n"
+                    "  ↑/↓ Scroll · pgup/pgdown Page · ctrl+end Bottom · ctrl+home Top · esc Close\n"
+                    "Gemini 4 Neon (XHigh) | v1.5.28\n░░░░░▓▓▓▓▓ 51% left\n")
         if pane.kind == "agy":
             return f"{RULE}\n> {pane.draft}\n{RULE}\n"
         return "\n".join([*pane.recent[-5:], f"$ {pane.draft}"]) + "\n"
@@ -181,6 +186,11 @@ class FakeHerdr:
 
     def _keys(self, pane: Pane, key: str) -> None:
         self.keys.append((pane.id, key))
+        if pane.kind == "agy" and pane.pager:
+            # 面板開著時打字、Enter 都進不了輸入框;esc 只關面板
+            if key in ("Esc", "esc", "Escape"):
+                pane.pager = False
+            return
         if key == "Enter":
             if pane.kind == "codex" and pane.overlay >= 0:
                 return
@@ -250,7 +260,8 @@ class FakeHerdr:
         if head == ("pane", "send-text"):
             text = " ".join(args[3:])
             self.typed.append((pane.id, text))
-            pane.draft += text
+            if not (pane.kind == "agy" and pane.pager):
+                pane.draft += text
             return 0, "", ""
         if head == ("pane", "send-keys"):
             for key in args[3:]:

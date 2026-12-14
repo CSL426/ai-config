@@ -6,6 +6,7 @@ answered at the subprocess boundary, and asserts on what reached the pane.
 """
 
 import contextlib
+import json
 import subprocess
 import threading
 from pathlib import Path
@@ -740,3 +741,187 @@ def test_an_old_binary_that_exits_late_is_resumed_not_left_a_bare_shell(
 
     assert pane.kind == "claude" and pane.real == "s1"
     assert "/acg:pickup" not in fake.typed_lines("w1:p2")
+
+
+# ─── Codex usage limit: resume on another account and continue ──
+
+LIMIT_SCREEN = "■ You've hit your usage limit. Upgrade to Pro or try again at 10:03 PM.\n"
+
+
+def _spent(fake: pane_fake.FakeHerdr, old: Path, sqlite: Path) -> pane_fake.Pane:
+    return fake.add(
+        "w1:pA", kind="codex", real=TA, scrollback=LIMIT_SCREEN,
+        env={"CODEX_HOME": str(old), "CODEX_SQLITE_HOME": str(sqlite)},
+    )
+
+
+def test_a_spent_codex_resumes_on_the_other_account_and_continues(
+    fake: pane_fake.FakeHerdr, two_accounts: "tuple[Path, Path, Path]",
+) -> None:
+    """2026-12-14: .codex-set ran out mid-task; the work should carry on under .codex-csl."""
+    from ai_config import codex_quota
+
+    old, new, sqlite = two_accounts
+    pane = _spent(fake, old, sqlite)
+
+    message = codex_quota.auto_switch("w1:pA", TA)
+
+    assert pane.kind == "codex" and pane.real == TA
+    assert pane.env.get("CODEX_HOME") == str(new)
+    assert fake.typed_lines("w1:pA")[-1] == codex_quota.CONTINUE_TEXT
+    assert new.name in message
+
+
+def test_a_second_limit_soon_after_a_switch_stops_instead_of_bouncing(
+    fake: pane_fake.FakeHerdr, two_accounts: "tuple[Path, Path, Path]",
+) -> None:
+    from ai_config import codex_quota
+
+    old, _new, sqlite = two_accounts
+    _spent(fake, old, sqlite)
+    codex_quota.auto_switch("w1:pA", TA)
+    typed = len(fake.typed_lines("w1:pA"))
+
+    with pytest.raises(pane_driver.PaneError, match="已經自動換過"):
+        codex_quota.auto_switch("w1:pA", TA)
+
+    assert len(fake.typed_lines("w1:pA")) == typed
+
+
+def test_with_no_account_left_the_pane_keeps_its_conversation_and_it_is_reported(
+    fake: pane_fake.FakeHerdr, two_accounts: "tuple[Path, Path, Path]", monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import codex_quota
+
+    old, _new, sqlite = two_accounts
+    monkeypatch.setattr(agent_helpers, "_best_home", lambda homes, limits: None)
+    reported: list = []
+    monkeypatch.setattr(handoff_restart, "report_failure", lambda command, text: reported.append(text))
+    pane = _spent(fake, old, sqlite)
+
+    assert codex_quota.run_detached(["w1:pA", TA]) == 1
+
+    assert pane.kind == "codex" and pane.env.get("CODEX_HOME") == str(old)
+    assert codex_quota.CONTINUE_TEXT not in fake.typed_lines("w1:pA")
+    assert reported and "沒有自動換帳號" in reported[0]
+
+
+@pytest.mark.parametrize(("status", "error", "scheduled"), [
+    ("failed", "You've hit your usage limit. Upgrade to Pro", True),
+    ("failed", "stream disconnected before completion", False),
+    ("completed", None, False),
+])
+def test_the_quota_hook_schedules_only_on_a_usage_limit(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+    status: str, error: "str | None", scheduled: bool,
+) -> None:
+    from ai_config import codex_quota
+
+    fake.add("w1:pA", kind="codex", real=TA)
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:pA")
+    monkeypatch.setattr(pane_agents, "resolve_codex_pane", lambda thread, **_kw: "w1:pA")
+    started: list = []
+    monkeypatch.setattr(pane_driver, "spawn_detached", lambda args, pane: started.append(args))
+    payload = {"hook_event_name": "PostModelRequest", "status": status, "error": error, "thread_id": TA}
+
+    for _ in range(2):  # Codex 重試同一個請求也會再觸發
+        monkeypatch.setattr("sys.stdin", __import__("io").StringIO(json.dumps(payload)))
+        assert codex_quota.run_hook([]) == 0
+
+    assert started == ([[codex_quota.COMMAND, "w1:pA", TA]] if scheduled else [])
+
+
+def test_a_limit_resolved_to_the_wrong_pane_switches_nothing(
+    fake: pane_fake.FakeHerdr, two_accounts: "tuple[Path, Path, Path]",
+) -> None:
+    """Review 1.0.181: the resolver can land on a helper in the same folder; it must be refused."""
+    from ai_config import codex_quota
+
+    old, _new, sqlite = two_accounts
+    other = _spent(fake, old, sqlite)  # 這格的對話是 TA
+
+    with pytest.raises(pane_driver.PaneError, match="不是撞到上限的"):
+        codex_quota.auto_switch("w1:pA", TB)
+
+    assert other.env.get("CODEX_HOME") == str(old) and other.real == TA
+    assert codex_quota.CONTINUE_TEXT not in fake.typed_lines("w1:pA")
+
+
+def test_a_switch_that_cannot_continue_says_it_switched(
+    fake: pane_fake.FakeHerdr, two_accounts: "tuple[Path, Path, Path]", monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import codex_quota
+
+    old, new, sqlite = two_accounts
+    _spent(fake, old, sqlite)
+    reported: list = []
+    monkeypatch.setattr(handoff_restart, "report_failure", lambda command, text: reported.append(text))
+    real_type = pane_driver.type_into_agent
+
+    def refuse_continue(pane, kind, session, line, **kw):
+        if line == codex_quota.CONTINUE_TEXT:
+            raise pane_driver.PaneError("輸入框有草稿")
+        return real_type(pane, kind, session, line, **kw)
+
+    monkeypatch.setattr(pane_driver, "type_into_agent", refuse_continue)
+
+    assert codex_quota.run_detached(["w1:pA", TA]) == 1
+
+    assert fake.panes["w1:pA"].env.get("CODEX_HOME") == str(new)
+    assert reported and new.name in reported[0] and "沒有自動換帳號" not in reported[0]
+
+
+def test_a_limit_with_no_pane_found_is_reported_not_dropped(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+
+    from ai_config import codex_quota
+
+    monkeypatch.setattr(pane_agents, "resolve_codex_pane", lambda thread, **_kw: "")
+    reported: list = []
+    monkeypatch.setattr(handoff_restart, "report_failure", lambda command, text: reported.append(text))
+    payload = {"hook_event_name": "PostModelRequest", "status": "failed",
+               "error": "You've hit your usage limit.", "thread_id": TA}
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+
+    assert codex_quota.run_hook([]) == 0
+    assert reported and "找不到" in reported[0]
+# ─── agy's quota panel swallowed /exit ──────────────────────────
+
+def test_an_open_agy_panel_is_closed_before_typing(fake: pane_fake.FakeHerdr) -> None:
+    """2026-12-14: with its quota panel open, the /exit acg typed went nowhere and the restart failed."""
+    pane = fake.add("w1:p9", kind="agy", real="c1", session="c1", pager=True)
+
+    pane_driver.exit_agent("w1:p9", pane_agents.AGY, "c1", pane.pid)
+
+    assert pane.kind is None
+    assert fake.keys.count(("w1:p9", "Escape")) == 1
+
+
+def test_a_panel_that_opens_as_exit_is_typed_gets_a_second_try(fake: pane_fake.FakeHerdr) -> None:
+    pane = fake.add("w1:p9", kind="agy", real="c1", session="c1")
+    opened = {"n": 0}
+
+    def panel_on_first_exit(target: pane_fake.Pane, line: str) -> bool:
+        if line == "/exit" and not opened["n"]:
+            opened["n"] = 1
+            target.pager = True
+            return True
+        return False
+
+    fake.on_submit = panel_on_first_exit
+
+    pane_driver.exit_agent("w1:p9", pane_agents.AGY, "c1", pane.pid)
+
+    assert pane.kind is None
+
+
+def test_no_escape_is_sent_to_agy_without_a_panel(fake: pane_fake.FakeHerdr) -> None:
+    """Two escapes in agy rewind the conversation: never press one blind."""
+    pane = fake.add("w1:p9", kind="agy", real="c1", session="c1")
+
+    pane_driver.exit_agent("w1:p9", pane_agents.AGY, "c1", pane.pid)
+
+    assert pane.kind is None
+    assert not [k for p, k in fake.keys if p == "w1:p9" and k.lower() in ("esc", "escape")]

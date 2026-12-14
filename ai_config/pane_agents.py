@@ -571,6 +571,7 @@ def resolve_codex_pane(
     *,
     fallback_pane: str = "",
     cwd: "Path | None" = None,
+    require_unique: bool = False,
 ) -> str:
     """Find the herdr pane whose Codex is running this tool call; '' when not sure.
 
@@ -587,7 +588,7 @@ def resolve_codex_pane(
 
     target = codex_thread.strip().lower()
     if not target:
-        return fallback_pane
+        return "" if require_unique else fallback_pane
     listed = pane_driver.call("agent", "list", timeout=10.0)
     raw_agents = (listed or {}).get("result", {}).get("agents")
     if not isinstance(raw_agents, list):
@@ -605,6 +606,11 @@ def resolve_codex_pane(
         target_cwd = (cwd or Path.cwd()).resolve()
     except OSError:
         return ""
+
+    if require_unique:
+        # SessionStart can still be idle while a sibling in the same cwd is working.
+        matches = [p for p, agent in codex_panes.items() if _cwd_match_depth(agent, target_cwd) >= 0]
+        return matches[0] if len(matches) == 1 else ""
 
     def deepest(candidates: "dict[str, dict]") -> list[str]:
         scored = [(d, p) for p, a in candidates.items() if (d := _cwd_match_depth(a, target_cwd)) >= 0]

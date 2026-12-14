@@ -35,6 +35,14 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     # Codex 的投影在 Windows 走轉接器;要測 Windows 的測試自己打開
     monkeypatch.setattr(shared_hooks, "_windows", lambda: False)
+    # 一個 Codex 帳號:額度用完自動換帳號的 hook 不出現;要測它的測試自己給兩個
+    from ai_config import agent_sidebar, keepalive_runner, pane_agents
+
+    monkeypatch.setattr(agent_sidebar, "find_herdr", lambda: None)
+
+    monkeypatch.setattr(keepalive_runner, "codex_homes", lambda: [homes[0]])
+    monkeypatch.setattr(shared_hooks, "_codex_has_model_hooks", lambda: True)
+    monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: True)
     return tmp_path
 
 
@@ -912,3 +920,139 @@ def test_a_stale_context_file_is_pruned_so_the_gate_closes_again(
 
     assert not stale.exists()
     assert fresh.exists()
+
+
+# ─── Codex: switch account when the quota runs out ───
+
+def _two_accounts(world: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ai_config import keepalive_runner
+
+    monkeypatch.setattr(keepalive_runner, "codex_homes", lambda: [world / ".codex", world / ".codex-work"])
+
+
+def test_codex_gets_the_quota_hook_on_post_model_request_with_two_accounts(
+    world: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-14: a usage limit ends the turn without Stop; PostModelRequest carries the error."""
+    _two_accounts(world, monkeypatch)
+
+    shared_hooks.project_tools(["codex", "agy"])
+
+    document = json.loads((world / ".codex" / "hooks.json").read_text(encoding="utf-8"))
+    [entry] = _entries(document, "PostModelRequest")
+    assert shlex.split(entry["command"]) == ["/opt/acg/ai-config", "__codex-quota"]
+    agy = json.loads(remember_hosts.AGY_HOOKS.read_text(encoding="utf-8")) if remember_hosts.AGY_HOOKS.exists() else {}
+    assert "acg-acg-quota-codex" not in agy
+    assert shared_hooks.pending_projection("codex") == []
+    with pytest.raises(ValueError, match="名稱"):
+        shared_hooks.definition_path("acg-quota-codex")
+
+
+@pytest.mark.parametrize("why", ["one-account", "no-proc", "windows", "old-codex"])
+def test_no_quota_hook_where_switching_cannot_work(
+    world: Path, monkeypatch: pytest.MonkeyPatch, why: str,
+) -> None:
+    from ai_config import pane_agents
+
+    if why != "one-account":
+        _two_accounts(world, monkeypatch)
+    if why == "no-proc":
+        monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: False)
+    if why == "windows":
+        monkeypatch.setattr(shared_hooks, "_windows", lambda: True)
+    if why == "old-codex":
+        monkeypatch.setattr(shared_hooks, "_codex_has_model_hooks", lambda: False)
+
+    assert not any(h.event == "PostModelRequest" for h in shared_hooks.builtin_hooks())
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_sidebar_projection(world: Path, monkeypatch: pytest.MonkeyPatch, windows: bool,
+                            capsys: pytest.CaptureFixture) -> None:
+    from ai_config import agent_sidebar
+    from ai_config.commands.hooks import run_hooks
+    from ai_config.gui_management import _shared_hooks_state
+
+    monkeypatch.setattr(shared_hooks, "_windows", lambda: windows)
+    monkeypatch.setattr(agent_sidebar, "find_herdr", lambda: "/bin/herdr")
+    shared_hooks.project_tools(["codex", "agy"])
+    codex = world / ".codex" / "hooks.json"
+    document = json.loads(codex.read_text(encoding="utf-8"))
+    agy = json.loads(remember_hosts.AGY_HOOKS.read_text(encoding="utf-8"))
+    for event, suffix in [("SessionStart", "start"), ("PostModelRequest", "model")]:
+        [entry] = _entries(document, event)
+        name = f"acg-sidebar-codex-{suffix}"
+        if windows:
+            assert f"__agy-hook --run {name}" in entry["command"]
+            entry = json.loads((shared_hooks._snapshot_dir() / f"{name}.json").read_text(encoding="utf-8"))
+            assert entry["event"] == event
+        assert entry["command"] == "/opt/acg/ai-config __agent-sidebar codex"
+        assert entry["timeout"] == 10
+    for event, suffix in [("SessionStart", "start"), ("PreInvocation", "prompt")]:
+        name = f"acg-sidebar-agy-{suffix}"
+        [handler] = agy[f"acg-{name}"][event]
+        assert f"__agy-hook {name}" in handler["command"]
+        snapshot = json.loads((shared_hooks._snapshot_dir() / f"{name}.json").read_text(encoding="utf-8"))
+        assert snapshot["command"] == "/opt/acg/ai-config __agent-sidebar agy"
+        assert snapshot["timeout"] == 10
+    assert run_hooks(["list"]) == 0
+    assert capsys.readouterr().out.count("側欄依 context／用量變色") == 4
+    state = _shared_hooks_state()
+    assert len(state) == 4
+    for row in state:
+        assert row["builtin"]
+        with pytest.raises(ValueError, match="名稱"):
+            shared_hooks.definition_path(row["name"])
+        assert run_hooks(["unshare", row["name"]]) == 1
+
+    monkeypatch.setattr(agent_sidebar, "find_herdr", lambda: None)
+    shared_hooks.project_tools(["codex", "agy"])
+    for path in (codex, remember_hosts.AGY_HOOKS):
+        assert not path.exists() or "sidebar" not in path.read_text(encoding="utf-8")
+
+
+def test_an_old_codex_gets_no_sidebar_model_hook(world: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ai_config import agent_sidebar
+
+    monkeypatch.setattr(agent_sidebar, "find_herdr", lambda: "/opt/herdr")
+    monkeypatch.setattr(shared_hooks, "_codex_has_model_hooks", lambda: False)
+
+    names = {hook.name for hook in shared_hooks.builtin_hooks()}
+    assert "acg-sidebar-codex-model" not in names and "acg-sidebar-codex-start" in names
+
+
+def test_reserved_name_error_lists_every_sidebar_hook(world: Path) -> None:
+    with pytest.raises(ValueError) as error:
+        shared_hooks.definition_path("inject")
+    for name in shared_hooks._SIDEBAR:
+        assert name in str(error.value)
+
+
+def test_sidebar_adapter_runs_again_on_later_steps(world: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+    name = "acg-sidebar-agy-prompt"
+    snapshot = {"event": "UserPromptSubmit", "command": "fake", "timeout": 10}
+    monkeypatch.setattr(shared_hooks, "_load_snapshot", lambda args: (name, snapshot))
+
+    def run(*args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess([], 0, "", "")
+
+    monkeypatch.setattr(shared_hooks, "_run_snapshot", run)
+    for step in range(2):
+        shared_hooks._relay([name], {"conversationId": "c1", "invocationNum": step, "lastUserInput": "hi"})
+    assert len(calls) == 2
+
+
+def test_windows_snapshot_hides_console(world: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    flags = []
+    monkeypatch.setattr(shared_hooks, "_windows", lambda: True)
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+
+    def run(*args, **kwargs):
+        flags.append(kwargs.get("creationflags"))
+        return subprocess.CompletedProcess([], 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    shared_hooks._run_snapshot("acg-sidebar-agy-start", {"command": "fake"}, "{}", None)
+    assert flags == [0x08000000]

@@ -33,6 +33,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
+from contextvars import ContextVar
 from pathlib import Path
 
 from . import pane_agents, processes
@@ -45,6 +46,8 @@ STOPPED = frozenset({"idle", "done"})
 POLL_SECONDS = 1.0
 LOCK_WAIT = 5.0
 EXIT_TIMEOUT = 60.0
+# agy 打了 /exit 之後，先等這麼久看它有沒有被面板吃掉
+AGY_PANEL_WAIT = 10.0
 EXIT_HINT_WAIT = 10.0
 STATUS_DELAY = 1.0
 STATUS_KEY_DELAY = 0.3
@@ -94,11 +97,33 @@ class PaneNotReady(PaneError):
 # ─── the herdr executor ───────────────────────────────────────
 
 
+_hook: ContextVar[tuple[str, float] | None] = ContextVar("herdr_hook", default=None)
+
+
+@contextlib.contextmanager
+def hook_session(binary: str) -> Iterator[None]:
+    """Keep nested pane and socket lookups on the same binary and hook deadline."""
+    # Leave two seconds of the ten-second hook for process startup and cleanup.
+    token = _hook.set((binary, time.monotonic() + 8))
+    try:
+        yield
+    finally:
+        _hook.reset(token)
+
+
 def run(
     *args: str, timeout: float = 30.0, machine: str = "", socket_path: str = "",
 ) -> "tuple[int, str, str]":
     """Run one herdr command: (exit code, stdout, stderr); code -1 when it never answered."""
-    binary = shutil.which("herdr")
+    hook = _hook.get()
+    binary = hook[0] if hook else shutil.which("herdr")
+    flags = 0
+    if hook:
+        timeout = min(timeout, 5.0, hook[1] - time.monotonic())
+        if timeout <= 0:
+            return -1, "", "hook deadline exceeded"
+        if sys.platform == "win32":
+            flags = subprocess.CREATE_NO_WINDOW
     if binary is None:
         return -1, "", "herdr not found"
     target = ["--machine", machine] if machine else []
@@ -107,7 +132,7 @@ def run(
         done = subprocess.run(
             [binary, *target, *args], capture_output=True, text=True, **UTF8,
             # 遠端機器走 SSH:要問密碼或主機金鑰時不能卡在終端機上
-            stdin=subprocess.DEVNULL, env=env, timeout=timeout, check=False,
+            stdin=subprocess.DEVNULL, env=env, timeout=timeout, check=False, creationflags=flags,
         )
     except subprocess.TimeoutExpired:
         return -1, "", "timeout"
@@ -132,6 +157,13 @@ def call(
 ) -> "dict | None":
     """herdr's JSON answer (result or error); None when herdr is missing or did not answer."""
     _code, out, err = run(*args, timeout=timeout, machine=machine, socket_path=socket_path)
+    if _hook.get() and _code != 0:
+        # Preserve structured errors such as agent_not_found, never a failed result.
+        for stream in (out, err):
+            error = (_json(stream) or {}).get("error")
+            if isinstance(error, dict):
+                return {"error": error}
+        return None
     return _json(out, err)
 
 
@@ -363,10 +395,29 @@ def _check_agent(
         raise PaneError(f"窗格 {pane} 裡已經不是預期的那段對話;沒有打字")
 
 
+# agy 的可捲動面板(額度、用量):開著時打字與 Enter 都進不了輸入框，底部寫著 esc Close
+_AGY_PANEL = "esc Close"
+
+
+def _panel_in(text: str) -> bool:
+    return any(_AGY_PANEL in line for line in text.splitlines()[-6:])
+
+
+def _agy_panel_open(pane: str, machine: str = "") -> bool:
+    return _panel_in(screen(pane, machine=machine))
+
+
 def _check_box(pane: str, kind: str, machine: str) -> None:
     from . import messaging
 
-    state = messaging._input_state(screen(pane, machine=machine), kind)
+    shown = screen(pane, machine=machine)
+    if kind == "agy" and _panel_in(shown):
+        # 關 agy 的面板只按一次 Escape,而且只在真的看到面板時:沒有面板時 agy 的 Escape
+        # 會預備「再按一次倒回對話」,第二下就把對話倒回去了
+        press(pane, "Escape", machine=machine)
+        time.sleep(STATUS_DELAY)
+        shown = screen(pane, machine=machine)
+    state = messaging._input_state(shown, kind)
     if state == "draft":
         raise PaneNotReady(f"窗格 {pane} 的輸入框裡有還沒送出的草稿;沒有打字,免得黏在草稿後面")
     if state != "empty":
@@ -594,6 +645,12 @@ def exit_agent(
     with pane_lock(pane):
         before = exit_hints(pane) if kind == pane_agents.CODEX else []
         type_into_agent(pane, kind, session, kind.exit_command, pid=pid)
+        # 額度用完時 agy 會自己跳出面板，剛打的 /exit 被吃掉(2026-12-14):關掉面板再打一次
+        if (
+            kind == pane_agents.AGY and not wait_for_shell(pane, pid, AGY_PANEL_WAIT)
+            and agent(pane) is not None and _agy_panel_open(pane)
+        ):
+            type_into_agent(pane, kind, session, kind.exit_command, pid=pid)
         if not wait_for_shell(pane, pid, timeout):
             raise ExitNotConfirmed(
                 f"窗格 {pane} 打了 {kind.exit_command} 後 {int(timeout)} 秒內沒有確認回到 shell"
@@ -643,12 +700,15 @@ def self_pane() -> str:
 # ─── background jobs ──────────────────────────────────────────
 
 
+def pane_key(pane: str) -> str:
+    """A file-name-safe key for this pane under this herdr: each herdr has its own w1:p1."""
+    return f"{re.sub(r'[^A-Za-z0-9]', '_', pane)}-{_digest(_where(''), pane)[:12]}"
+
+
 def _schedule_path(pane: str) -> Path:
     from .autoupdate import state_dir
 
-    # 每個 herdr 都有自己的 w1:p1:記號要連 socket 一起算
-    tag = _digest(_where(""), pane)[:12]
-    return state_dir() / f"pane-scheduled-{re.sub(r'[^A-Za-z0-9]', '_', pane)}-{tag}.lock"
+    return state_dir() / f"pane-scheduled-{pane_key(pane)}.lock"
 
 
 def claim_schedule(pane: str) -> None:

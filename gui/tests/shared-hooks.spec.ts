@@ -26,3 +26,22 @@ test("acg 內建的開場提醒列在共用 hook 裡，標成內建並顯示 Cod
   // 只有內建的時候，還是要告訴使用者怎麼分享自己的
   await expect(page.locator("#shared-hooks-hint")).toContainText("acg hooks share");
 });
+
+test("側欄 hook 顯示 herdr 安裝條件", async ({ page }) => {
+  await boot(page);
+  await page.evaluate(() => {
+    const api = window.pywebview!.api;
+    const original = api.memory_info;
+    api.memory_info = async (...args) => ({
+      ...await original(...args),
+      shared_hooks: [
+        { name: "acg-sidebar-codex-model", event: "PostModelRequest", matcher: "", codex: "",
+          agy: "沒有分享給它", codex_untrusted: [], builtin: true },
+      ],
+    });
+  });
+  await page.locator("#automation-open").click();
+  const item = page.locator("#shared-hooks-list li");
+  await expect(item).toContainText("找得到 herdr 時依 context／用量更新側欄顏色");
+  await expect(item).not.toContainText("跟著記憶開關");
+});

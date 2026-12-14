@@ -35,6 +35,7 @@ CARRIED_OPTIONS = frozenset({"async", "once", "if", "shell"})
 CODEX_EVENTS = frozenset({
     "PreToolUse", "PermissionRequest", "PostToolUse", "PreCompact", "PostCompact",
     "SessionStart", "SessionEnd", "UserPromptSubmit", "SubagentStart", "SubagentStop",
+    "PostModelRequest",
 })
 # Antigravity 擋工具的回應格式沒有文件,PreToolUse 投過去會擋不住,所以不接
 AGY_EVENTS = frozenset({"PostToolUse", "SessionStart", "UserPromptSubmit"})
@@ -50,6 +51,15 @@ _RESERVED = frozenset({"inject"})
 # acg 自己投影給 Codex、Antigravity 的開場提醒;定義不能用這兩個名字。
 # 不放進 _RESERVED:轉接器靠 valid_name 認快照,放進去它們就跑不了
 _BUILTIN = {"acg-notices-codex": "codex", "acg-notices-agy": "agy"}
+# 額度用完自動換帳號:看 Codex 的 PostModelRequest(用完時不會有 Stop)
+_QUOTA = "acg-quota-codex"
+# agy 設定與 Windows 轉接器的快照都以名稱為鍵,不同事件不能同名。
+_SIDEBAR = {
+    "acg-sidebar-codex-start": ("codex", "SessionStart"),
+    "acg-sidebar-codex-model": ("codex", "PostModelRequest"),
+    "acg-sidebar-agy-start": ("agy", "SessionStart"),
+    "acg-sidebar-agy-prompt": ("agy", "UserPromptSubmit"),
+}
 _NOTICES = "__agent-notices"
 _ADAPTER = "__agy-hook"
 _AGY_ADAPTER_SECONDS = 10
@@ -142,7 +152,7 @@ def _definition_paths() -> list[Path]:
         return []
     return [
         path for path in sorted(root.glob("*.json"))
-        if valid_name(path.stem) and path.stem not in _BUILTIN and not path.is_symlink()
+        if valid_name(path.stem) and not is_builtin(path.stem) and not path.is_symlink()
     ]
 
 
@@ -156,7 +166,7 @@ def load_all() -> list[SharedHook]:
 
 
 def builtin_hooks() -> list[SharedHook]:
-    """acg's own SessionStart notices for Codex and Antigravity, while memory is on.
+    """Machine-specific hooks, including SessionStart notices while memory is on.
 
     Claude hears them from the memory-entry hook; the other two had no
     hook of acg's at all, so a failed nightly push or an old binary went
@@ -169,18 +179,78 @@ def builtin_hooks() -> list[SharedHook]:
         on = claude_hooks.installed(claude_hooks.read_settings(), claude_hooks.MEMORY_ENTRY)
     except (OSError, RuntimeError, ValueError):
         on = False
-    if not on:
-        return []
-    return [
+    notices = [
         SharedHook(name=name, event="SessionStart", command=_acg_command(_NOTICES, tool),
                    timeout=15, to=tool)
         for name, tool in _BUILTIN.items()
+    ] if on else []
+    return notices + _quota_hooks() + _sidebar_hooks()
+
+
+def _sidebar_hooks() -> list[SharedHook]:
+    from .agent_sidebar import find_herdr
+
+    if not find_herdr():
+        return []
+    # 跟額度換帳號同一個門檻：舊版 Codex 不一定認得 PostModelRequest
+    model_hooks = _codex_has_model_hooks()
+    return [
+        SharedHook(name=name, event=event, command=_acg_command("__agent-sidebar", tool),
+                   timeout=10, to=tool)
+        for name, (tool, event) in _SIDEBAR.items()
+        if event != "PostModelRequest" or model_hooks
     ]
 
 
+def is_sidebar(name: str) -> bool:
+    return name in _SIDEBAR
+
+
+def _quota_hooks() -> list[SharedHook]:
+    """Codex's automatic account switch, where it can work: two accounts and /proc.
+
+    switch_account reads the old account from the process environment,
+    which needs /proc; a machine with one account has nothing to switch to.
+    """
+    from . import keepalive_runner, pane_agents
+    from .codex_quota import HOOK_COMMAND
+
+    if _windows() or not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+        return []
+    try:
+        homes = keepalive_runner.codex_homes()
+    except OSError:
+        return []
+    if len(homes) < 2 or not _codex_has_model_hooks():
+        return []
+    return [SharedHook(name=_QUOTA, event="PostModelRequest",
+                       command=_acg_command(HOOK_COMMAND), timeout=10, to="codex")]
+
+
+# PostModelRequest 確認存在的最舊版本(0.177.4 驗證過);更舊的 Codex 不一定認得這個事件
+_MODEL_HOOKS_SINCE = (0, 177)
+
+
+def _codex_has_model_hooks() -> bool:
+    import shutil
+
+    from .autoupdate import _version
+
+    binary = shutil.which("codex")
+    if binary is None:
+        return False
+    parts = re.findall(r"\d+", _version([binary]))[:2]
+    return len(parts) == 2 and tuple(int(x) for x in parts) >= _MODEL_HOOKS_SINCE
+
+
+def is_quota(name: str) -> bool:
+    """acg's own Codex account switch, which follows the accounts, not the memory hook."""
+    return name == _QUOTA
+
+
 def is_builtin(name: str) -> bool:
-    """One of acg's own notices: shown beside the definitions, never unshared."""
-    return name in _BUILTIN
+    """One of acg's own hooks: shown beside the definitions, never unshared."""
+    return name in _BUILTIN or is_quota(name) or is_sidebar(name)
 
 
 def projected_hooks() -> list[SharedHook]:
@@ -200,8 +270,8 @@ def load_readable() -> "tuple[list[SharedHook], list[str]]":
 
 
 def definition_path(name: str) -> Path:
-    if not valid_name(name) or name in _BUILTIN:
-        reserved = ", ".join(sorted({*_RESERVED, *_BUILTIN}))
+    if not valid_name(name) or is_builtin(name):
+        reserved = ", ".join(sorted({*_RESERVED, *_BUILTIN, _QUOTA, *_SIDEBAR}))
         raise ValueError(f"名稱只能用小寫英數與 . _ -,且不能是 {reserved}:{name}")
     path = definitions_dir() / f"{name}.json"
     memory_paths.assert_plain_path(path, directory=False)
@@ -802,6 +872,7 @@ def _run_snapshot(
         done = subprocess.run(
             _shell(snapshot["command"]), input=stdin, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=timeout, check=False, cwd=cwd or None,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if _windows() else 0,
         )
     except subprocess.TimeoutExpired:
         _log(name, f"timed out after {timeout}s")
@@ -916,7 +987,8 @@ def _relay(args: list[str], payload: dict) -> dict:
     if loaded is None:
         return {}
     name, snapshot = loaded
-    if snapshot["event"] in AGY_EVENT_NAMES:
+    # Sidebar metadata can change between steps. Only cache prompt text for injection.
+    if snapshot["event"] in AGY_EVENT_NAMES and not is_sidebar(name):
         return _prompt_reply(name, snapshot, payload)
     converted = claude_payload(payload, snapshot["event"])
     # 跑的是 apply 當時定案的指令,跟 Claude Code、Codex 拿到的那份一樣
