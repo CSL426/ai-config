@@ -22,6 +22,9 @@ allowed-tools: Bash(acg hooks:*), Bash(ai-config hooks:*), Bash(acg apply:*), Ba
   夜間失敗提醒與「這格跑的是舊版」,它們也聽得到。窗格改名同步與 context 提醒仍只在 Claude。
   `hooks list` 與桌面 App 會把它們列在定義後面、標成內建,一樣顯示各工具與 Codex 信任狀態;
   它們不能 `unshare`,要關就關記憶(memory-entry)。
+- 有兩個以上 Codex 帳號又有 `/proc` 的機器，`apply` 另外替 Codex 裝 `acg-quota-codex`
+  (`PostModelRequest`):額度用完時自動換帳號接回同一段對話並打「繼續」,見 agents 技能。
+  一樣標成內建、不能取這個名字當定義。
 
 ## 分享
 

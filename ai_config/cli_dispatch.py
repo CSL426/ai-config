@@ -91,6 +91,14 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
         from .agents_restart import run_notify_detached as agents_reload_notify_detached
 
         return agents_reload_notify_detached(args[1:])
+    if args and args[0] == "__codex-quota":
+        from .codex_quota import run_hook as codex_quota_hook
+
+        return codex_quota_hook(args[1:])
+    if args and args[0] == "__codex-auto-switch":
+        from .codex_quota import run_detached as codex_auto_switch
+
+        return codex_auto_switch(args[1:])
     if args and args[0] == "__rc-autostart":
         from .rc_autostart import run_detached as rc_autostart_detached
 

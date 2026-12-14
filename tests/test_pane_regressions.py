@@ -6,6 +6,7 @@ answered at the subprocess boundary, and asserts on what reached the pane.
 """
 
 import contextlib
+import json
 import subprocess
 import threading
 from pathlib import Path
@@ -740,3 +741,91 @@ def test_an_old_binary_that_exits_late_is_resumed_not_left_a_bare_shell(
 
     assert pane.kind == "claude" and pane.real == "s1"
     assert "/acg:pickup" not in fake.typed_lines("w1:p2")
+
+
+# ─── Codex usage limit: resume on another account and continue ──
+
+LIMIT_SCREEN = "■ You've hit your usage limit. Upgrade to Pro or try again at 10:03 PM.\n"
+
+
+def _spent(fake: pane_fake.FakeHerdr, old: Path, sqlite: Path) -> pane_fake.Pane:
+    return fake.add(
+        "w1:pA", kind="codex", real=TA, scrollback=LIMIT_SCREEN,
+        env={"CODEX_HOME": str(old), "CODEX_SQLITE_HOME": str(sqlite)},
+    )
+
+
+def test_a_spent_codex_resumes_on_the_other_account_and_continues(
+    fake: pane_fake.FakeHerdr, two_accounts: "tuple[Path, Path, Path]",
+) -> None:
+    """2026-12-14: .codex-set ran out mid-task; the work should carry on under .codex-csl."""
+    from ai_config import codex_quota
+
+    old, new, sqlite = two_accounts
+    pane = _spent(fake, old, sqlite)
+
+    message = codex_quota.auto_switch("w1:pA")
+
+    assert pane.kind == "codex" and pane.real == TA
+    assert pane.env.get("CODEX_HOME") == str(new)
+    assert fake.typed_lines("w1:pA")[-1] == codex_quota.CONTINUE_TEXT
+    assert new.name in message
+
+
+def test_a_second_limit_soon_after_a_switch_stops_instead_of_bouncing(
+    fake: pane_fake.FakeHerdr, two_accounts: "tuple[Path, Path, Path]",
+) -> None:
+    from ai_config import codex_quota
+
+    old, _new, sqlite = two_accounts
+    _spent(fake, old, sqlite)
+    codex_quota.auto_switch("w1:pA")
+    typed = len(fake.typed_lines("w1:pA"))
+
+    with pytest.raises(pane_driver.PaneError, match="已經自動換過"):
+        codex_quota.auto_switch("w1:pA")
+
+    assert len(fake.typed_lines("w1:pA")) == typed
+
+
+def test_with_no_account_left_the_pane_keeps_its_conversation_and_it_is_reported(
+    fake: pane_fake.FakeHerdr, two_accounts: "tuple[Path, Path, Path]", monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import codex_quota
+
+    old, _new, sqlite = two_accounts
+    monkeypatch.setattr(agent_helpers, "_best_home", lambda homes, limits: None)
+    reported: list = []
+    monkeypatch.setattr(handoff_restart, "report_failure", lambda command, text: reported.append(text))
+    pane = _spent(fake, old, sqlite)
+
+    assert codex_quota.run_detached(["w1:pA"]) == 1
+
+    assert pane.kind == "codex" and pane.env.get("CODEX_HOME") == str(old)
+    assert codex_quota.CONTINUE_TEXT not in fake.typed_lines("w1:pA")
+    assert reported and "沒有自動換帳號" in reported[0]
+
+
+@pytest.mark.parametrize(("status", "error", "scheduled"), [
+    ("failed", "You've hit your usage limit. Upgrade to Pro", True),
+    ("failed", "stream disconnected before completion", False),
+    ("completed", None, False),
+])
+def test_the_quota_hook_schedules_only_on_a_usage_limit(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+    status: str, error: "str | None", scheduled: bool,
+) -> None:
+    from ai_config import codex_quota
+
+    fake.add("w1:pA", kind="codex", real=TA)
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:pA")
+    monkeypatch.setattr(pane_agents, "resolve_codex_pane", lambda thread, fallback_pane="": "w1:pA")
+    started: list = []
+    monkeypatch.setattr(pane_driver, "spawn_detached", lambda args, pane: started.append(args))
+    payload = {"hook_event_name": "PostModelRequest", "status": status, "error": error, "thread_id": TA}
+
+    for _ in range(2):  # Codex 重試同一個請求也會再觸發
+        monkeypatch.setattr("sys.stdin", __import__("io").StringIO(json.dumps(payload)))
+        assert codex_quota.run_hook([]) == 0
+
+    assert started == ([[codex_quota.COMMAND, "w1:pA"]] if scheduled else [])

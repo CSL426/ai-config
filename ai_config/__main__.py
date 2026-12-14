@@ -148,6 +148,8 @@ def usage() -> None:
     print("                  type into a helper's empty box; close only panes acg spawned;")
     print("                  archive a closed helper's verified Codex thread, or")
     print("                  move a Codex out of quota to another account, same session")
+    print("                  (with two accounts and /proc this also happens by itself:")
+    print("                  a PostModelRequest hook switches and types 繼續)")
     print("  agents remove-worktree <worktree> [--force]")
     print("                  remove a git worktree only when no herdr pane sits in it")
     print("  agents tidy [--dry-run | --yes] [--older-than-hours N] [--json]")

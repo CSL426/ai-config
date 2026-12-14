@@ -826,6 +826,17 @@ a bare shell, it resumes the same thread under the original account. Without
 `/proc` (macOS and native Windows), it refuses because the running Codex
 process's `CODEX_HOME` and `CODEX_SQLITE_HOME` cannot be read.
 
+The switch also happens by itself. Where it can work (two or more Codex
+accounts and `/proc`), `apply` gives Codex a built-in `PostModelRequest`
+hook, `acg-quota-codex`: a usage limit ends the turn without `Stop`, but
+that event carries the error. When the error is a usage limit, the hook
+finds the pane by the thread id and starts a detached process, which waits
+for the turn to end, runs the same switch and types `繼續` so the
+interrupted work carries on. A second limit in the same pane within 15
+minutes is not switched again (every account spent, or a stale quota
+record): it is reported at the next session start and as a herdr
+notification instead.
+
 ### Archiving disposable Codex threads
 
 Run `{entrypoint} agents tidy` or add `--dry-run` to preview. Add `--yes`

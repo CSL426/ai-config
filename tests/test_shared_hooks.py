@@ -35,6 +35,11 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     # Codex 的投影在 Windows 走轉接器;要測 Windows 的測試自己打開
     monkeypatch.setattr(shared_hooks, "_windows", lambda: False)
+    # 一個 Codex 帳號:額度用完自動換帳號的 hook 不出現;要測它的測試自己給兩個
+    from ai_config import keepalive_runner, pane_agents
+
+    monkeypatch.setattr(keepalive_runner, "codex_homes", lambda: [homes[0]])
+    monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: True)
     return tmp_path
 
 
@@ -912,3 +917,45 @@ def test_a_stale_context_file_is_pruned_so_the_gate_closes_again(
 
     assert not stale.exists()
     assert fresh.exists()
+
+
+# ─── Codex: switch account when the quota runs out ───
+
+def _two_accounts(world: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ai_config import keepalive_runner
+
+    monkeypatch.setattr(keepalive_runner, "codex_homes", lambda: [world / ".codex", world / ".codex-work"])
+
+
+def test_codex_gets_the_quota_hook_on_post_model_request_with_two_accounts(
+    world: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-14: a usage limit ends the turn without Stop; PostModelRequest carries the error."""
+    _two_accounts(world, monkeypatch)
+
+    shared_hooks.project_tools(["codex", "agy"])
+
+    document = json.loads((world / ".codex" / "hooks.json").read_text(encoding="utf-8"))
+    [entry] = _entries(document, "PostModelRequest")
+    assert shlex.split(entry["command"]) == ["/opt/acg/ai-config", "__codex-quota"]
+    agy = json.loads(remember_hosts.AGY_HOOKS.read_text(encoding="utf-8")) if remember_hosts.AGY_HOOKS.exists() else {}
+    assert "acg-acg-quota-codex" not in agy
+    assert shared_hooks.pending_projection("codex") == []
+    with pytest.raises(ValueError, match="名稱"):
+        shared_hooks.definition_path("acg-quota-codex")
+
+
+@pytest.mark.parametrize("why", ["one-account", "no-proc", "windows"])
+def test_no_quota_hook_where_switching_cannot_work(
+    world: Path, monkeypatch: pytest.MonkeyPatch, why: str,
+) -> None:
+    from ai_config import pane_agents
+
+    if why != "one-account":
+        _two_accounts(world, monkeypatch)
+    if why == "no-proc":
+        monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: False)
+    if why == "windows":
+        monkeypatch.setattr(shared_hooks, "_windows", lambda: True)
+
+    assert not any(h.event == "PostModelRequest" for h in shared_hooks.builtin_hooks())
