@@ -1602,3 +1602,42 @@ def test_a_commit_landing_between_commit_and_check_is_not_pushed(
         capture_output=True, text=True, check=False,
     ).stdout
     assert "secret" not in remote.split()
+
+
+@pytest.mark.parametrize(("first", "continuation"), [
+    ("password: !!str |\n", "  #Fixture9\n"),
+    ('password = """demo\n', 'Fixture9"""\n'),
+])
+def test_reviewed_header_cannot_exempt_multiline_password(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, first: str, continuation: str,
+) -> None:
+    tracked_memory(data_repo)
+    _write_secret_note(data_repo, first)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    assert push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE})) == 0
+
+    _quote(data_repo, first + continuation)
+    push.do_push("memory")
+    assert QUOTING_NOTE not in _pushed(data_repo)
+
+
+def test_unreviewed_history_during_confirmation_stays_local(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    index = tracked_memory(data_repo) / "MEMORY.md"
+    original = index.read_bytes()
+    before = git(data_repo, "rev-parse", "origin/main")
+    _quote(data_repo, "clean\n")
+
+    def confirm(prompt: str) -> bool:
+        # An independent writer restores the original tree, but its history still has the token.
+        for content in (_token_line().encode(), original):
+            index.write_bytes(content)
+            git(data_repo, "commit", "-qm", "other writer", "--only", "memory/MEMORY.md")
+        return True
+
+    patch_push(monkeypatch, "confirm_prompt", confirm)
+    result = push.do_push("memory")
+    assert git(data_repo, "rev-parse", "origin/main") == before
+    assert result != 0
+    assert git(data_repo, "rev-list", "--count", "origin/main..HEAD") == "2"

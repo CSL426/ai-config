@@ -327,6 +327,13 @@ _NOT_A_VALUE = re.compile(rb"[|>][-+0-9]*(?:\s+#.*)?|#.*|.*\\|[\[{(]")
 
 def _value_on_line(rest: bytes) -> bool:
     """Whether the text after a key on its own line is the value itself, not a pointer to the next line."""
+    # Quoted values can continue at column zero, including TOML multiline strings.
+    value = rest.strip(b" \t\r")
+    quote = value[:1]
+    if quote in (b'"', b"'") and (
+        value.startswith(quote * 3) or not value.endswith(quote) or value.endswith(b"\\" + quote)
+    ):
+        return False
     core = rest.strip(b" \t\r`'\"")
     return bool(core) and not _NOT_A_VALUE.fullmatch(core) and any(c.isalnum() for c in core.decode("utf-8", "replace"))
 
@@ -364,18 +371,20 @@ def _continues(view: bytes, line: bytes, line_end: int) -> bool:
     to start a value on this line and carry it on the next; recognizing each
     one missed the next one (third review, 1.0.181), so any deeper line counts.
     """
-    # 空行與註解之後再縮排的也是同一個值(YAML 區塊可以夾空行、註解)
-    following = next(
-        (
-            row.rstrip(b"\r") for row in view[line_end + 1:].split(b"\n")
-            if row.strip() and not row.lstrip().startswith(b"#")
-        ),
-        b"",
-    )
-    if not following:
-        return False
     indent = len(line) - len(line.lstrip(b" \t"))
-    return len(following) - len(following.lstrip(b" \t")) > indent
+    while line_end < len(view):
+        start = line_end + 1
+        newline = view.find(b"\n", start)
+        line_end = len(view) if newline < 0 else newline
+        following = view[start:line_end]
+        if not following.strip():
+            continue
+        # An indented '#' can be literal YAML block content, even on its own.
+        if len(following) - len(following.lstrip(b" \t")) > indent:
+            return True
+        if not following.lstrip().startswith(b"#"):
+            return False
+    return False
 
 
 def looks_like_secret(text: str) -> bool:
