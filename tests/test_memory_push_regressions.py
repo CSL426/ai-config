@@ -237,6 +237,14 @@ def _token_line() -> str:
     return "UPDATE_TOKEN=" + "abc123def456" + "\n"
 
 
+def _untracked(repo: Path) -> list[str]:
+    """Changes left after a push, less the reviewed-line list a waiver leaves for the next push."""
+    return [
+        line[3:] for line in git(repo, "status", "--porcelain", "--untracked-files=all").splitlines()
+        if line[3:] != "memory/.secret-reviewed"
+    ]
+
+
 def _write_secret_note(repo: Path, text: str) -> Path:
     secret = repo / SECRET_NOTE
     secret.parent.mkdir(parents=True, exist_ok=True)
@@ -506,7 +514,7 @@ def test_only_the_reviewed_note_is_waived(
     pushed = git(data_repo, "ls-tree", "-r", "--name-only", "origin/main")
     assert "memory/topics/rule.md" in pushed
     assert SECRET_NOTE not in pushed
-    assert git(data_repo, "ls-files", "--others", "--exclude-standard") == SECRET_NOTE
+    assert _untracked(data_repo) == [SECRET_NOTE]
 
 
 def test_memory_push_takes_reviewed_paths_on_the_command_line(
@@ -575,7 +583,7 @@ def test_a_waived_renamed_note_takes_its_old_name_with_it(
     pushed = git(data_repo, "ls-tree", "-r", "--name-only", "origin/main")
     assert SECRET_NOTE in pushed
     assert SECRET_NOTE.replace(".done.md", ".md") not in pushed
-    assert git(data_repo, "status", "--porcelain") == ""
+    assert _untracked(data_repo) == []
 
 
 @pytest.mark.parametrize("waived", ["claude/settings.json", "memory/../claude/settings.json", "outside"])
@@ -1058,6 +1066,49 @@ def test_a_waiver_covers_only_the_version_that_was_read(
     assert git(data_repo, "rev-list", "--count", "origin/main..HEAD") == "2"
 
 
+def test_waiver_does_not_follow_edits_before_staging(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tracked_memory(data_repo)
+    note = _write_secret_note(data_repo, CJS)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    stage = push_publish._stage_push_changes
+
+    def append_before_staging(*args, **kwargs):
+        note.write_text(CJS + _token_line(), encoding="utf-8")
+        return stage(*args, **kwargs)
+
+    monkeypatch.setattr(push_publish, "_stage_push_changes", append_before_staging)
+    push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE}))
+    assert SECRET_NOTE not in _pushed(data_repo)
+    assert _token_line() in note.read_text(encoding="utf-8")
+    assert not (data_repo / "memory/.secret-reviewed").exists()
+
+
+def test_shell_default_does_not_mask_a_token_in_the_name(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tracked_memory(data_repo)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    token = "ghp_" + "A1" * 18
+    _quote(data_repo, f"`{token}:-admin`\n")
+    push.do_push("memory")
+    assert QUOTING_NOTE not in _pushed(data_repo)
+
+
+def test_reviewed_yaml_alias_does_not_exempt_another_anchor_value(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tracked_memory(data_repo)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    alias = "password: *pw\n"
+    _write_secret_note(data_repo, "config: &pw example\n" + alias)
+    assert push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE})) == 0
+    _quote(data_repo, "config: &pw Fixture9\n" + alias)
+    push.do_push("memory")
+    assert QUOTING_NOTE not in _pushed(data_repo)
+
+
 def test_an_interrupted_step_aside_keeps_notes_saved_meanwhile(
     data_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
@@ -1274,3 +1325,362 @@ def test_the_hint_prints_no_waiver_line_that_cannot_work(
     out = capsys.readouterr().out
     assert "--allow-secret-path" not in out
     assert "memory push  --yes" not in out
+
+
+# ─── a line someone reviewed is not held again elsewhere ───────
+
+# 12/07 的 openVman 日誌，12/10、12/12 的日誌引用了同一句,每天都被擋、手動放行了 4 次
+GRAFANA = "Grafana admin 疑舊 compose 預設 `GRAFANA_PASSWORD:-admin`(DB 6/16 建)\n"
+# source-evaluation.md:講 .cjs 被誤判的那一行
+CJS = "推送被憑證檢查擋(.cjs 程式碼裡的 `token =`,誤判),等使用者放行\n"
+QUOTING_NOTE = "memory/projects/o--r/journal/today-2026-12-12.done.md"
+
+
+def _quote(repo: Path, text: str) -> None:
+    note = repo / QUOTING_NOTE
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text(text, encoding="utf-8")
+
+
+def _pushed(repo: Path) -> str:
+    return git(repo, "ls-tree", "-r", "--name-only", "origin/main")
+
+
+def test_a_shell_default_written_in_a_note_is_not_a_credential(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tracked_memory(data_repo)
+    _quote(data_repo, GRAFANA)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory") == 0
+    assert QUOTING_NOTE in _pushed(data_repo)
+
+
+def test_a_reviewed_line_in_another_note_is_not_held_again(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-14: journals quote the day before; one waiver per file meant a waiver every day."""
+    tracked_memory(data_repo)
+    _write_secret_note(data_repo, CJS)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    assert push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE})) == 0
+
+    _quote(data_repo, "# 昨天\n" + CJS)
+    assert push.do_push("memory") == 0
+
+    assert QUOTING_NOTE in _pushed(data_repo)
+    assert "memory/.secret-reviewed" in _pushed(data_repo)
+
+
+@pytest.mark.parametrize("later", [
+    'password = "Tr0ub4dor&3Real"\n',
+    'password = "example of config" Hunter2Xy9\n',
+    '"api_key": "abcREAL123456"\n',
+])
+def test_a_reviewed_key_does_not_let_a_new_value_through(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, later: str,
+) -> None:
+    """Review 1.0.181: remembering `password =` alone let every later password through."""
+    tracked_memory(data_repo)
+    _write_secret_note(data_repo, 'password = "example of config"\n"api_key": "x"\n')
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    assert push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE})) == 0
+
+    _quote(data_repo, later)
+    push.do_push("memory")
+
+    assert QUOTING_NOTE not in _pushed(data_repo)
+
+
+def test_only_what_was_pushed_is_remembered(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 1.0.181: a line appended to the note while the push ran was hashed as reviewed."""
+    from ai_config import push_preflight, safety
+
+    tracked_memory(data_repo)
+    note = _write_secret_note(data_repo, CJS)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    assert push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE})) == 0
+
+    note.write_text(CJS + _token_line(), encoding="utf-8")
+    push_preflight.remember_reviewed_lines(frozenset({SECRET_NOTE}))
+
+    reviewed = safety.reviewed_keys(data_repo)
+    assert safety.carries_unreviewed_secret(_token_line().encode(), reviewed)
+    assert not safety.carries_unreviewed_secret(CJS.encode(), reviewed)
+
+
+def test_a_waiver_on_a_push_without_notes_remembers_nothing(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tracked_memory(data_repo)
+    _write_secret_note(data_repo, CJS)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    push.do_push("claude", allowed_secret_paths=frozenset({SECRET_NOTE}))
+
+    assert not (data_repo / "memory/.secret-reviewed").exists()
+
+
+def test_line_matching_rules() -> None:
+    from ai_config import safety
+
+    reviewed = safety.reviewed_keys_of([CJS.encode()])
+    assert not safety.carries_unreviewed_secret(b"  " + CJS.encode(), reviewed)
+    assert safety.carries_unreviewed_secret(CJS.replace("`token =`", "`token = Zq9`").encode(), reviewed)
+    # 跨行才成立的比對沒有一行可以對得上:照樣算
+    assert safety.carries_unreviewed_secret(b"password:\n  hunter2X9\n", reviewed)
+    # shell 預設值例外只認公開的預設與佔位詞
+    assert safety.carries_unreviewed_secret(b"`DB_PASSWORD:-s3cr3tXy9`\n", frozenset())
+    assert not safety.carries_unreviewed_secret(b"`DB_PASSWORD:-admin`\n", frozenset())
+
+
+def test_a_linked_reviewed_list_is_ignored(tmp_path: Path) -> None:
+    from ai_config import safety
+
+    real = tmp_path / "elsewhere"
+    real.write_text(safety.reviewed_keys_of([CJS.encode()]).__iter__().__next__() + "\n", encoding="utf-8")
+    target = tmp_path / safety.REVIEWED_FILE
+    target.parent.mkdir(parents=True)
+    try:
+        target.symlink_to(real)
+    except OSError:
+        pytest.skip("this machine cannot create a symbolic link")
+    assert safety.reviewed_keys(tmp_path) == frozenset()
+
+
+# 在執行時才組出來:原始碼裡的私鑰開頭會被 gitleaks 擋下
+PEM = "-----BEGIN OPENSSH " + "PRIVATE KEY-----"
+
+
+@pytest.mark.parametrize(("reviewed_text", "later"), [
+    # 第二家審查(Codex):key 在行尾、值在下一行，只看第一行就放過
+    ("password:\n", "password:\n  Fixture9Real\n"),
+    (PEM + "\n", PEM + "\nb3BlbnNzaC1rZXk\n"),
+    (f"`{PEM}`\n", f"`{PEM}`\nb3BlbnNzaC1rZXk\n"),
+    # 跨行的比對被放行過的另一行遮掉
+    (CJS, CJS + "authorization: Bearer\nFixture9Real\n"),
+])
+def test_a_match_that_reaches_past_a_reviewed_line_is_held(reviewed_text: str, later: str) -> None:
+    from ai_config import safety
+
+    reviewed = safety.reviewed_keys_of([reviewed_text.encode()])
+    assert safety.carries_unreviewed_secret(later.encode(), reviewed)
+
+
+def test_the_record_reads_the_upstream_commit_not_a_newer_local_one(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Second review 1.0.181: a local commit made after the push was read as the pushed version."""
+    from ai_config import push_preflight, safety
+
+    tracked_memory(data_repo)
+    note = _write_secret_note(data_repo, CJS)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    assert push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE})) == 0
+    note.write_text(CJS + _token_line(), encoding="utf-8")
+    git(data_repo, "commit", "-qam", "local only")
+
+    push_preflight.remember_reviewed_lines(frozenset({SECRET_NOTE}))
+
+    assert safety.carries_unreviewed_secret(_token_line().encode(), safety.reviewed_keys(data_repo))
+
+
+def test_outside_the_notes_the_shell_default_is_still_held(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import memory_index, paths
+
+    monkeypatch.setattr(paths, "SCRIPT_DIR", data_repo)
+    outside = data_repo / "claude" / "test.md"
+    outside.parent.mkdir(parents=True, exist_ok=True)
+    outside.write_text(GRAFANA, encoding="utf-8")
+
+    assert memory_index.carries_secret(outside)
+
+
+@pytest.mark.parametrize("first", ["password: |", "password: >-", "password: # demo", "password: \\\\", "password: {"])
+def test_a_reviewed_line_whose_value_starts_on_the_next_line_exempts_nothing(first: str) -> None:
+    """Second review 1.0.181: a YAML block or comment after the key is not the value."""
+    from ai_config import safety
+
+    reviewed = safety.reviewed_keys_of([f"{first}\n".encode()])
+    assert safety.carries_unreviewed_secret(f"{first}\n  Fixture9Real\n".encode(), reviewed)
+
+
+def test_the_record_reads_the_commit_this_push_sent_not_a_later_upstream(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Second review 1.0.181: another clone pushed before the record and its version was remembered."""
+    from ai_config import push_preflight, safety
+
+    tracked_memory(data_repo)
+    note = _write_secret_note(data_repo, CJS)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    sent = {}
+    real = push_preflight.remember_reviewed_lines
+
+    def later_upstream(paths):
+        sent["sha"] = push_preflight._PUSHED_SHA
+        # 推完、記錄前，另一份 clone 推了同一份筆記的新版
+        note.write_text(CJS + _token_line(), encoding="utf-8")
+        git(data_repo, "commit", "-qam", "other clone")
+        git(data_repo, "push", "-q")
+        real(paths)
+
+    monkeypatch.setattr(push_preflight, "remember_reviewed_lines", later_upstream)
+    assert push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE})) == 0
+
+    assert sent["sha"]
+    assert safety.carries_unreviewed_secret(_token_line().encode(), safety.reviewed_keys(data_repo))
+
+
+@pytest.mark.parametrize("first", ["password: !!str |", "password: &pw |-", "password: !secret abc", "  token: Zq9 >"])
+def test_a_reviewed_line_followed_by_a_deeper_line_exempts_nothing(first: str) -> None:
+    """Third review 1.0.181: YAML tags and anchors hid a block value; any continuation now counts."""
+    from ai_config import safety
+
+    reviewed = safety.reviewed_keys_of([f"{first}\n".encode()])
+    assert safety.carries_unreviewed_secret(f"{first}\n      Fixture9Real\n".encode(), reviewed)
+    # 同一行後面沒有更深的下一行，才算這一行自己就是全部
+    assert not safety.carries_unreviewed_secret(f"{first}\nnext: line\n".encode(), reviewed) or "|" in first
+
+
+def test_a_commit_slipped_in_before_git_push_is_not_remembered(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Third review 1.0.181: HEAD was read, a commit landed, git push sent that one."""
+    from ai_config import push_publish, safety
+
+    tracked_memory(data_repo)
+    note = _write_secret_note(data_repo, CJS)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    real = push_publish._run_repo_git
+
+    def slip(*args, **kwargs):
+        if args[:1] == ("push",):
+            note.write_text(CJS + _token_line(), encoding="utf-8")
+            git(data_repo, "commit", "-qam", "slipped in")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(push_publish, "_run_repo_git", slip)
+    push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE}))
+
+    # 遠端只能有審過的那一版：偷插進來的 commit 留在本機，下次推送再掃描
+    remote_note = git(data_repo, "show", f"origin/main:{SECRET_NOTE}")
+    assert _token_line().strip() not in remote_note
+    assert safety.carries_unreviewed_secret(_token_line().encode(), safety.reviewed_keys(data_repo))
+    assert safety.carries_unreviewed_secret(_token_line().encode(), safety.reviewed_keys(data_repo))
+
+
+def test_pushing_an_existing_reviewed_commit_remembers_its_lines(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import safety
+
+    tracked_memory(data_repo)
+    _write_secret_note(data_repo, CJS)
+    git(data_repo, "add", "memory")
+    git(data_repo, "commit", "-qm", "already committed")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE})) == 0
+
+    assert not safety.carries_unreviewed_secret(CJS.encode(), safety.reviewed_keys(data_repo))
+
+
+def test_a_blank_line_does_not_hide_a_deeper_continuation() -> None:
+    """Fourth review 1.0.181: a blank line between the key and the indented value."""
+    from ai_config import safety
+
+    reviewed = safety.reviewed_keys_of([b"password: !!str |\n"])
+    assert safety.carries_unreviewed_secret(b"password: !!str |\n\n  Fixture9Real\n", reviewed)
+
+
+def test_a_comment_does_not_hide_a_deeper_continuation() -> None:
+    """Fifth review 1.0.181: a comment line between the key and the indented value."""
+    from ai_config import safety
+
+    reviewed = safety.reviewed_keys_of([b"password: !!str\n"])
+    assert safety.carries_unreviewed_secret(b"password: !!str\n# comment\n  Fixture9Real\n", reviewed)
+
+
+def test_a_commit_landing_between_commit_and_check_is_not_pushed(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fifth review 1.0.181: a secret commit before HEAD was read, a fixing one before its tree was."""
+    from ai_config import push_publish
+
+    tracked_memory(data_repo)
+    (data_repo / "memory/note.md").write_text("clean\n", encoding="utf-8")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    real = push_publish._run_repo_git
+    state = {"committed": False, "step": 0}
+    other = data_repo / "memory/other.md"
+
+    def writer(*args, **kwargs):
+        if args[:1] == ("commit",):
+            reply = real(*args, **kwargs)
+            state["committed"] = True
+            return reply
+        if state["committed"] and args[:1] == ("rev-parse",) and state["step"] < 2:
+            state["step"] += 1
+            if state["step"] == 1:  # 讀 SHA 之前:另一個寫入者提交假密碼
+                other.write_text(_token_line(), encoding="utf-8")
+                git(data_repo, "add", "memory/other.md")
+                git(data_repo, "commit", "-qm", "secret")
+                return real(*args, **kwargs)
+            # 讀樹之前：再提交一個把它刪掉的 commit,讓樹看起來跟審過的一樣
+            git(data_repo, "rm", "-q", "memory/other.md")
+            git(data_repo, "commit", "-qm", "fix")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(push_publish, "_run_repo_git", writer)
+    push.do_push("memory")
+
+    remote = subprocess.run(
+        ["git", "-C", str(data_repo), "log", "--format=%s", "origin/main"],
+        capture_output=True, text=True, check=False,
+    ).stdout
+    assert "secret" not in remote.split()
+
+
+@pytest.mark.parametrize(("first", "continuation"), [
+    ("password: !!str |\n", "  #Fixture9\n"),
+    ('password = """demo\n', 'Fixture9"""\n'),
+])
+def test_reviewed_header_cannot_exempt_multiline_password(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, first: str, continuation: str,
+) -> None:
+    tracked_memory(data_repo)
+    _write_secret_note(data_repo, first)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    assert push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE})) == 0
+
+    _quote(data_repo, first + continuation)
+    push.do_push("memory")
+    assert QUOTING_NOTE not in _pushed(data_repo)
+
+
+def test_unreviewed_history_during_confirmation_stays_local(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    index = tracked_memory(data_repo) / "MEMORY.md"
+    original = index.read_bytes()
+    before = git(data_repo, "rev-parse", "origin/main")
+    _quote(data_repo, "clean\n")
+
+    def confirm(prompt: str) -> bool:
+        # An independent writer restores the original tree, but its history still has the token.
+        for content in (_token_line().encode(), original):
+            index.write_bytes(content)
+            git(data_repo, "commit", "-qm", "other writer", "--only", "memory/MEMORY.md")
+        return True
+
+    patch_push(monkeypatch, "confirm_prompt", confirm)
+    result = push.do_push("memory")
+    assert git(data_repo, "rev-parse", "origin/main") == before
+    assert result != 0
+    assert git(data_repo, "rev-list", "--count", "origin/main..HEAD") == "2"

@@ -1,5 +1,6 @@
 """Path preflight checks for managed repository and live destinations."""
 
+import hashlib
 import os
 import re
 import stat
@@ -279,6 +280,119 @@ SECRET_PATTERN = re.compile(
     rb"sk-(?:proj-)?" + _RANDOM + rb"[A-Za-z0-9_-]{20,})",
     re.IGNORECASE,
 )
+
+
+# 使用者讀過、確認是誤判的整行(--allow-secret-path):只存雜湊，不存內容。
+# 只認一字不差的整行：片段會只剩 key(`password =`),放行一次就連之後的真值也放過
+REVIEWED_FILE = "memory/.secret-reviewed"
+_KEY = re.compile(r"[0-9a-f]{64}")
+# 筆記裡用行內程式碼寫的 shell 預設值寫法，值是公開的預設或佔位詞:在講 compose 的寫法，
+# 不是憑證(openVman 12/07 的 `GRAFANA_PASSWORD:-admin` 被之後每天的日誌引用、每天擋)
+_SHELL_DEFAULT = re.compile(
+    rb"`[A-Za-z_][A-Za-z0-9_]*:-(?:admin|unused|dummy|example|placeholder|redacted)?`"
+)
+
+
+def _line_key(line: bytes) -> str:
+    return hashlib.sha256(line.strip()).hexdigest()
+
+
+def _note_view(data: bytes) -> bytes:
+    def mask_default(match: re.Match[bytes]) -> bytes:
+        # The default is public, but the variable name can itself contain a token.
+        name = match.group()[1:].partition(b":")[0]
+        return match.group() if SECRET_PATTERN.search(name) else b"``"
+
+    return _SHELL_DEFAULT.sub(mask_default, data)
+
+
+def reviewed_keys_of(contents: "list[bytes]") -> "frozenset[str]":
+    """The keys of every whole line the check flags in these contents."""
+    return frozenset(
+        _line_key(line) for data in contents for line in _note_view(data).splitlines()
+        if SECRET_PATTERN.search(line)
+    )
+
+
+def reviewed_keys(root: Path) -> "frozenset[str]":
+    path = root / REVIEWED_FILE
+    try:
+        # 一份清單決定哪些行不擋:連結指到別處的不算
+        if path.is_symlink() or is_reparse_point(path):
+            return frozenset()
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return frozenset()
+    return frozenset(line.strip() for line in text.splitlines() if _KEY.fullmatch(line.strip()))
+
+
+# 這些在 key 後面時，值其實從下一行開始:YAML 區塊(| >)、註解、續行、還沒收尾的結構
+_NOT_A_VALUE = re.compile(rb"[|>][-+0-9]*(?:\s+#.*)?|#.*|.*\\|[\[{(]")
+
+
+def _value_on_line(rest: bytes) -> bool:
+    """Whether the text after a key on its own line is the value itself, not a pointer to the next line."""
+    # Quoted values can continue at column zero, including TOML multiline strings.
+    value = rest.strip(b" \t\r")
+    # YAML aliases refer to an anchor whose value is outside the reviewed line.
+    if b"*" in value:
+        return False
+    quote = value[:1]
+    if quote in (b'"', b"'") and (
+        value.startswith(quote * 3) or not value.endswith(quote) or value.endswith(b"\\" + quote)
+    ):
+        return False
+    core = rest.strip(b" \t\r`'\"")
+    return bool(core) and not _NOT_A_VALUE.fullmatch(core) and any(c.isalnum() for c in core.decode("utf-8", "replace"))
+
+
+def carries_unreviewed_secret(data: bytes, reviewed: "frozenset[str]") -> bool:
+    """Whether a note holds a credential-looking match nobody has reviewed.
+
+    Every match over the whole note is judged on its own. It is exempt only
+    when it lies inside one line whose exact text was reviewed and that line
+    also holds what follows the key. A key at the end of a line, whose value
+    may be on the next one, a private-key header, whose body follows, and a
+    match that crosses lines are always held (second review, 1.0.181).
+    """
+    view = _note_view(data)
+    for match in SECRET_PATTERN.finditer(view):
+        line_start = view.rfind(b"\n", 0, match.start()) + 1
+        newline = view.find(b"\n", match.start())
+        line_end = len(view) if newline < 0 else newline
+        line = view[line_start:line_end]
+        if match.end() > line_end or b"PRIVATE KEY" in match.group().upper():
+            return True
+        if not _value_on_line(view[match.end():line_end]):
+            return True
+        if _continues(view, line, line_end):
+            return True
+        if _line_key(line) not in reviewed:
+            return True
+    return False
+
+
+def _continues(view: bytes, line: bytes, line_end: int) -> bool:
+    """Whether the next line is indented deeper: then the value may go on there.
+
+    YAML alone has block markers, tags (!!str), anchors (&pw) and more ways
+    to start a value on this line and carry it on the next; recognizing each
+    one missed the next one (third review, 1.0.181), so any deeper line counts.
+    """
+    indent = len(line) - len(line.lstrip(b" \t"))
+    while line_end < len(view):
+        start = line_end + 1
+        newline = view.find(b"\n", start)
+        line_end = len(view) if newline < 0 else newline
+        following = view[start:line_end]
+        if not following.strip():
+            continue
+        # An indented '#' can be literal YAML block content, even on its own.
+        if len(following) - len(following.lstrip(b" \t")) > indent:
+            return True
+        if not following.lstrip().startswith(b"#"):
+            return False
+    return False
 
 
 def looks_like_secret(text: str) -> bool:
