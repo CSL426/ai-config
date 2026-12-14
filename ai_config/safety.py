@@ -282,48 +282,56 @@ SECRET_PATTERN = re.compile(
 )
 
 
-# 使用者讀過、確認是誤判的片段(--allow-secret-path):只存雜湊，不存內容。
-# 日誌會引用前一天的內容，同一句說明文字每天換一份檔案、換一種上下文出現;
-# 放行只認檔案時，每天都要再放行一次(2026-12 openVman 日誌連續放行 4 次)
+# 使用者讀過、確認是誤判的整行(--allow-secret-path):只存雜湊，不存內容。
+# 只認一字不差的整行：片段會只剩 key(`password =`),放行一次就連之後的真值也放過
 REVIEWED_FILE = "memory/.secret-reviewed"
 _KEY = re.compile(r"[0-9a-f]{64}")
-# 比對到的 key 只到 = 或 : 為止:片段要連後面的值一起算，值改了就是另一個片段
-_VALUE = re.compile(rb"[ \t]*[^\s`'\"()\[\],;]*")
+# 筆記裡用行內程式碼寫的 shell 預設值寫法，值是公開的預設或佔位詞:在講 compose 的寫法，
+# 不是憑證(openVman 12/07 的 `GRAFANA_PASSWORD:-admin` 被之後每天的日誌引用、每天擋)
+_SHELL_DEFAULT = re.compile(
+    rb"`[A-Za-z_][A-Za-z0-9_]*:-(?:admin|unused|dummy|example|placeholder|redacted)?`"
+)
 
 
-def _fragments(data: bytes) -> "list[bytes]":
-    """Each flagged piece: what the check matched plus the value right after it."""
-    found = []
-    for match in SECRET_PATTERN.finditer(data):
-        tail = _VALUE.match(data, match.end())
-        found.append(data[match.start(): tail.end() if tail else match.end()].strip())
-    return found
+def _line_key(line: bytes) -> str:
+    return hashlib.sha256(line.strip()).hexdigest()
 
 
-def _key(fragment: bytes) -> str:
-    return hashlib.sha256(fragment).hexdigest()
+def _note_view(data: bytes) -> bytes:
+    return _SHELL_DEFAULT.sub(b"``", data)
 
 
 def reviewed_keys_of(contents: "list[bytes]") -> "frozenset[str]":
-    """The keys of every fragment the check flags in these contents."""
-    return frozenset(_key(fragment) for data in contents for fragment in _fragments(data))
+    """The keys of every whole line the check flags in these contents."""
+    return frozenset(
+        _line_key(line) for data in contents for line in _note_view(data).splitlines()
+        if SECRET_PATTERN.search(line)
+    )
 
 
 def reviewed_keys(root: Path) -> "frozenset[str]":
+    path = root / REVIEWED_FILE
     try:
-        text = (root / REVIEWED_FILE).read_text(encoding="utf-8")
+        # 一份清單決定哪些行不擋:連結指到別處的不算
+        if path.is_symlink() or is_reparse_point(path):
+            return frozenset()
+        text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return frozenset()
     return frozenset(line.strip() for line in text.splitlines() if _KEY.fullmatch(line.strip()))
 
 
 def carries_unreviewed_secret(data: bytes, reviewed: "frozenset[str]") -> bool:
-    """Whether data holds a credential-looking fragment nobody has reviewed.
+    """Whether a note holds a credential-looking line nobody has reviewed.
 
-    A fragment is exempt only by its exact text, value included: a new value
-    after a reviewed key is a different fragment and is held.
+    Only a whole line is exempt, by its exact text. A match that exists only
+    across lines has no single line to have been reviewed, so it counts.
     """
-    return any(_key(fragment) not in reviewed for fragment in _fragments(data))
+    view = _note_view(data)
+    if not SECRET_PATTERN.search(view):
+        return False
+    flagged = [line for line in view.splitlines() if SECRET_PATTERN.search(line)]
+    return not flagged or any(_line_key(line) not in reviewed for line in flagged)
 
 
 def looks_like_secret(text: str) -> bool:

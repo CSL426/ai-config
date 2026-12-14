@@ -184,7 +184,7 @@ def usage() -> None:
     print("                  push [--allow-secrets] [--allow-secret-path <path> ...] [--yes]")
     print("                    save the notebook now; --allow-secret-path waives the")
     print("                    credential check for one reviewed note only (the flagged")
-    print("                    key=value pieces are remembered, so a later quote passes); --yes skips")
+    print("                    lines are remembered, so the same line elsewhere passes); --yes skips")
     print("                    the confirmation, which an agent cannot answer; <path> is")
     print("                    memory/... or the note's path under ~/.claude/shared-memory;")
     print("                    a data repo behind its remote is fast-forwarded first")

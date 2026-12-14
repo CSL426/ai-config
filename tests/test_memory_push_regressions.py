@@ -1288,6 +1288,8 @@ def test_the_hint_prints_no_waiver_line_that_cannot_work(
 
 # 12/07 的 openVman 日誌，12/10、12/12 的日誌引用了同一句,每天都被擋、手動放行了 4 次
 GRAFANA = "Grafana admin 疑舊 compose 預設 `GRAFANA_PASSWORD:-admin`(DB 6/16 建)\n"
+# source-evaluation.md:講 .cjs 被誤判的那一行
+CJS = "推送被憑證檢查擋(.cjs 程式碼裡的 `token =`,誤判),等使用者放行\n"
 QUOTING_NOTE = "memory/projects/o--r/journal/today-2026-12-12.done.md"
 
 
@@ -1297,50 +1299,110 @@ def _quote(repo: Path, text: str) -> None:
     note.write_text(text, encoding="utf-8")
 
 
-def test_a_reviewed_line_quoted_in_another_note_is_not_held_again(
+def _pushed(repo: Path) -> str:
+    return git(repo, "ls-tree", "-r", "--name-only", "origin/main")
+
+
+def test_a_shell_default_written_in_a_note_is_not_a_credential(
     data_repo: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """2026-12-14: journals quote yesterday's; one waiver per file meant a waiver every day."""
     tracked_memory(data_repo)
-    _write_secret_note(data_repo, GRAFANA)
+    _quote(data_repo, GRAFANA)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory") == 0
+    assert QUOTING_NOTE in _pushed(data_repo)
+
+
+def test_a_reviewed_line_in_another_note_is_not_held_again(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-14: journals quote the day before; one waiver per file meant a waiver every day."""
+    tracked_memory(data_repo)
+    _write_secret_note(data_repo, CJS)
     patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
     assert push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE})) == 0
 
-    _quote(data_repo, GRAFANA)
+    _quote(data_repo, "# 昨天\n" + CJS)
     assert push.do_push("memory") == 0
 
-    pushed = git(data_repo, "ls-tree", "-r", "--name-only", "origin/main")
-    assert QUOTING_NOTE in pushed
-    assert "memory/.secret-reviewed" in pushed
+    assert QUOTING_NOTE in _pushed(data_repo)
+    assert "memory/.secret-reviewed" in _pushed(data_repo)
 
 
-def test_a_new_value_on_a_reviewed_looking_line_is_still_held(
-    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("later", [
+    'password = "Tr0ub4dor&3Real"\n',
+    'password = "example of config" Hunter2Xy9\n',
+    '"api_key": "abcREAL123456"\n',
+])
+def test_a_reviewed_key_does_not_let_a_new_value_through(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch, later: str,
 ) -> None:
+    """Review 1.0.181: remembering `password =` alone let every later password through."""
     tracked_memory(data_repo)
-    _write_secret_note(data_repo, GRAFANA)
+    _write_secret_note(data_repo, 'password = "example of config"\n"api_key": "x"\n')
     patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
     assert push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE})) == 0
 
-    _quote(data_repo, GRAFANA + _token_line())
+    _quote(data_repo, later)
     push.do_push("memory")
 
-    assert QUOTING_NOTE not in git(data_repo, "ls-tree", "-r", "--name-only", "origin/main")
+    assert QUOTING_NOTE not in _pushed(data_repo)
 
 
-def test_only_notes_are_exempted_by_a_reviewed_line() -> None:
+def test_only_what_was_pushed_is_remembered(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 1.0.181: a line appended to the note while the push ran was hashed as reviewed."""
+    from ai_config import push_preflight, safety
+
+    tracked_memory(data_repo)
+    note = _write_secret_note(data_repo, CJS)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    assert push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE})) == 0
+
+    note.write_text(CJS + _token_line(), encoding="utf-8")
+    push_preflight.remember_reviewed_lines(frozenset({SECRET_NOTE}))
+
+    reviewed = safety.reviewed_keys(data_repo)
+    assert safety.carries_unreviewed_secret(_token_line().encode(), reviewed)
+    assert not safety.carries_unreviewed_secret(CJS.encode(), reviewed)
+
+
+def test_a_waiver_on_a_push_without_notes_remembers_nothing(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tracked_memory(data_repo)
+    _write_secret_note(data_repo, CJS)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    push.do_push("claude", allowed_secret_paths=frozenset({SECRET_NOTE}))
+
+    assert not (data_repo / "memory/.secret-reviewed").exists()
+
+
+def test_line_matching_rules() -> None:
     from ai_config import safety
 
-    reviewed = safety.reviewed_keys_of([GRAFANA.encode()])
-    assert not safety.carries_unreviewed_secret(GRAFANA.encode(), reviewed)
+    reviewed = safety.reviewed_keys_of([CJS.encode()])
+    assert not safety.carries_unreviewed_secret(b"  " + CJS.encode(), reviewed)
+    assert safety.carries_unreviewed_secret(CJS.replace("`token =`", "`token = Zq9`").encode(), reviewed)
     # 跨行才成立的比對沒有一行可以對得上:照樣算
     assert safety.carries_unreviewed_secret(b"password:\n  hunter2X9\n", reviewed)
-    assert safety.carries_unreviewed_secret(_token_line().encode(), reviewed)
+    # shell 預設值例外只認公開的預設與佔位詞
+    assert safety.carries_unreviewed_secret(b"`DB_PASSWORD:-s3cr3tXy9`\n", frozenset())
+    assert not safety.carries_unreviewed_secret(b"`DB_PASSWORD:-admin`\n", frozenset())
 
 
-def test_a_reviewed_key_with_another_value_is_still_held() -> None:
+def test_a_linked_reviewed_list_is_ignored(tmp_path: Path) -> None:
     from ai_config import safety
 
-    reviewed = safety.reviewed_keys_of([b"CF token: CF acct ai360\n"])
-    assert not safety.carries_unreviewed_secret(b"(RO) CF token: CF acct ai360 later\n", reviewed)
-    assert safety.carries_unreviewed_secret(b"CF token: " + b"Zk29" + b"Qx7LmP04aa\n", reviewed)
+    real = tmp_path / "elsewhere"
+    real.write_text(safety.reviewed_keys_of([CJS.encode()]).__iter__().__next__() + "\n", encoding="utf-8")
+    target = tmp_path / safety.REVIEWED_FILE
+    target.parent.mkdir(parents=True)
+    try:
+        target.symlink_to(real)
+    except OSError:
+        pytest.skip("this machine cannot create a symbolic link")
+    assert safety.reviewed_keys(tmp_path) == frozenset()

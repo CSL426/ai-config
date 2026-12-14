@@ -438,7 +438,7 @@ def _held(path: str, content: bytes, reviewed: "frozenset[str]") -> bool:
     Only notes: the reviewed lines came from notes, and settings or scripts
     are where a real key would sit.
     """
-    if path.startswith(f"{MEMORY_SCOPE}/"):
+    if path.startswith(f"{MEMORY_SCOPE}/") and path.endswith(".md"):
         return carries_unreviewed_secret(content, reviewed)
     return bool(_SECRET_PATTERN.search(content))
 
@@ -943,20 +943,29 @@ def _place_reviewed(paths: "frozenset[str]") -> "frozenset[str] | None":
 
 
 def remember_reviewed_lines(paths: "frozenset[str]") -> None:
-    """Keep the flagged lines of the notes someone just reviewed, so a quote of them passes.
+    """Keep the flagged lines of the notes someone just reviewed, so the same line elsewhere passes.
 
-    Written after the push, in the memory directory, so the next memory push
-    takes the list to the other machines. Only hashes are stored.
+    Read from the commit that went out, never the working copy: a line added
+    to the note while the push ran was never reviewed. Only when that commit
+    is the upstream one. Written after the push, in the memory directory, so
+    the next memory push takes the list to the other machines.
     """
     from .memory_paths import _write_text_atomic, assert_plain_path
     from .safety import REVIEWED_FILE, reviewed_keys_of
 
+    head = _run_repo_git("rev-parse", "HEAD")
+    upstream = _run_repo_git("rev-parse", "@{upstream}")
+    if head.returncode != 0 or upstream.returncode != 0 or head.stdout != upstream.stdout:
+        return
     contents = []
     for path in sorted(paths):
-        try:
-            contents.append((SCRIPT_DIR / path).read_bytes())
-        except OSError:
+        if not (path.startswith(f"{MEMORY_SCOPE}/") and path.endswith(".md")):
             continue
+        blob = subprocess.run(
+            ["git", "-C", str(SCRIPT_DIR), "show", f"HEAD:{path}"], capture_output=True, check=False,
+        )
+        if blob.returncode == 0:
+            contents.append(blob.stdout)
     added = reviewed_keys_of(contents)
     known = reviewed_keys(SCRIPT_DIR)
     if not added - known:
@@ -966,7 +975,7 @@ def remember_reviewed_lines(paths: "frozenset[str]") -> None:
         assert_plain_path(target, directory=False)
         _write_text_atomic(target, "".join(f"{key}\n" for key in sorted(known | added)))
     except (OSError, RuntimeError) as exc:
-        log_warn(f"Could not remember the reviewed lines ({exc}); the next quote will be held again")
+        log_warn(f"Could not remember the reviewed lines ({exc}); the next copy will be held again")
 
 
 def _without_reviewed(secret_paths: list[str]) -> list[str]:

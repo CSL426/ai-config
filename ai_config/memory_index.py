@@ -11,6 +11,7 @@ from . import memory_journal, memory_paths
 from .links import _path_identity
 from .note_merge import conflict_copies
 from .safety import (
+    SECRET_PATTERN,
     carries_unreviewed_secret,
     is_reparse_point,
     reviewed_keys,
@@ -127,7 +128,10 @@ def carries_secret(path: Path) -> bool:
     try:
         from . import paths as _paths
 
-        return carries_unreviewed_secret(path.read_bytes(), reviewed_keys(_paths.SCRIPT_DIR))
+        data = path.read_bytes()
+        if path.suffix != ".md":
+            return bool(SECRET_PATTERN.search(data))
+        return carries_unreviewed_secret(data, reviewed_keys(_paths.SCRIPT_DIR))
     except OSError:
         return False
 
