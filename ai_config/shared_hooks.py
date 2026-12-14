@@ -195,10 +195,31 @@ def _quota_hooks() -> list[SharedHook]:
         homes = keepalive_runner.codex_homes()
     except OSError:
         return []
-    if len(homes) < 2:
+    if len(homes) < 2 or not _codex_has_model_hooks():
         return []
     return [SharedHook(name=_QUOTA, event="PostModelRequest",
                        command=_acg_command(HOOK_COMMAND), timeout=10, to="codex")]
+
+
+# PostModelRequest 確認存在的最舊版本(0.177.4 驗證過);更舊的 Codex 不一定認得這個事件
+_MODEL_HOOKS_SINCE = (0, 177)
+
+
+def _codex_has_model_hooks() -> bool:
+    import shutil
+
+    from .autoupdate import _version
+
+    binary = shutil.which("codex")
+    if binary is None:
+        return False
+    parts = re.findall(r"\d+", _version([binary]))[:2]
+    return len(parts) == 2 and tuple(int(x) for x in parts) >= _MODEL_HOOKS_SINCE
+
+
+def is_quota(name: str) -> bool:
+    """acg's own Codex account switch, which follows the accounts, not the memory hook."""
+    return name == _QUOTA
 
 
 def is_builtin(name: str) -> bool:

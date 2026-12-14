@@ -39,6 +39,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     from ai_config import keepalive_runner, pane_agents
 
     monkeypatch.setattr(keepalive_runner, "codex_homes", lambda: [homes[0]])
+    monkeypatch.setattr(shared_hooks, "_codex_has_model_hooks", lambda: True)
     monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: True)
     return tmp_path
 
@@ -945,7 +946,7 @@ def test_codex_gets_the_quota_hook_on_post_model_request_with_two_accounts(
         shared_hooks.definition_path("acg-quota-codex")
 
 
-@pytest.mark.parametrize("why", ["one-account", "no-proc", "windows"])
+@pytest.mark.parametrize("why", ["one-account", "no-proc", "windows", "old-codex"])
 def test_no_quota_hook_where_switching_cannot_work(
     world: Path, monkeypatch: pytest.MonkeyPatch, why: str,
 ) -> None:
@@ -957,5 +958,7 @@ def test_no_quota_hook_where_switching_cannot_work(
         monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: False)
     if why == "windows":
         monkeypatch.setattr(shared_hooks, "_windows", lambda: True)
+    if why == "old-codex":
+        monkeypatch.setattr(shared_hooks, "_codex_has_model_hooks", lambda: False)
 
     assert not any(h.event == "PostModelRequest" for h in shared_hooks.builtin_hooks())

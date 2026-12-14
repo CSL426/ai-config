@@ -153,7 +153,7 @@ acg agents rc disable
 
 Codex 顯示額度用完且本機有另一個帳號時，用 `acg agents switch-account <窗格>`。它依 keepalive 的用量紀錄選帳號，`/exit` 前先用 `/status` 確認 thread，等舊的 Codex 離開並比對它印出的 id，在同一窗格接回原 thread，再確認 ID。舊的 Codex 離開後任何一步失敗、窗格又回到空 shell 時，會用原帳號把同一段對話接回。沒有 `/proc` 的系統（macOS、原生 Windows）讀不到 Codex 行程的 `CODEX_HOME`／`CODEX_SQLITE_HOME`，不換帳號。
 
-這件事也會自動做：有兩個以上 Codex 帳號又有 `/proc` 的機器，`apply` 會替 Codex 裝內建的 `PostModelRequest` hook(`acg-quota-codex`)。額度用完時 Codex 不會觸發 `Stop`,但這個事件帶著錯誤訊息；是額度用完，就依對話 id 找到窗格，背景等這一輪結束、照上面的流程換帳號，再打「繼續」接著做。同一格 15 分鐘內又撞到上限就不再換(可能每個帳號都用完、或額度紀錄過期),改在下次開場提醒並發 herdr 通知。
+這件事也會自動做：有兩個以上 Codex 帳號又有 `/proc` 的機器，`apply` 會替 Codex 裝內建的 `PostModelRequest` hook(`acg-quota-codex`)。額度用完時 Codex 不會觸發 `Stop`,但這個事件帶著錯誤訊息；是額度用完，就依對話 id 找到窗格，背景等這一輪結束、照上面的流程換帳號，再打「繼續」接著做。換之前先用 `/status` 確認窗格裡還是撞到上限的那段對話。同一格 15 分鐘內又撞到上限就不再換(可能每個帳號都用完、或額度紀錄過期);沒做成的(包括找不到窗格)都記進 hook 記錄並發 herdr 通知。只裝在 Codex 0.177 以上。
 
 ## 封存拋棄式 Codex 對話
 

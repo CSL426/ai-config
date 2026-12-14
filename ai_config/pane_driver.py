@@ -643,12 +643,15 @@ def self_pane() -> str:
 # ─── background jobs ──────────────────────────────────────────
 
 
+def pane_key(pane: str) -> str:
+    """A file-name-safe key for this pane under this herdr: each herdr has its own w1:p1."""
+    return f"{re.sub(r'[^A-Za-z0-9]', '_', pane)}-{_digest(_where(''), pane)[:12]}"
+
+
 def _schedule_path(pane: str) -> Path:
     from .autoupdate import state_dir
 
-    # 每個 herdr 都有自己的 w1:p1:記號要連 socket 一起算
-    tag = _digest(_where(""), pane)[:12]
-    return state_dir() / f"pane-scheduled-{re.sub(r'[^A-Za-z0-9]', '_', pane)}-{tag}.lock"
+    return state_dir() / f"pane-scheduled-{pane_key(pane)}.lock"
 
 
 def claim_schedule(pane: str) -> None:

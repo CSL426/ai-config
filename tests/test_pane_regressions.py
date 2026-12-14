@@ -764,7 +764,7 @@ def test_a_spent_codex_resumes_on_the_other_account_and_continues(
     old, new, sqlite = two_accounts
     pane = _spent(fake, old, sqlite)
 
-    message = codex_quota.auto_switch("w1:pA")
+    message = codex_quota.auto_switch("w1:pA", TA)
 
     assert pane.kind == "codex" and pane.real == TA
     assert pane.env.get("CODEX_HOME") == str(new)
@@ -779,11 +779,11 @@ def test_a_second_limit_soon_after_a_switch_stops_instead_of_bouncing(
 
     old, _new, sqlite = two_accounts
     _spent(fake, old, sqlite)
-    codex_quota.auto_switch("w1:pA")
+    codex_quota.auto_switch("w1:pA", TA)
     typed = len(fake.typed_lines("w1:pA"))
 
     with pytest.raises(pane_driver.PaneError, match="已經自動換過"):
-        codex_quota.auto_switch("w1:pA")
+        codex_quota.auto_switch("w1:pA", TA)
 
     assert len(fake.typed_lines("w1:pA")) == typed
 
@@ -799,7 +799,7 @@ def test_with_no_account_left_the_pane_keeps_its_conversation_and_it_is_reported
     monkeypatch.setattr(handoff_restart, "report_failure", lambda command, text: reported.append(text))
     pane = _spent(fake, old, sqlite)
 
-    assert codex_quota.run_detached(["w1:pA"]) == 1
+    assert codex_quota.run_detached(["w1:pA", TA]) == 1
 
     assert pane.kind == "codex" and pane.env.get("CODEX_HOME") == str(old)
     assert codex_quota.CONTINUE_TEXT not in fake.typed_lines("w1:pA")
@@ -819,7 +819,7 @@ def test_the_quota_hook_schedules_only_on_a_usage_limit(
 
     fake.add("w1:pA", kind="codex", real=TA)
     monkeypatch.setenv("HERDR_PANE_ID", "w1:pA")
-    monkeypatch.setattr(pane_agents, "resolve_codex_pane", lambda thread, fallback_pane="": "w1:pA")
+    monkeypatch.setattr(pane_agents, "resolve_codex_pane", lambda thread, **_kw: "w1:pA")
     started: list = []
     monkeypatch.setattr(pane_driver, "spawn_detached", lambda args, pane: started.append(args))
     payload = {"hook_event_name": "PostModelRequest", "status": status, "error": error, "thread_id": TA}
@@ -828,4 +828,62 @@ def test_the_quota_hook_schedules_only_on_a_usage_limit(
         monkeypatch.setattr("sys.stdin", __import__("io").StringIO(json.dumps(payload)))
         assert codex_quota.run_hook([]) == 0
 
-    assert started == ([[codex_quota.COMMAND, "w1:pA"]] if scheduled else [])
+    assert started == ([[codex_quota.COMMAND, "w1:pA", TA]] if scheduled else [])
+
+
+def test_a_limit_resolved_to_the_wrong_pane_switches_nothing(
+    fake: pane_fake.FakeHerdr, two_accounts: "tuple[Path, Path, Path]",
+) -> None:
+    """Review 1.0.181: the resolver can land on a helper in the same folder; it must be refused."""
+    from ai_config import codex_quota
+
+    old, _new, sqlite = two_accounts
+    other = _spent(fake, old, sqlite)  # 這格的對話是 TA
+
+    with pytest.raises(pane_driver.PaneError, match="不是撞到上限的"):
+        codex_quota.auto_switch("w1:pA", TB)
+
+    assert other.env.get("CODEX_HOME") == str(old) and other.real == TA
+    assert codex_quota.CONTINUE_TEXT not in fake.typed_lines("w1:pA")
+
+
+def test_a_switch_that_cannot_continue_says_it_switched(
+    fake: pane_fake.FakeHerdr, two_accounts: "tuple[Path, Path, Path]", monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import codex_quota
+
+    old, new, sqlite = two_accounts
+    _spent(fake, old, sqlite)
+    reported: list = []
+    monkeypatch.setattr(handoff_restart, "report_failure", lambda command, text: reported.append(text))
+    real_type = pane_driver.type_into_agent
+
+    def refuse_continue(pane, kind, session, line, **kw):
+        if line == codex_quota.CONTINUE_TEXT:
+            raise pane_driver.PaneError("輸入框有草稿")
+        return real_type(pane, kind, session, line, **kw)
+
+    monkeypatch.setattr(pane_driver, "type_into_agent", refuse_continue)
+
+    assert codex_quota.run_detached(["w1:pA", TA]) == 1
+
+    assert fake.panes["w1:pA"].env.get("CODEX_HOME") == str(new)
+    assert reported and new.name in reported[0] and "沒有自動換帳號" not in reported[0]
+
+
+def test_a_limit_with_no_pane_found_is_reported_not_dropped(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+
+    from ai_config import codex_quota
+
+    monkeypatch.setattr(pane_agents, "resolve_codex_pane", lambda thread, **_kw: "")
+    reported: list = []
+    monkeypatch.setattr(handoff_restart, "report_failure", lambda command, text: reported.append(text))
+    payload = {"hook_event_name": "PostModelRequest", "status": "failed",
+               "error": "You've hit your usage limit.", "thread_id": TA}
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+
+    assert codex_quota.run_hook([]) == 0
+    assert reported and "找不到" in reported[0]

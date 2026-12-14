@@ -834,8 +834,10 @@ finds the pane by the thread id and starts a detached process, which waits
 for the turn to end, runs the same switch and types `繼續` so the
 interrupted work carries on. A second limit in the same pane within 15
 minutes is not switched again (every account spent, or a stale quota
-record): it is reported at the next session start and as a herdr
-notification instead.
+record). Before switching it checks with `/status` that the pane still holds
+the conversation that hit the limit; anything it does not do, including a
+pane it cannot find, goes to the hook log and a herdr notification. It is
+installed only where Codex knows the event (0.177 or later).
 
 ### Archiving disposable Codex threads
 
