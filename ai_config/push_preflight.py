@@ -34,6 +34,8 @@ from .safety import carries_unreviewed_secret, is_reparse_point, reviewed_keys
 _ALLOW_SECRET_PATHS = False
 # 看過、確定是誤判的那幾份:只放行它們,同一次推送裡其他被判定的照樣處理
 _ALLOWED_SECRET_PATHS: "frozenset[str]" = frozenset()
+# 這次推送實際送出的 commit:放行記錄只從這一版讀，別的 clone 之後推的版本沒人看過
+_PUSHED_SHA = ""
 
 
 @dataclass(frozen=True)
@@ -945,16 +947,15 @@ def _place_reviewed(paths: "frozenset[str]") -> "frozenset[str] | None":
 def remember_reviewed_lines(paths: "frozenset[str]") -> None:
     """Keep the flagged lines of the notes someone just reviewed, so the same line elsewhere passes.
 
-    Read from the upstream commit, pinned by its SHA, never the working copy
-    or HEAD: a line added while the push ran was never reviewed. Written after the push, in the memory directory, so
+    Read from the commit this push sent, by its SHA, never the working copy,
+    HEAD or a later upstream: those lines were never reviewed. Written after the push, in the memory directory, so
     the next memory push takes the list to the other machines.
     """
     from .memory_paths import _write_text_atomic, assert_plain_path
     from .safety import REVIEWED_FILE, reviewed_keys_of
 
-    # 讀遠端已經有的那一版，用固定的 SHA:先比對再讀 HEAD,中間多一個本機 commit 就讀到沒推出去的值
-    upstream = _run_repo_git("rev-parse", "--verify", "@{upstream}")
-    sha = (upstream.stdout or "").strip() if upstream.returncode == 0 else ""
+    # 只讀這次推送送出的那一版:HEAD 之後可能多了本機 commit,上游也可能已經是別台推的
+    sha = _PUSHED_SHA
     if not sha:
         return
     contents = []

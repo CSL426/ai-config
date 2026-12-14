@@ -321,6 +321,16 @@ def reviewed_keys(root: Path) -> "frozenset[str]":
     return frozenset(line.strip() for line in text.splitlines() if _KEY.fullmatch(line.strip()))
 
 
+# 這些在 key 後面時，值其實從下一行開始:YAML 區塊(| >)、註解、續行、還沒收尾的結構
+_NOT_A_VALUE = re.compile(rb"[|>][-+0-9]*(?:\s+#.*)?|#.*|.*\\|[\[{(]")
+
+
+def _value_on_line(rest: bytes) -> bool:
+    """Whether the text after a key on its own line is the value itself, not a pointer to the next line."""
+    core = rest.strip(b" \t\r`'\"")
+    return bool(core) and not _NOT_A_VALUE.fullmatch(core) and any(c.isalnum() for c in core.decode("utf-8", "replace"))
+
+
 def carries_unreviewed_secret(data: bytes, reviewed: "frozenset[str]") -> bool:
     """Whether a note holds a credential-looking match nobody has reviewed.
 
@@ -338,7 +348,7 @@ def carries_unreviewed_secret(data: bytes, reviewed: "frozenset[str]") -> bool:
         line = view[line_start:line_end]
         if match.end() > line_end or b"PRIVATE KEY" in match.group().upper():
             return True
-        if not view[match.end():line_end].strip(b" \t\r`'\""):
+        if not _value_on_line(view[match.end():line_end]):
             return True
         if _line_key(line) not in reviewed:
             return True

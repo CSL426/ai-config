@@ -226,7 +226,10 @@ def _commit_and_push(
         from .gdrive_sync import gdrive_push_upload
         return gdrive_push_upload(SCRIPT_DIR)
 
+    sending = _run_repo_git("rev-parse", "--verify", "HEAD")
     push = _run_repo_git("push")
+    if push.returncode == 0 and sending.returncode == 0:
+        push_preflight._PUSHED_SHA = (sending.stdout or "").strip()
     if push.returncode != 0:
         _git_failure("Pushing configuration", push)
         head = _run_repo_git("rev-parse", "--short", "HEAD")

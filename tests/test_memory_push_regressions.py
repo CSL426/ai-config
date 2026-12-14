@@ -1456,3 +1456,39 @@ def test_outside_the_notes_the_shell_default_is_still_held(
     outside.write_text(GRAFANA, encoding="utf-8")
 
     assert memory_index.carries_secret(outside)
+
+
+@pytest.mark.parametrize("first", ["password: |", "password: >-", "password: # demo", "password: \\\\", "password: {"])
+def test_a_reviewed_line_whose_value_starts_on_the_next_line_exempts_nothing(first: str) -> None:
+    """Second review 1.0.181: a YAML block or comment after the key is not the value."""
+    from ai_config import safety
+
+    reviewed = safety.reviewed_keys_of([f"{first}\n".encode()])
+    assert safety.carries_unreviewed_secret(f"{first}\n  Fixture9Real\n".encode(), reviewed)
+
+
+def test_the_record_reads_the_commit_this_push_sent_not_a_later_upstream(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Second review 1.0.181: another clone pushed before the record and its version was remembered."""
+    from ai_config import push_preflight, safety
+
+    tracked_memory(data_repo)
+    note = _write_secret_note(data_repo, CJS)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    sent = {}
+    real = push_preflight.remember_reviewed_lines
+
+    def later_upstream(paths):
+        sent["sha"] = push_preflight._PUSHED_SHA
+        # 推完、記錄前，另一份 clone 推了同一份筆記的新版
+        note.write_text(CJS + _token_line(), encoding="utf-8")
+        git(data_repo, "commit", "-qam", "other clone")
+        git(data_repo, "push", "-q")
+        real(paths)
+
+    monkeypatch.setattr(push_preflight, "remember_reviewed_lines", later_upstream)
+    assert push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE})) == 0
+
+    assert sent["sha"]
+    assert safety.carries_unreviewed_secret(_token_line().encode(), safety.reviewed_keys(data_repo))
