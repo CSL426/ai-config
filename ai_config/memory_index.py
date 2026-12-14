@@ -129,7 +129,9 @@ def carries_secret(path: Path) -> bool:
         from . import paths as _paths
 
         data = path.read_bytes()
-        if path.suffix != ".md":
+        notes = (_paths.SCRIPT_DIR / "memory").resolve()
+        # 放行過的行只對筆記有效:記憶目錄外的檔案照原本的檢查
+        if path.suffix != ".md" or not path.resolve().is_relative_to(notes):
             return bool(SECRET_PATTERN.search(data))
         return carries_unreviewed_secret(data, reviewed_keys(_paths.SCRIPT_DIR))
     except OSError:

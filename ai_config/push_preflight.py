@@ -945,24 +945,24 @@ def _place_reviewed(paths: "frozenset[str]") -> "frozenset[str] | None":
 def remember_reviewed_lines(paths: "frozenset[str]") -> None:
     """Keep the flagged lines of the notes someone just reviewed, so the same line elsewhere passes.
 
-    Read from the commit that went out, never the working copy: a line added
-    to the note while the push ran was never reviewed. Only when that commit
-    is the upstream one. Written after the push, in the memory directory, so
+    Read from the upstream commit, pinned by its SHA, never the working copy
+    or HEAD: a line added while the push ran was never reviewed. Written after the push, in the memory directory, so
     the next memory push takes the list to the other machines.
     """
     from .memory_paths import _write_text_atomic, assert_plain_path
     from .safety import REVIEWED_FILE, reviewed_keys_of
 
-    head = _run_repo_git("rev-parse", "HEAD")
-    upstream = _run_repo_git("rev-parse", "@{upstream}")
-    if head.returncode != 0 or upstream.returncode != 0 or head.stdout != upstream.stdout:
+    # 讀遠端已經有的那一版，用固定的 SHA:先比對再讀 HEAD,中間多一個本機 commit 就讀到沒推出去的值
+    upstream = _run_repo_git("rev-parse", "--verify", "@{upstream}")
+    sha = (upstream.stdout or "").strip() if upstream.returncode == 0 else ""
+    if not sha:
         return
     contents = []
     for path in sorted(paths):
         if not (path.startswith(f"{MEMORY_SCOPE}/") and path.endswith(".md")):
             continue
         blob = subprocess.run(
-            ["git", "-C", str(SCRIPT_DIR), "show", f"HEAD:{path}"], capture_output=True, check=False,
+            ["git", "-C", str(SCRIPT_DIR), "show", f"{sha}:{path}"], capture_output=True, check=False,
         )
         if blob.returncode == 0:
             contents.append(blob.stdout)

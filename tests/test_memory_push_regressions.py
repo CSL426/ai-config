@@ -1406,3 +1406,53 @@ def test_a_linked_reviewed_list_is_ignored(tmp_path: Path) -> None:
     except OSError:
         pytest.skip("this machine cannot create a symbolic link")
     assert safety.reviewed_keys(tmp_path) == frozenset()
+
+
+# 在執行時才組出來:原始碼裡的私鑰開頭會被 gitleaks 擋下
+PEM = "-----BEGIN OPENSSH " + "PRIVATE KEY-----"
+
+
+@pytest.mark.parametrize(("reviewed_text", "later"), [
+    # 第二家審查(Codex):key 在行尾、值在下一行，只看第一行就放過
+    ("password:\n", "password:\n  Fixture9Real\n"),
+    (PEM + "\n", PEM + "\nb3BlbnNzaC1rZXk\n"),
+    (f"`{PEM}`\n", f"`{PEM}`\nb3BlbnNzaC1rZXk\n"),
+    # 跨行的比對被放行過的另一行遮掉
+    (CJS, CJS + "authorization: Bearer\nFixture9Real\n"),
+])
+def test_a_match_that_reaches_past_a_reviewed_line_is_held(reviewed_text: str, later: str) -> None:
+    from ai_config import safety
+
+    reviewed = safety.reviewed_keys_of([reviewed_text.encode()])
+    assert safety.carries_unreviewed_secret(later.encode(), reviewed)
+
+
+def test_the_record_reads_the_upstream_commit_not_a_newer_local_one(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Second review 1.0.181: a local commit made after the push was read as the pushed version."""
+    from ai_config import push_preflight, safety
+
+    tracked_memory(data_repo)
+    note = _write_secret_note(data_repo, CJS)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    assert push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE})) == 0
+    note.write_text(CJS + _token_line(), encoding="utf-8")
+    git(data_repo, "commit", "-qam", "local only")
+
+    push_preflight.remember_reviewed_lines(frozenset({SECRET_NOTE}))
+
+    assert safety.carries_unreviewed_secret(_token_line().encode(), safety.reviewed_keys(data_repo))
+
+
+def test_outside_the_notes_the_shell_default_is_still_held(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import memory_index, paths
+
+    monkeypatch.setattr(paths, "SCRIPT_DIR", data_repo)
+    outside = data_repo / "claude" / "test.md"
+    outside.parent.mkdir(parents=True, exist_ok=True)
+    outside.write_text(GRAFANA, encoding="utf-8")
+
+    assert memory_index.carries_secret(outside)

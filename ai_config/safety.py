@@ -322,16 +322,27 @@ def reviewed_keys(root: Path) -> "frozenset[str]":
 
 
 def carries_unreviewed_secret(data: bytes, reviewed: "frozenset[str]") -> bool:
-    """Whether a note holds a credential-looking line nobody has reviewed.
+    """Whether a note holds a credential-looking match nobody has reviewed.
 
-    Only a whole line is exempt, by its exact text. A match that exists only
-    across lines has no single line to have been reviewed, so it counts.
+    Every match over the whole note is judged on its own. It is exempt only
+    when it lies inside one line whose exact text was reviewed and that line
+    also holds what follows the key. A key at the end of a line, whose value
+    may be on the next one, a private-key header, whose body follows, and a
+    match that crosses lines are always held (second review, 1.0.181).
     """
     view = _note_view(data)
-    if not SECRET_PATTERN.search(view):
-        return False
-    flagged = [line for line in view.splitlines() if SECRET_PATTERN.search(line)]
-    return not flagged or any(_line_key(line) not in reviewed for line in flagged)
+    for match in SECRET_PATTERN.finditer(view):
+        line_start = view.rfind(b"\n", 0, match.start()) + 1
+        newline = view.find(b"\n", match.start())
+        line_end = len(view) if newline < 0 else newline
+        line = view[line_start:line_end]
+        if match.end() > line_end or b"PRIVATE KEY" in match.group().upper():
+            return True
+        if not view[match.end():line_end].strip(b" \t\r`'\""):
+            return True
+        if _line_key(line) not in reviewed:
+            return True
+    return False
 
 
 def looks_like_secret(text: str) -> bool:
