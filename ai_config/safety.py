@@ -350,9 +350,27 @@ def carries_unreviewed_secret(data: bytes, reviewed: "frozenset[str]") -> bool:
             return True
         if not _value_on_line(view[match.end():line_end]):
             return True
+        if _continues(view, line, line_end):
+            return True
         if _line_key(line) not in reviewed:
             return True
     return False
+
+
+def _continues(view: bytes, line: bytes, line_end: int) -> bool:
+    """Whether the next line is indented deeper: then the value may go on there.
+
+    YAML alone has block markers, tags (!!str), anchors (&pw) and more ways
+    to start a value on this line and carry it on the next; recognizing each
+    one missed the next one (third review, 1.0.181), so any deeper line counts.
+    """
+    if line_end >= len(view):
+        return False
+    following = view[line_end + 1:].split(b"\n", 1)[0].rstrip(b"\r")
+    if not following.strip():
+        return False
+    indent = len(line) - len(line.lstrip(b" \t"))
+    return len(following) - len(following.lstrip(b" \t")) > indent
 
 
 def looks_like_secret(text: str) -> bool:

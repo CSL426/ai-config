@@ -1492,3 +1492,54 @@ def test_the_record_reads_the_commit_this_push_sent_not_a_later_upstream(
 
     assert sent["sha"]
     assert safety.carries_unreviewed_secret(_token_line().encode(), safety.reviewed_keys(data_repo))
+
+
+@pytest.mark.parametrize("first", ["password: !!str |", "password: &pw |-", "password: !secret abc", "  token: Zq9 >"])
+def test_a_reviewed_line_followed_by_a_deeper_line_exempts_nothing(first: str) -> None:
+    """Third review 1.0.181: YAML tags and anchors hid a block value; any continuation now counts."""
+    from ai_config import safety
+
+    reviewed = safety.reviewed_keys_of([f"{first}\n".encode()])
+    assert safety.carries_unreviewed_secret(f"{first}\n      Fixture9Real\n".encode(), reviewed)
+    # 同一行後面沒有更深的下一行，才算這一行自己就是全部
+    assert not safety.carries_unreviewed_secret(f"{first}\nnext: line\n".encode(), reviewed) or "|" in first
+
+
+def test_a_commit_slipped_in_before_git_push_is_not_remembered(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Third review 1.0.181: HEAD was read, a commit landed, git push sent that one."""
+    from ai_config import push_publish, safety
+
+    tracked_memory(data_repo)
+    note = _write_secret_note(data_repo, CJS)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    real = push_publish._run_repo_git
+
+    def slip(*args, **kwargs):
+        if args[:1] == ("push",):
+            note.write_text(CJS + _token_line(), encoding="utf-8")
+            git(data_repo, "commit", "-qam", "slipped in")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(push_publish, "_run_repo_git", slip)
+    push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE}))
+
+    assert not (data_repo / "memory/.secret-reviewed").exists()
+    assert safety.carries_unreviewed_secret(_token_line().encode(), safety.reviewed_keys(data_repo))
+
+
+def test_pushing_an_existing_reviewed_commit_remembers_its_lines(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import safety
+
+    tracked_memory(data_repo)
+    _write_secret_note(data_repo, CJS)
+    git(data_repo, "add", "memory")
+    git(data_repo, "commit", "-qm", "already committed")
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+
+    assert push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE})) == 0
+
+    assert not safety.carries_unreviewed_secret(CJS.encode(), safety.reviewed_keys(data_repo))

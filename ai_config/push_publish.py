@@ -89,6 +89,8 @@ def _push_existing_commits(selected: list[str], ahead: int) -> int:
         _git_failure("Pushing existing local commits", push)
         log_warn("Existing local commits remain available for review and retry")
         return 1
+    # 這條推的是檢查過的那個 commit 本身(明寫 SHA)
+    push_preflight._PUSHED_SHA = snapshot.head
     log_success("Existing local commits pushed")
     return 0
 
@@ -229,7 +231,10 @@ def _commit_and_push(
     sending = _run_repo_git("rev-parse", "--verify", "HEAD")
     push = _run_repo_git("push")
     if push.returncode == 0 and sending.returncode == 0:
-        push_preflight._PUSHED_SHA = (sending.stdout or "").strip()
+        # 讀完 HEAD 到 push 之間多一個 commit,送出去的就不是讀到的那一版:兩者相同才記
+        sent = _run_repo_git("rev-parse", "--verify", "@{upstream}")
+        if sent.returncode == 0 and sent.stdout == sending.stdout:
+            push_preflight._PUSHED_SHA = (sending.stdout or "").strip()
     if push.returncode != 0:
         _git_failure("Pushing configuration", push)
         head = _run_repo_git("rev-parse", "--short", "HEAD")
