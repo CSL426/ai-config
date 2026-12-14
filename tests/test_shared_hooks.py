@@ -36,7 +36,9 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # Codex 的投影在 Windows 走轉接器;要測 Windows 的測試自己打開
     monkeypatch.setattr(shared_hooks, "_windows", lambda: False)
     # 一個 Codex 帳號:額度用完自動換帳號的 hook 不出現;要測它的測試自己給兩個
-    from ai_config import keepalive_runner, pane_agents
+    from ai_config import agent_sidebar, keepalive_runner, pane_agents
+
+    monkeypatch.setattr(agent_sidebar, "find_herdr", lambda: None)
 
     monkeypatch.setattr(keepalive_runner, "codex_homes", lambda: [homes[0]])
     monkeypatch.setattr(shared_hooks, "_codex_has_model_hooks", lambda: True)
@@ -962,3 +964,48 @@ def test_no_quota_hook_where_switching_cannot_work(
         monkeypatch.setattr(shared_hooks, "_codex_has_model_hooks", lambda: False)
 
     assert not any(h.event == "PostModelRequest" for h in shared_hooks.builtin_hooks())
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_sidebar_projection(world: Path, monkeypatch: pytest.MonkeyPatch, windows: bool,
+                            capsys: pytest.CaptureFixture) -> None:
+    from ai_config import agent_sidebar
+    from ai_config.commands.hooks import run_hooks
+    from ai_config.gui_management import _shared_hooks_state
+
+    monkeypatch.setattr(shared_hooks, "_windows", lambda: windows)
+    monkeypatch.setattr(agent_sidebar, "find_herdr", lambda: "/bin/herdr")
+    shared_hooks.project_tools(["codex", "agy"])
+    codex = world / ".codex" / "hooks.json"
+    document = json.loads(codex.read_text(encoding="utf-8"))
+    agy = json.loads(remember_hosts.AGY_HOOKS.read_text(encoding="utf-8"))
+    for event, suffix in [("SessionStart", "start"), ("PostModelRequest", "model")]:
+        [entry] = _entries(document, event)
+        name = f"acg-sidebar-codex-{suffix}"
+        if windows:
+            assert f"__agy-hook --run {name}" in entry["command"]
+            entry = json.loads((shared_hooks._snapshot_dir() / f"{name}.json").read_text(encoding="utf-8"))
+            assert entry["event"] == event
+        assert entry["command"] == "/opt/acg/ai-config __agent-sidebar codex"
+        assert entry["timeout"] == 10
+    for event, suffix in [("SessionStart", "start"), ("PreInvocation", "prompt")]:
+        name = f"acg-sidebar-agy-{suffix}"
+        [handler] = agy[f"acg-{name}"][event]
+        assert f"__agy-hook {name}" in handler["command"]
+        snapshot = json.loads((shared_hooks._snapshot_dir() / f"{name}.json").read_text(encoding="utf-8"))
+        assert snapshot["command"] == "/opt/acg/ai-config __agent-sidebar agy"
+        assert snapshot["timeout"] == 10
+    assert run_hooks(["list"]) == 0
+    assert capsys.readouterr().out.count("側欄依 context／用量變色") == 4
+    state = _shared_hooks_state()
+    assert len(state) == 4
+    for row in state:
+        assert row["builtin"]
+        with pytest.raises(ValueError, match="名稱"):
+            shared_hooks.definition_path(row["name"])
+        assert run_hooks(["unshare", row["name"]]) == 1
+
+    monkeypatch.setattr(agent_sidebar, "find_herdr", lambda: None)
+    shared_hooks.project_tools(["codex", "agy"])
+    for path in (codex, remember_hosts.AGY_HOOKS):
+        assert not path.exists() or "sidebar" not in path.read_text(encoding="utf-8")

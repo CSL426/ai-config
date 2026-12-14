@@ -25,6 +25,11 @@ allowed-tools: Bash(acg hooks:*), Bash(ai-config hooks:*), Bash(acg apply:*), Ba
 - 有兩個以上 Codex 帳號又有 `/proc` 的機器，`apply` 另外替 Codex 裝 `acg-quota-codex`
   (`PostModelRequest`):額度用完時自動換帳號接回同一段對話並打「繼續」,見 agents 技能。
   一樣標成內建、不能取這個名字當定義。
+- 找得到 herdr 時，`apply` 才裝內建的 `acg-sidebar-codex-start`、`acg-sidebar-codex-model`
+  和 `acg-sidebar-agy-start`、`acg-sidebar-agy-prompt`。兩者在 `SessionStart` 更新側欄，
+  Codex 另在 `PostModelRequest`、agy 另在 `UserPromptSubmit`（轉成 `PreInvocation`）更新。
+  同一窗格每 15 秒最多一次。context 剩餘低於 30% 黃、低於 15% 紅，Codex 五小時或週用量
+  超過 70% 黃、超過 90% 紅，取最嚴重的顏色，其餘為綠。這些名稱保留，不能 `unshare`。
 
 ## 分享
 

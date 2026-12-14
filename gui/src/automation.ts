@@ -103,8 +103,10 @@ function renderSharedHooks(info: MemoryInfo): void {
     const item = document.createElement("li");
     const label = document.createElement("code");
     label.textContent = hook.name;
-    // 內建的開場提醒不能 unshare，跟著記憶的 memory-entry hook 裝上與移除
-    const origin = hook.builtin ? "（acg 內建，跟著記憶開關）" : "";
+    const origin = !hook.builtin ? ""
+      : hook.name.startsWith("acg-sidebar-") ? "（acg 內建，找得到 herdr 時依 context／用量更新側欄顏色）"
+      : hook.name.startsWith("acg-notices-") ? "（acg 內建，跟著記憶開關）"
+      : "（acg 內建）";
     const where = [
       `Codex ${hook.codex ? `不會收到（${hook.codex}）` : "✓"}`,
       `Antigravity ${hook.agy ? `不會收到（${hook.agy}）` : "✓"}`,

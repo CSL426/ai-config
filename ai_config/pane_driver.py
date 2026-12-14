@@ -33,6 +33,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
+from contextvars import ContextVar
 from pathlib import Path
 
 from . import pane_agents, processes
@@ -94,11 +95,30 @@ class PaneNotReady(PaneError):
 # ─── the herdr executor ───────────────────────────────────────
 
 
+_hook_binary: ContextVar[str] = ContextVar("herdr_hook_binary", default="")
+
+
+@contextlib.contextmanager
+def hook_session(binary: str) -> Iterator[None]:
+    """Keep nested pane and socket lookups on the same binary and hook deadline."""
+    token = _hook_binary.set(binary)
+    try:
+        yield
+    finally:
+        _hook_binary.reset(token)
+
+
 def run(
     *args: str, timeout: float = 30.0, machine: str = "", socket_path: str = "",
 ) -> "tuple[int, str, str]":
     """Run one herdr command: (exit code, stdout, stderr); code -1 when it never answered."""
-    binary = shutil.which("herdr")
+    hook = _hook_binary.get()
+    binary = hook or shutil.which("herdr")
+    flags = 0
+    if hook:
+        timeout = min(timeout, 5.0)
+        if sys.platform == "win32":
+            flags = subprocess.CREATE_NO_WINDOW
     if binary is None:
         return -1, "", "herdr not found"
     target = ["--machine", machine] if machine else []
@@ -107,7 +127,7 @@ def run(
         done = subprocess.run(
             [binary, *target, *args], capture_output=True, text=True, **UTF8,
             # 遠端機器走 SSH:要問密碼或主機金鑰時不能卡在終端機上
-            stdin=subprocess.DEVNULL, env=env, timeout=timeout, check=False,
+            stdin=subprocess.DEVNULL, env=env, timeout=timeout, check=False, creationflags=flags,
         )
     except subprocess.TimeoutExpired:
         return -1, "", "timeout"

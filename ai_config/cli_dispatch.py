@@ -91,6 +91,10 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
         from .agents_restart import run_notify_detached as agents_reload_notify_detached
 
         return agents_reload_notify_detached(args[1:])
+    if args and args[0] == "__agent-sidebar":
+        from .agent_sidebar import run_hook as sidebar_hook
+
+        return sidebar_hook(args[1:])
     if args and args[0] == "__codex-quota":
         from .codex_quota import run_hook as codex_quota_hook
 

@@ -80,6 +80,8 @@ def _list_shared() -> None:
         tag = ""
         if shared_hooks.is_quota(hook.name):
             tag = "  (acg 內建：額度用完自動換帳號，有兩個以上 Codex 帳號與 /proc 時裝上)"
+        elif shared_hooks.is_sidebar(hook.name):
+            tag = "  (acg 內建：側欄依 context／用量變色，找得到 herdr 時裝上)"
         elif shared_hooks.is_builtin(hook.name):
             tag = f"  (acg 內建,跟著 {hooks.MEMORY_ENTRY.name} hook 裝上與移除)"
         print(f"  {hook.name}  {hook.event}{matcher}{tag}")
@@ -185,6 +187,9 @@ def _unshare(name: str) -> int:
     from .. import hooks, shared_hooks
     from ..locking import apply_lock
 
+    if shared_hooks.is_sidebar(name):
+        log_error(f"{name} 是 acg 內建的側欄 hook，找得到 herdr 時裝上，不能取消分享")
+        return 1
     if shared_hooks.is_quota(name):
         log_error(
             f"{name} 是 acg 內建的 Codex 額度換帳號 hook,不能取消分享;"

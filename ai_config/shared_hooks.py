@@ -53,6 +53,13 @@ _RESERVED = frozenset({"inject"})
 _BUILTIN = {"acg-notices-codex": "codex", "acg-notices-agy": "agy"}
 # 額度用完自動換帳號:看 Codex 的 PostModelRequest(用完時不會有 Stop)
 _QUOTA = "acg-quota-codex"
+# agy 設定與 Windows 轉接器的快照都以名稱為鍵,不同事件不能同名。
+_SIDEBAR = {
+    "acg-sidebar-codex-start": ("codex", "SessionStart"),
+    "acg-sidebar-codex-model": ("codex", "PostModelRequest"),
+    "acg-sidebar-agy-start": ("agy", "SessionStart"),
+    "acg-sidebar-agy-prompt": ("agy", "UserPromptSubmit"),
+}
 _NOTICES = "__agent-notices"
 _ADAPTER = "__agy-hook"
 _AGY_ADAPTER_SECONDS = 10
@@ -159,7 +166,7 @@ def load_all() -> list[SharedHook]:
 
 
 def builtin_hooks() -> list[SharedHook]:
-    """acg's own SessionStart notices for Codex and Antigravity, while memory is on.
+    """Machine-specific hooks, including SessionStart notices while memory is on.
 
     Claude hears them from the memory-entry hook; the other two had no
     hook of acg's at all, so a failed nightly push or an old binary went
@@ -177,7 +184,23 @@ def builtin_hooks() -> list[SharedHook]:
                    timeout=15, to=tool)
         for name, tool in _BUILTIN.items()
     ] if on else []
-    return notices + _quota_hooks()
+    return notices + _quota_hooks() + _sidebar_hooks()
+
+
+def _sidebar_hooks() -> list[SharedHook]:
+    from .agent_sidebar import find_herdr
+
+    if not find_herdr():
+        return []
+    return [
+        SharedHook(name=name, event=event, command=_acg_command("__agent-sidebar", tool),
+                   timeout=10, to=tool)
+        for name, (tool, event) in _SIDEBAR.items()
+    ]
+
+
+def is_sidebar(name: str) -> bool:
+    return name in _SIDEBAR
 
 
 def _quota_hooks() -> list[SharedHook]:
@@ -223,8 +246,8 @@ def is_quota(name: str) -> bool:
 
 
 def is_builtin(name: str) -> bool:
-    """One of acg's own notices: shown beside the definitions, never unshared."""
-    return name in _BUILTIN or name == _QUOTA
+    """One of acg's own hooks: shown beside the definitions, never unshared."""
+    return name in _BUILTIN or is_quota(name) or is_sidebar(name)
 
 
 def projected_hooks() -> list[SharedHook]:

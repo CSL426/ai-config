@@ -291,6 +291,9 @@ def _no_inherited_herdr_pane(
     import shutil
 
     monkeypatch.delenv("HERDR_PANE_ID", raising=False)
+    # self_pane() 也會從共用 app-server 繼承的對話 ID 找窗格。
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    monkeypatch.delenv("CODEX_SESSION_ID", raising=False)
     monkeypatch.delenv("HERDR_SOCKET_PATH", raising=False)
     monkeypatch.delenv("HERDR_BIN_PATH", raising=False)
     if _path_without_host_herdr is not None:
