@@ -45,6 +45,8 @@ STOPPED = frozenset({"idle", "done"})
 POLL_SECONDS = 1.0
 LOCK_WAIT = 5.0
 EXIT_TIMEOUT = 60.0
+# agy 打了 /exit 之後，先等這麼久看它有沒有被面板吃掉
+AGY_PANEL_WAIT = 10.0
 EXIT_HINT_WAIT = 10.0
 STATUS_DELAY = 1.0
 STATUS_KEY_DELAY = 0.3
@@ -363,10 +365,29 @@ def _check_agent(
         raise PaneError(f"窗格 {pane} 裡已經不是預期的那段對話;沒有打字")
 
 
+# agy 的可捲動面板(額度、用量):開著時打字與 Enter 都進不了輸入框，底部寫著 esc Close
+_AGY_PANEL = "esc Close"
+
+
+def _panel_in(text: str) -> bool:
+    return any(_AGY_PANEL in line for line in text.splitlines()[-6:])
+
+
+def _agy_panel_open(pane: str, machine: str = "") -> bool:
+    return _panel_in(screen(pane, machine=machine))
+
+
 def _check_box(pane: str, kind: str, machine: str) -> None:
     from . import messaging
 
-    state = messaging._input_state(screen(pane, machine=machine), kind)
+    shown = screen(pane, machine=machine)
+    if kind == "agy" and _panel_in(shown):
+        # 關 agy 的面板只按一次 Escape,而且只在真的看到面板時:沒有面板時 agy 的 Escape
+        # 會預備「再按一次倒回對話」,第二下就把對話倒回去了
+        press(pane, "Escape", machine=machine)
+        time.sleep(STATUS_DELAY)
+        shown = screen(pane, machine=machine)
+    state = messaging._input_state(shown, kind)
     if state == "draft":
         raise PaneNotReady(f"窗格 {pane} 的輸入框裡有還沒送出的草稿;沒有打字,免得黏在草稿後面")
     if state != "empty":
@@ -594,6 +615,12 @@ def exit_agent(
     with pane_lock(pane):
         before = exit_hints(pane) if kind == pane_agents.CODEX else []
         type_into_agent(pane, kind, session, kind.exit_command, pid=pid)
+        # 額度用完時 agy 會自己跳出面板，剛打的 /exit 被吃掉(2026-12-14):關掉面板再打一次
+        if (
+            kind == pane_agents.AGY and not wait_for_shell(pane, pid, AGY_PANEL_WAIT)
+            and agent(pane) is not None and _agy_panel_open(pane)
+        ):
+            type_into_agent(pane, kind, session, kind.exit_command, pid=pid)
         if not wait_for_shell(pane, pid, timeout):
             raise ExitNotConfirmed(
                 f"窗格 {pane} 打了 {kind.exit_command} 後 {int(timeout)} 秒內沒有確認回到 shell"
