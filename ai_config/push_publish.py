@@ -228,13 +228,15 @@ def _commit_and_push(
         from .gdrive_sync import gdrive_push_upload
         return gdrive_push_upload(SCRIPT_DIR)
 
-    sending = _run_repo_git("rev-parse", "--verify", "HEAD")
-    push = _run_repo_git("push")
-    if push.returncode == 0 and sending.returncode == 0:
-        # 讀完 HEAD 到 push 之間多一個 commit,送出去的就不是讀到的那一版:兩者相同才記
-        sent = _run_repo_git("rev-parse", "--verify", "@{upstream}")
-        if sent.returncode == 0 and sent.stdout == sending.stdout:
-            push_preflight._PUSHED_SHA = (sending.stdout or "").strip()
+    # 明寫推上面比對過樹的那個 commit:裸的 git push 會連之後才冒出來、沒掃描過的 commit 一起送
+    reviewed = (head.stdout or "").strip() if head.returncode == 0 else ""
+    target = push_preflight._push_snapshot()
+    if not reviewed or target is None:
+        log_error("Could not pin the reviewed commit; push cancelled.")
+        return 1
+    push = _run_repo_git("push", target.upstream_remote, f"{reviewed}:{target.upstream_ref}")
+    if push.returncode == 0:
+        push_preflight._PUSHED_SHA = reviewed
     if push.returncode != 0:
         _git_failure("Pushing configuration", push)
         head = _run_repo_git("rev-parse", "--short", "HEAD")

@@ -1525,7 +1525,10 @@ def test_a_commit_slipped_in_before_git_push_is_not_remembered(
     monkeypatch.setattr(push_publish, "_run_repo_git", slip)
     push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE}))
 
-    assert not (data_repo / "memory/.secret-reviewed").exists()
+    # 遠端只能有審過的那一版：偷插進來的 commit 留在本機，下次推送再掃描
+    remote_note = git(data_repo, "show", f"origin/main:{SECRET_NOTE}")
+    assert _token_line().strip() not in remote_note
+    assert safety.carries_unreviewed_secret(_token_line().encode(), safety.reviewed_keys(data_repo))
     assert safety.carries_unreviewed_secret(_token_line().encode(), safety.reviewed_keys(data_repo))
 
 
@@ -1543,3 +1546,11 @@ def test_pushing_an_existing_reviewed_commit_remembers_its_lines(
     assert push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE})) == 0
 
     assert not safety.carries_unreviewed_secret(CJS.encode(), safety.reviewed_keys(data_repo))
+
+
+def test_a_blank_line_does_not_hide_a_deeper_continuation() -> None:
+    """Fourth review 1.0.181: a blank line between the key and the indented value."""
+    from ai_config import safety
+
+    reviewed = safety.reviewed_keys_of([b"password: !!str |\n"])
+    assert safety.carries_unreviewed_secret(b"password: !!str |\n\n  Fixture9Real\n", reviewed)

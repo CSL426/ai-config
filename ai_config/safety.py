@@ -364,10 +364,11 @@ def _continues(view: bytes, line: bytes, line_end: int) -> bool:
     to start a value on this line and carry it on the next; recognizing each
     one missed the next one (third review, 1.0.181), so any deeper line counts.
     """
-    if line_end >= len(view):
-        return False
-    following = view[line_end + 1:].split(b"\n", 1)[0].rstrip(b"\r")
-    if not following.strip():
+    # 空行之後再縮排的也是同一個值(YAML 區塊可以夾空行)
+    following = next(
+        (row.rstrip(b"\r") for row in view[line_end + 1:].split(b"\n") if row.strip()), b"",
+    )
+    if not following:
         return False
     indent = len(line) - len(line.lstrip(b" \t"))
     return len(following) - len(following.lstrip(b" \t")) > indent
