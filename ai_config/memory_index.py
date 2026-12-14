@@ -10,7 +10,11 @@ from pathlib import Path
 from . import memory_journal, memory_paths
 from .links import _path_identity
 from .note_merge import conflict_copies
-from .safety import SECRET_PATTERN, is_reparse_point
+from .safety import (
+    carries_unreviewed_secret,
+    is_reparse_point,
+    reviewed_keys,
+)
 
 INDEX_TEMPLATE = """# 共用記憶
 
@@ -121,7 +125,9 @@ def carries_secret(path: Path) -> bool:
     if is_reparse_point(path) or not path.is_file():
         return False
     try:
-        return bool(SECRET_PATTERN.search(path.read_bytes()))
+        from . import paths as _paths
+
+        return carries_unreviewed_secret(path.read_bytes(), reviewed_keys(_paths.SCRIPT_DIR))
     except OSError:
         return False
 

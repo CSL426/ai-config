@@ -29,7 +29,7 @@ from .paths import (
     WINDOWS_MODE,
 )
 from .safety import SECRET_PATTERN as _SECRET_PATTERN
-from .safety import is_reparse_point
+from .safety import carries_unreviewed_secret, is_reparse_point, reviewed_keys
 
 _ALLOW_SECRET_PATHS = False
 # 看過、確定是誤判的那幾份:只放行它們,同一次推送裡其他被判定的照樣處理
@@ -432,11 +432,23 @@ def _staged_paths_outside(selected: list[str]) -> "list[str] | None":
     return _paths_outside(paths, selected)
 
 
+def _held(path: str, content: bytes, reviewed: "frozenset[str]") -> bool:
+    """Whether content looks like a credential; in a note, lines someone reviewed do not count.
+
+    Only notes: the reviewed lines came from notes, and settings or scripts
+    are where a real key would sit.
+    """
+    if path.startswith(f"{MEMORY_SCOPE}/"):
+        return carries_unreviewed_secret(content, reviewed)
+    return bool(_SECRET_PATTERN.search(content))
+
+
 def _staged_secret_paths() -> "list[str] | None":
     paths = _staged_paths(diff_filter="ACMRTUXB")
     if paths is None:
         return None
 
+    reviewed = reviewed_keys(SCRIPT_DIR)
     matches: list[str] = []
     for path in paths:
         result = subprocess.run(
@@ -457,7 +469,7 @@ def _staged_secret_paths() -> "list[str] | None":
             )
             _git_failure("Scanning staged content", text_result)
             return None
-        if _SECRET_PATTERN.search(result.stdout):
+        if _held(path, result.stdout, reviewed):
             matches.append(path)
     return matches
 
@@ -539,6 +551,7 @@ def _ahead_changed_paths(commits: list[str]) -> "list[str] | None":
 
 def _ahead_secret_paths(commits: list[str]) -> "list[str] | None":
     global _ALLOWED_SECRET_PATHS
+    reviewed = reviewed_keys(SCRIPT_DIR)
     matches: set[str] = set()
     stale: set[str] = set()
     for commit in commits:
@@ -565,7 +578,7 @@ def _ahead_secret_paths(commits: list[str]) -> "list[str] | None":
                 )
                 _git_failure(f"Scanning local commit {commit[:12]}", text_result)
                 return None
-            if _SECRET_PATTERN.search(result.stdout):
+            if _held(path, result.stdout, reviewed):
                 matches.add(path)
                 if path in _ALLOWED_SECRET_PATHS and not _is_worktree_copy(path, commit, result.stdout):
                     stale.add(path)
@@ -927,6 +940,33 @@ def _place_reviewed(paths: "frozenset[str]") -> "frozenset[str] | None":
             return None
         placed.add(relative)
     return frozenset(placed)
+
+
+def remember_reviewed_lines(paths: "frozenset[str]") -> None:
+    """Keep the flagged lines of the notes someone just reviewed, so a quote of them passes.
+
+    Written after the push, in the memory directory, so the next memory push
+    takes the list to the other machines. Only hashes are stored.
+    """
+    from .memory_paths import _write_text_atomic, assert_plain_path
+    from .safety import REVIEWED_FILE, reviewed_keys_of
+
+    contents = []
+    for path in sorted(paths):
+        try:
+            contents.append((SCRIPT_DIR / path).read_bytes())
+        except OSError:
+            continue
+    added = reviewed_keys_of(contents)
+    known = reviewed_keys(SCRIPT_DIR)
+    if not added - known:
+        return
+    target = SCRIPT_DIR / REVIEWED_FILE
+    try:
+        assert_plain_path(target, directory=False)
+        _write_text_atomic(target, "".join(f"{key}\n" for key in sorted(known | added)))
+    except (OSError, RuntimeError) as exc:
+        log_warn(f"Could not remember the reviewed lines ({exc}); the next quote will be held again")
 
 
 def _without_reviewed(secret_paths: list[str]) -> list[str]:

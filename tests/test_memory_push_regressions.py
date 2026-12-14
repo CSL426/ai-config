@@ -237,6 +237,14 @@ def _token_line() -> str:
     return "UPDATE_TOKEN=" + "abc123def456" + "\n"
 
 
+def _untracked(repo: Path) -> list[str]:
+    """Changes left after a push, less the reviewed-line list a waiver leaves for the next push."""
+    return [
+        line[3:] for line in git(repo, "status", "--porcelain", "--untracked-files=all").splitlines()
+        if line[3:] != "memory/.secret-reviewed"
+    ]
+
+
 def _write_secret_note(repo: Path, text: str) -> Path:
     secret = repo / SECRET_NOTE
     secret.parent.mkdir(parents=True, exist_ok=True)
@@ -506,7 +514,7 @@ def test_only_the_reviewed_note_is_waived(
     pushed = git(data_repo, "ls-tree", "-r", "--name-only", "origin/main")
     assert "memory/topics/rule.md" in pushed
     assert SECRET_NOTE not in pushed
-    assert git(data_repo, "ls-files", "--others", "--exclude-standard") == SECRET_NOTE
+    assert _untracked(data_repo) == [SECRET_NOTE]
 
 
 def test_memory_push_takes_reviewed_paths_on_the_command_line(
@@ -575,7 +583,7 @@ def test_a_waived_renamed_note_takes_its_old_name_with_it(
     pushed = git(data_repo, "ls-tree", "-r", "--name-only", "origin/main")
     assert SECRET_NOTE in pushed
     assert SECRET_NOTE.replace(".done.md", ".md") not in pushed
-    assert git(data_repo, "status", "--porcelain") == ""
+    assert _untracked(data_repo) == []
 
 
 @pytest.mark.parametrize("waived", ["claude/settings.json", "memory/../claude/settings.json", "outside"])
@@ -1274,3 +1282,65 @@ def test_the_hint_prints_no_waiver_line_that_cannot_work(
     out = capsys.readouterr().out
     assert "--allow-secret-path" not in out
     assert "memory push  --yes" not in out
+
+
+# ─── a line someone reviewed is not held again elsewhere ───────
+
+# 12/07 的 openVman 日誌，12/10、12/12 的日誌引用了同一句,每天都被擋、手動放行了 4 次
+GRAFANA = "Grafana admin 疑舊 compose 預設 `GRAFANA_PASSWORD:-admin`(DB 6/16 建)\n"
+QUOTING_NOTE = "memory/projects/o--r/journal/today-2026-12-12.done.md"
+
+
+def _quote(repo: Path, text: str) -> None:
+    note = repo / QUOTING_NOTE
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text(text, encoding="utf-8")
+
+
+def test_a_reviewed_line_quoted_in_another_note_is_not_held_again(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-14: journals quote yesterday's; one waiver per file meant a waiver every day."""
+    tracked_memory(data_repo)
+    _write_secret_note(data_repo, GRAFANA)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    assert push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE})) == 0
+
+    _quote(data_repo, GRAFANA)
+    assert push.do_push("memory") == 0
+
+    pushed = git(data_repo, "ls-tree", "-r", "--name-only", "origin/main")
+    assert QUOTING_NOTE in pushed
+    assert "memory/.secret-reviewed" in pushed
+
+
+def test_a_new_value_on_a_reviewed_looking_line_is_still_held(
+    data_repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tracked_memory(data_repo)
+    _write_secret_note(data_repo, GRAFANA)
+    patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    assert push.do_push("memory", allowed_secret_paths=frozenset({SECRET_NOTE})) == 0
+
+    _quote(data_repo, GRAFANA + _token_line())
+    push.do_push("memory")
+
+    assert QUOTING_NOTE not in git(data_repo, "ls-tree", "-r", "--name-only", "origin/main")
+
+
+def test_only_notes_are_exempted_by_a_reviewed_line() -> None:
+    from ai_config import safety
+
+    reviewed = safety.reviewed_keys_of([GRAFANA.encode()])
+    assert not safety.carries_unreviewed_secret(GRAFANA.encode(), reviewed)
+    # 跨行才成立的比對沒有一行可以對得上:照樣算
+    assert safety.carries_unreviewed_secret(b"password:\n  hunter2X9\n", reviewed)
+    assert safety.carries_unreviewed_secret(_token_line().encode(), reviewed)
+
+
+def test_a_reviewed_key_with_another_value_is_still_held() -> None:
+    from ai_config import safety
+
+    reviewed = safety.reviewed_keys_of([b"CF token: CF acct ai360\n"])
+    assert not safety.carries_unreviewed_secret(b"(RO) CF token: CF acct ai360 later\n", reviewed)
+    assert safety.carries_unreviewed_secret(b"CF token: " + b"Zk29" + b"Qx7LmP04aa\n", reviewed)

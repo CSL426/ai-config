@@ -1,5 +1,6 @@
 """Path preflight checks for managed repository and live destinations."""
 
+import hashlib
 import os
 import re
 import stat
@@ -279,6 +280,50 @@ SECRET_PATTERN = re.compile(
     rb"sk-(?:proj-)?" + _RANDOM + rb"[A-Za-z0-9_-]{20,})",
     re.IGNORECASE,
 )
+
+
+# 使用者讀過、確認是誤判的片段(--allow-secret-path):只存雜湊，不存內容。
+# 日誌會引用前一天的內容，同一句說明文字每天換一份檔案、換一種上下文出現;
+# 放行只認檔案時，每天都要再放行一次(2026-12 openVman 日誌連續放行 4 次)
+REVIEWED_FILE = "memory/.secret-reviewed"
+_KEY = re.compile(r"[0-9a-f]{64}")
+# 比對到的 key 只到 = 或 : 為止:片段要連後面的值一起算，值改了就是另一個片段
+_VALUE = re.compile(rb"[ \t]*[^\s`'\"()\[\],;]*")
+
+
+def _fragments(data: bytes) -> "list[bytes]":
+    """Each flagged piece: what the check matched plus the value right after it."""
+    found = []
+    for match in SECRET_PATTERN.finditer(data):
+        tail = _VALUE.match(data, match.end())
+        found.append(data[match.start(): tail.end() if tail else match.end()].strip())
+    return found
+
+
+def _key(fragment: bytes) -> str:
+    return hashlib.sha256(fragment).hexdigest()
+
+
+def reviewed_keys_of(contents: "list[bytes]") -> "frozenset[str]":
+    """The keys of every fragment the check flags in these contents."""
+    return frozenset(_key(fragment) for data in contents for fragment in _fragments(data))
+
+
+def reviewed_keys(root: Path) -> "frozenset[str]":
+    try:
+        text = (root / REVIEWED_FILE).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return frozenset()
+    return frozenset(line.strip() for line in text.splitlines() if _KEY.fullmatch(line.strip()))
+
+
+def carries_unreviewed_secret(data: bytes, reviewed: "frozenset[str]") -> bool:
+    """Whether data holds a credential-looking fragment nobody has reviewed.
+
+    A fragment is exempt only by its exact text, value included: a new value
+    after a reviewed key is a different fragment and is held.
+    """
+    return any(_key(fragment) not in reviewed for fragment in _fragments(data))
 
 
 def looks_like_secret(text: str) -> bool:

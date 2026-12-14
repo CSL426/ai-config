@@ -26,9 +26,14 @@ def do_push(
                 log_error("另一個 acg push 正在進行(可能正停在確認提示);等它結束再推")
                 return 1
             try:
-                return _do_push(
+                code = _do_push(
                     tool, allow_secrets, scheduled, overwrite_newer, allowed_secret_paths
                 )
+                if code == 0 and push_preflight._ALLOWED_SECRET_PATHS:
+                    # 推完才記:推之前多一個改動，落後或有未推 commit 時整次推送會被拒。
+                    # 這份清單是記憶目錄裡的改動，下一次記憶推送(含每晚)帶上去
+                    push_preflight.remember_reviewed_lines(push_preflight._ALLOWED_SECRET_PATHS)
+                return code
             finally:
                 # 放行只對這一次推送有效:GUI 這類同一個行程裡的下一次推送不能接著用
                 push_preflight._ALLOW_SECRET_PATHS = False

@@ -24,6 +24,7 @@ allowed-tools: Bash(acg memory status), Bash(ai-config memory status), Bash(acg 
   `acg memory push --allow-secret-path <那份的路徑> --yes`(路徑照提醒寫的 `memory/...`,
   或 `~/.claude/shared-memory/...` 的絕對路徑都可以;資料庫落後遠端時會先自己快轉):放行要使用者自己同意,auto mode 也會
   擋下 agent 自己放行。只放行讀過的那幾份,不要用 `--allow-secrets`:它對整次推送都不檢查,別份裡的真金鑰會一起上去。
+  放行過的片段(key 連同後面的值)會記住(只存雜湊，在 `memory/.secret-reviewed`,推完才寫、下次記憶推送帶到別台),之後同一個片段出現在別份筆記(例如日誌引用前一天)就不會再擋;值改了照樣擋。
   像真金鑰(`ghp_`、`sk-` 開頭、`key=` 後面一串英數),或你讀不到內容時,才交給使用者:
   真的是金鑰就刪掉那個值並換一組新的。本機日誌不同步,不在掃描範圍。
 - **還沒同步的專案數**,status 分兩行講:

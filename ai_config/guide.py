@@ -334,7 +334,10 @@ positive pushed with `memory push --allow-secret-path <path> --yes`, which waive
 check for that reviewed note only (`<path>` is `memory/...` as the notice
 names it, or the note's absolute path, the `~/.claude/shared-memory` link
 included; a path outside the notebook stops the push), unlike `--allow-secrets`, which waives it
-for the whole push). A memory push behind its remote catches up first,
+for the whole push). The flagged fragments (key plus value) of a waived note are remembered as hashes in
+`memory/.secret-reviewed` after the push, and the next memory push syncs them: the same fragment
+in another note (a journal quoting yesterday's) is not held again, while a
+changed value after the same key is. A memory push behind its remote catches up first,
 merging notes both sides changed; a fast-forward that would overwrite an
 ignored local file is refused. Obvious placeholder values (`unused`, `dummy`, `example`, `placeholder`,
 `redacted`; not `none`, `changeme` or `***`, which can be real) and
