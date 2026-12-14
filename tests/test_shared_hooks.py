@@ -1009,3 +1009,13 @@ def test_sidebar_projection(world: Path, monkeypatch: pytest.MonkeyPatch, window
     shared_hooks.project_tools(["codex", "agy"])
     for path in (codex, remember_hosts.AGY_HOOKS):
         assert not path.exists() or "sidebar" not in path.read_text(encoding="utf-8")
+
+
+def test_an_old_codex_gets_no_sidebar_model_hook(world: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ai_config import agent_sidebar
+
+    monkeypatch.setattr(agent_sidebar, "find_herdr", lambda: "/opt/herdr")
+    monkeypatch.setattr(shared_hooks, "_codex_has_model_hooks", lambda: False)
+
+    names = {hook.name for hook in shared_hooks.builtin_hooks()}
+    assert "acg-sidebar-codex-model" not in names and "acg-sidebar-codex-start" in names

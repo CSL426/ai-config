@@ -192,10 +192,13 @@ def _sidebar_hooks() -> list[SharedHook]:
 
     if not find_herdr():
         return []
+    # 跟額度換帳號同一個門檻：舊版 Codex 不一定認得 PostModelRequest
+    model_hooks = _codex_has_model_hooks()
     return [
         SharedHook(name=name, event=event, command=_acg_command("__agent-sidebar", tool),
                    timeout=10, to=tool)
         for name, (tool, event) in _SIDEBAR.items()
+        if event != "PostModelRequest" or model_hooks
     ]
 
 
