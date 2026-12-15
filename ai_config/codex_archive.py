@@ -114,6 +114,25 @@ def _home(env: Mapping[str, str]) -> Path:
     return _canonical((_user_home(env) or paths.HOME) / ".codex")
 
 
+def _finished(proc: Path) -> bool:
+    # A zombie thread-group leader can still have workers holding rollout files.
+    try:
+        # Threads first, state last: a PID reused in between reads as alive.
+        alone = all(task.name == proc.name for task in (proc / "task").iterdir())
+        fields = (proc / "stat").read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()
+        return alone and fields[0] in {"Z", "X", "x"}
+    except (OSError, IndexError):
+        pass
+    # Reaped between two reads: the directory itself is gone.
+    try:
+        proc.lstat()
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _open_rollouts(proc: Path, *, strict: bool = False) -> set[Path]:
     files = set()
     try:
@@ -121,7 +140,8 @@ def _open_rollouts(proc: Path, *, strict: bool = False) -> set[Path]:
     except (FileNotFoundError, ProcessLookupError):
         return files
     except OSError:
-        if strict:
+        # The process may have exited since the inventory was taken.
+        if strict and not _finished(proc):
             raise
         return files
     for descriptor in descriptors:
@@ -130,7 +150,7 @@ def _open_rollouts(proc: Path, *, strict: bool = False) -> set[Path]:
         except (FileNotFoundError, ProcessLookupError):
             continue
         except OSError:
-            if strict:
+            if strict and not _finished(proc):
                 raise
             continue
         if target.is_absolute() and _ROLLOUT.fullmatch(target.name.removesuffix(" (deleted)")):
@@ -266,13 +286,14 @@ def _processes() -> Iterator[Path]:
     for proc in _proc_entries():
         comm, args = _proc_identity(proc)
         argv0 = Path(args[0]).name if args else ""
-        if (
+        is_codex = (
             "codex" in {comm, argv0}
             or ({comm, argv0} & {"node", "nodejs"} and len(args) > 1
                 and Path(args[1]).name in {"codex", "codex.js", "codex.mjs"})
-        ):
-            # Pane discovery excludes app-server because it is not a TUI.
-            # Its open files still protect conversations from archival.
+        )
+        # Pane discovery excludes app-server because it is not a TUI.
+        # Its open files still protect conversations from archival.
+        if is_codex and not _finished(proc):
             yield proc
 
 
@@ -289,6 +310,10 @@ def _process_activity(proc: Path) -> tuple[set[str], Path | None]:
     try:
         cwd = _absolute(os.readlink(proc / "cwd").removesuffix(" (deleted)"))
     except (FileNotFoundError, ProcessLookupError):
+        return threads, None
+    except OSError:
+        if not _finished(proc):
+            raise
         return threads, None
     return threads, _canonical(cwd) if cwd is not None else None
 

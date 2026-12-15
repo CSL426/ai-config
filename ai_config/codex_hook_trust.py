@@ -4,12 +4,14 @@ import json
 import os
 import queue
 import re
+import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Mapping
-from contextlib import suppress
+from collections.abc import Iterator, Mapping
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +23,9 @@ from .safety import is_reparse_point
 from .subproc import UTF8
 
 _TIMEOUT = 25
+_INITIALIZE_TIMEOUT = 120
+_SNAPSHOT_TIMEOUT = 5.0
+_SERVER_ERRORS = (OSError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError)
 _HASH = re.compile(r"sha256:[0-9a-f]{64}")
 _HERDR_ACTIONS = {
     "SessionStart": {"session", "idle"},
@@ -39,7 +44,7 @@ class _AppServer:
         self.child = child
         self.pending: queue.Queue = queue.Queue()
         self.ident = 0
-        self.deadline = time.monotonic() + _TIMEOUT
+        self.deadline = time.monotonic() + _INITIALIZE_TIMEOUT
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self) -> None:
@@ -302,31 +307,99 @@ def _approve(rpc: _AppServer, cwd: Path, hooks_path: Path, hooks_bytes: bytes,
         raise RuntimeError("Codex 未確認 hook 信任已生效")
 
 
+def _snapshot_state(src: Path, dest: Path) -> None:
+    assert_plain_path(src, directory=False)
+    deadline = time.monotonic() + _SNAPSHOT_TIMEOUT
+
+    def check_deadline(status: int, remaining: int, total: int) -> None:
+        # sqlite3.backup retries SQLITE_BUSY even after the connection timeout.
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Codex state backup timed out")
+
+    uri = Path(strip_extended_prefix(str(src.absolute()))).as_uri() + "?mode=ro"
+    with (
+        closing(sqlite3.connect(uri, uri=True, timeout=0.1)) as source,
+        closing(sqlite3.connect(dest)) as target,
+    ):
+        source.backup(target, pages=256, progress=check_deadline, sleep=0.05)
+
+
+def _snapshot_states(home: Path, cwd: Path) -> None:
+    # An empty SQLite home makes app-server rebuild the entire session index.
+    # Each index is optional: a failed backup must never block hook approval.
+    try:
+        sources = list(home.iterdir())
+    except OSError:
+        return
+    for src in sources:
+        if not re.fullmatch(r"state_[0-9]+\.sqlite", src.name):
+            continue
+        dest = cwd / src.name
+        try:
+            _snapshot_state(src, dest)
+        except (sqlite3.Error, OSError, RuntimeError):
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                with suppress(OSError):
+                    dest.with_name(dest.name + suffix).unlink(missing_ok=True)
+
+
+def _stderr_tail(path: Path) -> str:
+    # A noisy server must neither fill a pipe nor make us read the entire log.
+    with suppress(OSError), path.open("rb") as handle:
+        size = handle.seek(0, os.SEEK_END)
+        handle.seek(max(0, size - 4096))
+        lines = handle.read().decode("utf-8", errors="replace").splitlines()
+        return "\n".join([line for line in lines if line.strip()][-5:])[-500:]
+    return ""
+
+
+@contextmanager
+def _scratch(account: str) -> Iterator[Path]:
+    directory = tempfile.mkdtemp(prefix="acg-codex-hooks-")
+    try:
+        yield Path(directory).resolve()
+    finally:
+        # A locked log must not turn a finished approval into a failure, but
+        # whatever stays behind can include the session index, so name it.
+        shutil.rmtree(directory, ignore_errors=True)
+        if os.path.exists(directory):
+            log_warn(f"Codex ({account}) 暫存目錄刪不掉,請手動刪除:{directory}")
+
+
 def approve(hooks_path: Path, hooks_bytes: bytes, selected: list[Candidate],
             homes: list[Path]) -> None:
     if not selected:
         return
     home = hooks_path.parent.absolute()
+    tail = ""
     allowed_configs = [path.absolute() / "config.toml" for path in homes]
     try:
         binary = codex_binary()
         if not binary:
             raise RuntimeError("找不到 codex")
         _config_target(home, allowed_configs)
-        with tempfile.TemporaryDirectory(prefix="acg-codex-hooks-") as directory:
-            cwd = Path(directory).resolve()
-            child = subprocess.Popen(
-                [binary, "app-server", "--stdio"], cwd=cwd,
-                env={**os.environ, "CODEX_HOME": str(home), "CODEX_SQLITE_HOME": str(cwd)},
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                text=True, **UTF8, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            rpc = _AppServer(child)
+        with _scratch(home.name) as cwd:
+            _snapshot_states(home, cwd)
+            log = cwd / "app-server.stderr"
             try:
-                rpc.call("initialize", {"clientInfo": {"name": "acg", "version": "1"}})
-                rpc.send({"method": "initialized"})
-                _approve(rpc, cwd, home / hooks_path.name, hooks_bytes, allowed_configs, selected)
-            finally:
-                rpc.close()
-    except (OSError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-        log_warn(f"Codex ({home.name}) 無法自動信任 hook:{exc}。可用 /hooks 檢查。")
+                with log.open("wb") as stderr:
+                    child = subprocess.Popen(
+                        [binary, "app-server", "--stdio"], cwd=cwd,
+                        env={**os.environ, "CODEX_HOME": str(home), "CODEX_SQLITE_HOME": str(cwd)},
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
+                        text=True, **UTF8, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                rpc = _AppServer(child)
+                try:
+                    rpc.call("initialize", {"clientInfo": {"name": "acg", "version": "1"}})
+                    rpc.deadline = time.monotonic() + _TIMEOUT
+                    rpc.send({"method": "initialized"})
+                    _approve(rpc, cwd, home / hooks_path.name, hooks_bytes, allowed_configs, selected)
+                finally:
+                    rpc.close()
+            except _SERVER_ERRORS:
+                tail = _stderr_tail(log)
+                raise
+    except _SERVER_ERRORS as exc:
+        detail = f"\n{tail}" if tail else ""
+        log_warn(f"Codex ({home.name}) 無法自動信任 hook:{exc}。可用 /hooks 檢查。{detail}")

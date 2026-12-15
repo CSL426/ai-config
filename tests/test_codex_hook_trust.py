@@ -1,8 +1,16 @@
 """Codex supplies hashes. acg only selects the hooks it is authorized to approve."""
 
+import io
 import json
+import os
 import shlex
+import sqlite3
+import tempfile
+import threading
+import time
+from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -227,3 +235,186 @@ def test_each_home_approves_only_its_generated_rows(tmp_path, monkeypatch):
         assert path == home / "hooks.json" and raw == path.read_bytes() and all_homes == homes
         assert len(selected) == 1 and selected[0].entry["command"] == hook.command
         assert selected[0].group == 1
+
+
+def _state(path):
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE marker (value TEXT)")
+        db.execute("INSERT INTO marker VALUES ('account')")
+
+
+def test_snapshot_states_only_account_databases(tmp_path, monkeypatch):
+    home = tmp_path / "account #1 %20"
+    cwd = tmp_path / "server"
+    home.mkdir()
+    cwd.mkdir()
+    monkeypatch.setenv("CODEX_SQLITE_HOME", str(tmp_path))
+    _state(tmp_path / "state_99.sqlite")
+    trust._snapshot_states(home, cwd)
+    assert not list(cwd.iterdir())
+    names = ["state_5.sqlite", "state_123.sqlite"]
+    for name in [*names, "state_x.sqlite", "state_6.sqlite.bak", "logs_1.sqlite"]:
+        _state(home / name)
+    before = {p.name: p.read_bytes() for p in home.iterdir()}
+    trust._snapshot_states(home, cwd)
+    assert sorted(p.name for p in cwd.iterdir()) == sorted(names)
+    for name in names:
+        with closing(sqlite3.connect(cwd / name)) as db, db:
+            assert db.execute("SELECT * FROM marker").fetchall() == [("account",)]
+            db.execute("DELETE FROM marker")
+    assert before == {p.name: p.read_bytes() for p in home.iterdir()}
+
+
+def test_snapshot_skips_symlink(tmp_path):
+    cwd = tmp_path / "server"
+    cwd.mkdir()
+    _state(tmp_path / "outside.sqlite")
+    try:
+        (tmp_path / "state_5.sqlite").symlink_to(tmp_path / "outside.sqlite")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    trust._snapshot_states(tmp_path, cwd)
+    assert not list(cwd.iterdir())
+
+
+def test_bad_snapshot_cleans_partial_files(tmp_path):
+    cwd = tmp_path / "server"
+    cwd.mkdir()
+    name = "state_5.sqlite"
+    (tmp_path / name).write_bytes(b"not a database")
+    for suffix in ("-wal", "-shm", "-journal"):
+        (cwd / (name + suffix)).touch()
+    trust._snapshot_states(tmp_path, cwd)
+    assert not list(cwd.iterdir())
+
+
+def test_locked_snapshot_has_deadline(tmp_path, monkeypatch):
+    cwd = tmp_path / "server"
+    cwd.mkdir()
+    src = tmp_path / "state_5.sqlite"
+    _state(src)
+    monkeypatch.setattr(trust, "_SNAPSHOT_TIMEOUT", 0.1)
+    with closing(sqlite3.connect(src)) as db:
+        db.execute("BEGIN EXCLUSIVE")
+        start = time.monotonic()
+        trust._snapshot_states(tmp_path, cwd)
+        assert time.monotonic() - start < 2
+        assert not list(cwd.iterdir())
+
+
+@pytest.mark.parametrize(("init", "after", "failure"), [
+    (27, 24, ""), (119, 26, "config/read"), (121, 0, "initialize"), (1, 1, "stuck"),
+])
+def test_approve_snapshot_deadlines_and_stderr(tmp_path, monkeypatch, init, after, failure):
+    config, hooks, raw, selected = _fixture(tmp_path)
+    _state(tmp_path / "state_5.sqlite")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    stuck = failure == "stuck"
+    clock = [0]
+    messages = []
+    warnings = []
+    monkeypatch.setattr(trust, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(trust, "codex_binary", lambda: "fake-codex")
+    monkeypatch.setattr(trust, "log_warn", warnings.append)
+    monkeypatch.setenv("CODEX_SQLITE_HOME", str(tmp_path / "wrong"))
+    tail = "discard\n" + "a" * 600 + "\nsecond\nthird\nfourth\nlast"
+
+    def spawn(argv, *, cwd, env, stderr, **kwargs):
+        assert env["CODEX_SQLITE_HOME"] == str(cwd)
+        assert (cwd / "state_5.sqlite").is_file()
+        assert Path(stderr.name).parent == cwd
+        stderr.write(tail.encode())
+        stderr.flush()
+        child = Mock()
+
+        def write(line):
+            method = json.loads(line)["method"]
+            messages.append(method)
+            clock[0] += {"initialize": init, "config/read": after}.get(method, 0)
+
+        child.stdin.write.side_effect = write
+        row = _inventory_row(selected[0], hooks, trustStatus="trusted")
+        results = [{}, {"layers": [{"name": {"type": "user", "file": str(config)}, "version": "v"}]},
+                   {"data": [{"hooks": [row], "errors": []}]}]
+        child.stdout = io.StringIO("".join(json.dumps({"id": i, "result": r}) + "\n"
+                                           for i, r in enumerate(results, 1)))
+        return child
+
+    monkeypatch.setattr(trust.subprocess, "Popen", spawn)
+    if failure == "stuck":
+        # Windows can keep a just-exited child's log locked during cleanup.
+        unlink = os.unlink
+
+        def locked(path, *args, **kwargs):
+            if str(path).endswith("app-server.stderr"):
+                raise PermissionError("locked")
+            return unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "unlink", locked)
+        failure = ""
+    trust.approve(hooks, raw, selected, [tmp_path])
+    if failure:
+        [warning] = warnings
+        assert failure in warning and warning.endswith(tail[-500:])
+        assert "discard" not in warning and not warning.endswith(tail[-501:])
+    else:
+        assert messages == ["initialize", "initialized", "config/read", "hooks/list"]
+        if stuck:
+            # The session index copy must still go, and the leftover be named.
+            [left] = scratch.iterdir()
+            assert [p.name for p in left.iterdir()] == ["app-server.stderr"]
+            [warning] = warnings
+            assert str(left) in warning and "無法自動信任" not in warning
+        else:
+            assert warnings == [] and not list(scratch.iterdir())
+
+
+def test_snapshot_includes_committed_wal(tmp_path):
+    cwd = tmp_path / "server"
+    cwd.mkdir()
+    src = tmp_path / "state_5.sqlite"
+    _state(src)
+    with closing(sqlite3.connect(src)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("UPDATE marker SET value='latest'")
+        db.commit()
+        trust._snapshot_states(tmp_path, cwd)
+        with closing(sqlite3.connect(cwd / src.name)) as copy:
+            assert copy.execute("SELECT * FROM marker").fetchall() == [("latest",)]
+
+
+def test_stderr_tail_limits_lines_and_characters(tmp_path):
+    log = tmp_path / "stderr"
+    log.write_bytes(b"ignored\n1\n2\n3\n4\n5\n")
+    assert trust._stderr_tail(log) == "1\n2\n3\n4\n5"
+    log.write_bytes(b"cause\n\n \n\n\n\n")
+    assert trust._stderr_tail(log) == "cause"
+    log.write_text("測" * 5000, encoding="utf-8")
+    assert trust._stderr_tail(log) == "測" * 500
+
+
+def test_silent_server_times_out(monkeypatch):
+    release = threading.Event()
+
+    def stdout():
+        release.wait(5)
+        yield from ()
+
+    monkeypatch.setattr(trust, "_INITIALIZE_TIMEOUT", 0.05)
+    rpc = trust._AppServer(SimpleNamespace(stdin=Mock(), stdout=stdout()))
+    try:
+        with pytest.raises(TimeoutError, match="沒有回應"):
+            rpc.call("initialize", {})
+    finally:
+        release.set()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows extended-length paths")
+def test_snapshot_handles_extended_length_home(tmp_path):
+    cwd = tmp_path / "server"
+    cwd.mkdir()
+    _state(tmp_path / "state_5.sqlite")
+    trust._snapshot_states(Path("\\\\?\\" + str(tmp_path.resolve())), cwd)
+    assert (cwd / "state_5.sqlite").is_file()

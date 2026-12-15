@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -373,3 +374,97 @@ def test_temp_roots_use_only_platform_temp_and_reject_home_ancestors(tmp_path, m
     monkeypatch.setenv("TEMP", str(tmp))
     assert archive._temp_roots() == {tmp.resolve()}
     assert archive._disposable(tmp / "experiment")
+
+
+@pytest.mark.parametrize("state", ["Z", "X", "x", "race", "S", "threads", "stat", "task"])
+def test_tidy_denied_fd_only_skips_finished_processes(fake_codex, monkeypatch, state):
+    user, temporary, calls = fake_codex
+    home = user / ".codex"
+    path = write_rollout(home, ORIGINAL, temporary)
+    proc = _make_proc(archive.pane_agents.PROC_ROOT, 81, "codex", ["codex"])
+    (proc / "task" / "81").mkdir(parents=True)
+    if state == "threads":
+        (proc / "task" / "82").mkdir()
+    status = "S" if state == "race" else state if len(state) == 1 else "Z"
+    (proc / "stat").write_text(f"81 (co)dex) {status} 1", encoding="utf-8")
+    original_iterdir = Path.iterdir
+    original_read_text = Path.read_text
+    denied = []
+
+    def iterdir(folder):
+        if folder == proc / "fd":
+            denied.append(folder)
+            if state == "race":
+                (proc / "stat").write_text("81 (codex) Z 1", encoding="utf-8")
+            raise PermissionError("blocked fd")
+        if folder == proc / "task" and state == "task":
+            raise PermissionError("blocked task")
+        return original_iterdir(folder)
+
+    def read_text(file, *args, **kwargs):
+        if file == proc / "stat" and state == "stat":
+            raise PermissionError("blocked stat")
+        return original_read_text(file, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    monkeypatch.setattr(Path, "read_text", read_text)
+    if state in {"Z", "X", "x", "race"}:
+        assert archive.tidy(dry_run=False) == 0
+        assert calls == [(home, ORIGINAL, None)]
+        assert len(denied) == int(state == "race")
+    else:
+        with pytest.raises(PermissionError, match="blocked fd"):
+            archive.tidy(dry_run=False)
+        assert path.exists() and not calls
+
+
+@pytest.mark.parametrize("step", ["fd", "descriptor", "cwd"])
+@pytest.mark.parametrize("outcome", ["exited", "reaped", "alive"])
+def test_process_exiting_mid_scan_is_not_a_failure(tmp_path, monkeypatch, step, outcome):
+    proc = _make_proc(tmp_path, 81, "codex", ["codex"])
+    (proc / "task" / "81").mkdir(parents=True)
+    (proc / "fd" / "3").write_text("", encoding="utf-8")
+    (proc / "stat").write_text("81 (codex) S 1", encoding="utf-8")
+    original_iterdir = Path.iterdir
+
+    def deny():
+        if outcome == "exited":
+            (proc / "stat").write_text("81 (codex) Z 1", encoding="utf-8")
+        elif outcome == "reaped":
+            shutil.rmtree(proc)
+        raise PermissionError("blocked")
+
+    def iterdir(folder):
+        if step == "fd" and folder == proc / "fd":
+            deny()
+        return original_iterdir(folder)
+
+    def readlink(path, *args, **kwargs):
+        target = proc / "cwd" if step == "cwd" else proc / "fd" / "3"
+        if step != "fd" and Path(path) == target:
+            deny()
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    monkeypatch.setattr(archive.os, "readlink", readlink)
+    if outcome == "alive":
+        with pytest.raises(PermissionError, match="blocked"):
+            archive._process_activity(proc)
+    else:
+        assert archive._process_activity(proc) == (set(), None)
+
+
+def test_reused_pid_is_not_judged_by_the_old_stat(tmp_path, monkeypatch):
+    proc = _make_proc(tmp_path, 81, "codex", ["codex"])
+    (proc / "task" / "81").mkdir(parents=True)
+    (proc / "stat").write_text("81 (codex) Z 1", encoding="utf-8")
+    original_iterdir = Path.iterdir
+
+    def iterdir(folder):
+        if folder == proc / "task":
+            # The zombie is reaped and a new process takes its PID.
+            (proc / "stat").write_text("81 (codex) S 1", encoding="utf-8")
+        return original_iterdir(folder)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    assert not archive._finished(proc)
