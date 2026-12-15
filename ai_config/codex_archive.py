@@ -117,8 +117,10 @@ def _home(env: Mapping[str, str]) -> Path:
 def _finished(proc: Path) -> bool:
     # A zombie thread-group leader can still have workers holding rollout files.
     try:
+        # Threads first, state last: a PID reused in between reads as alive.
+        alone = all(task.name == proc.name for task in (proc / "task").iterdir())
         fields = (proc / "stat").read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()
-        return fields[0] in {"Z", "X", "x"} and all(task.name == proc.name for task in (proc / "task").iterdir())
+        return alone and fields[0] in {"Z", "X", "x"}
     except (OSError, IndexError):
         pass
     # Reaped between two reads: the directory itself is gone.

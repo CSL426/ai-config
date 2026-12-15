@@ -5,6 +5,7 @@ import json
 import os
 import shlex
 import sqlite3
+import tempfile
 import threading
 import time
 from contextlib import closing
@@ -307,6 +308,10 @@ def test_locked_snapshot_has_deadline(tmp_path, monkeypatch):
 def test_approve_snapshot_deadlines_and_stderr(tmp_path, monkeypatch, init, after, failure):
     config, hooks, raw, selected = _fixture(tmp_path)
     _state(tmp_path / "state_5.sqlite")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    stuck = failure == "stuck"
     clock = [0]
     messages = []
     warnings = []
@@ -356,7 +361,14 @@ def test_approve_snapshot_deadlines_and_stderr(tmp_path, monkeypatch, init, afte
         assert "discard" not in warning and not warning.endswith(tail[-501:])
     else:
         assert messages == ["initialize", "initialized", "config/read", "hooks/list"]
-        assert warnings == []
+        if stuck:
+            # The session index copy must still go, and the leftover be named.
+            [left] = scratch.iterdir()
+            assert [p.name for p in left.iterdir()] == ["app-server.stderr"]
+            [warning] = warnings
+            assert str(left) in warning and "無法自動信任" not in warning
+        else:
+            assert warnings == [] and not list(scratch.iterdir())
 
 
 def test_snapshot_includes_committed_wal(tmp_path):

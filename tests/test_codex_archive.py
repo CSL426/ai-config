@@ -452,3 +452,19 @@ def test_process_exiting_mid_scan_is_not_a_failure(tmp_path, monkeypatch, step, 
             archive._process_activity(proc)
     else:
         assert archive._process_activity(proc) == (set(), None)
+
+
+def test_reused_pid_is_not_judged_by_the_old_stat(tmp_path, monkeypatch):
+    proc = _make_proc(tmp_path, 81, "codex", ["codex"])
+    (proc / "task" / "81").mkdir(parents=True)
+    (proc / "stat").write_text("81 (codex) Z 1", encoding="utf-8")
+    original_iterdir = Path.iterdir
+
+    def iterdir(folder):
+        if folder == proc / "task":
+            # The zombie is reaped and a new process takes its PID.
+            (proc / "stat").write_text("81 (codex) S 1", encoding="utf-8")
+        return original_iterdir(folder)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    assert not archive._finished(proc)

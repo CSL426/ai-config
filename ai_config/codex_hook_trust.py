@@ -4,13 +4,14 @@ import json
 import os
 import queue
 import re
+import shutil
 import sqlite3
 import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Mapping
-from contextlib import closing, suppress
+from collections.abc import Iterator, Mapping
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -352,6 +353,19 @@ def _stderr_tail(path: Path) -> str:
     return ""
 
 
+@contextmanager
+def _scratch(account: str) -> Iterator[Path]:
+    directory = tempfile.mkdtemp(prefix="acg-codex-hooks-")
+    try:
+        yield Path(directory).resolve()
+    finally:
+        # A locked log must not turn a finished approval into a failure, but
+        # whatever stays behind can include the session index, so name it.
+        shutil.rmtree(directory, ignore_errors=True)
+        if os.path.exists(directory):
+            log_warn(f"Codex ({account}) 暫存目錄刪不掉,請手動刪除:{directory}")
+
+
 def approve(hooks_path: Path, hooks_bytes: bytes, selected: list[Candidate],
             homes: list[Path]) -> None:
     if not selected:
@@ -364,10 +378,7 @@ def approve(hooks_path: Path, hooks_bytes: bytes, selected: list[Candidate],
         if not binary:
             raise RuntimeError("找不到 codex")
         _config_target(home, allowed_configs)
-        with tempfile.TemporaryDirectory(
-            prefix="acg-codex-hooks-", ignore_cleanup_errors=True
-        ) as directory:
-            cwd = Path(directory).resolve()
+        with _scratch(home.name) as cwd:
             _snapshot_states(home, cwd)
             log = cwd / "app-server.stderr"
             try:
