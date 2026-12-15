@@ -46,6 +46,7 @@ project, status, pull, push, and sync.
 | `agents rc [status\\|enable\\|disable]` | auto-enable Claude Remote Control inside herdr panes (default off; synced via `claude/remote-control.json` as `remote_control: always`) |
 | `apps [status\\|setup <app>\\|instructions <app>]` | give an app that cannot run acg (`muse`) the same rules, skills and notebook: writes `memory/APPS.md` for it to read through its GitHub access, and prints the line to paste into the app; the guide travels with the next memory push |
 | `autoupdate tidy [status\\|enable\\|disable]` | control nightly archiving of unused disposable Codex threads inactive for over 24 hours; on by default |
+| `agents prune-merged [--repo <dir>] [--yes]` | preview or remove local worktrees and branches with merged PR evidence |
 | `agents tidy [--dry-run \\| --yes]` | preview or archive unused Codex threads from temporary directories and removed worktrees across local Codex homes |
 | `repos <list\\|add <path>\\|remove <path>\\|sync [path]>` | git repos this machine commits, rebases and pushes every night on the nightly schedule; the list is per machine |
 | `package [skill]` | zip a shared skill for Claude Desktop upload |
@@ -811,6 +812,22 @@ box and updates the task label for helpers created by acg.
 only when no herdr pane's cwd is inside it; remove helper worktrees this way,
 not with a bare `git worktree remove` (a pane left in a deleted directory
 breaks its hooks and cannot be restored after a reboot).
+
+`{entrypoint} agents prune-merged [--repo <dir>]` previews cleanup in the
+current repository or the one specified without fetching or updating the
+index. Using the current gh login on github.com, it requires a merged PR
+with the same head branch name and tip SHA whose merge commit is still on
+the base. Eligible bases are the default branch, main, master, dev and
+develop. These branches, detached worktrees, the main checkout, open PR
+heads (including matching SHAs) and bases are protected. It keeps locked,
+dirty or occupied worktrees, including the caller's and the one selected
+by `--repo`, trees with nested worktrees, .gitmodules, hidden index edits
+or non-cache ignored files (including build and dist). It checks all herdr
+sessions and Linux process working directories. Git operations in progress
+or unreliable inventories abort cleanup.
+Review the list before adding `--yes`. Only local worktrees and branches
+are removed. Save the printed SHA to restore a branch with
+`git branch <name> <sha>` while the commit is still available.
 
 `{entrypoint} agents close <pane>` closes an acg-created helper pane (matching
 either the recorded `terminal_id` or, after a herdr restore, the helper's

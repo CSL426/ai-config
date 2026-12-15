@@ -147,6 +147,13 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
         usage()
         return 0
 
+    # Batch removal requires this invocation's literal --yes, even in a reused process.
+    if [word for word in args if word not in _YES_FLAGS][:2] == ["agents", "prune-merged"]:
+        set_force(False)
+        if any(word in _YES_FLAGS and word != "--yes" for word in args):
+            log_error("agents prune-merged 只接受 --yes 確認刪除")
+            return 1
+
     # --yes/-y 對所有指令一致,在各指令自己解析參數之前就吃掉。--force/-f 是舊名:
     # 意思一樣,只是 auto mode 看到 force 會當成破壞性操作而擋下 agent
     if any(token in _YES_FLAGS for token in args):

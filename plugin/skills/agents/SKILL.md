@@ -1,9 +1,9 @@
 ---
 name: agents
 description: 管理本機 herdr 窗格裡的 Claude、Codex、Antigravity：列出版本與狀態、工具更新後安全重開舊版窗格、招小弟派工、封存拋棄式 Codex 對話，或在 Codex 額度用完時切換帳號
-argument-hint: '[list | restart <窗格> | restart --stale [--dry-run] | reload-plugins [--dry-run] [--wait] | rc [status|enable|disable] | spawn | send | close | switch-account | tidy [--dry-run | --yes]]'
+argument-hint: '[list | restart <窗格> | restart --stale [--dry-run] | reload-plugins [--dry-run] [--wait] | rc [status|enable|disable] | spawn | send | close | switch-account | prune-merged [--repo <dir>] [--yes] | tidy [--dry-run | --yes]]'
 disable-model-invocation: true
-allowed-tools: Bash(acg agents list), Bash(ai-config agents list), Bash(acg agents restart:*), Bash(ai-config agents restart:*), Bash(acg agents reload-plugins:*), Bash(ai-config agents reload-plugins:*), Bash(acg agents rc status), Bash(ai-config agents rc status), Bash(acg agents tidy), Bash(acg agents tidy --dry-run), Bash(ai-config agents tidy), Bash(ai-config agents tidy --dry-run)
+allowed-tools: Bash(acg agents prune-merged), Bash(ai-config agents prune-merged), Bash(acg agents list), Bash(ai-config agents list), Bash(acg agents restart:*), Bash(ai-config agents restart:*), Bash(acg agents reload-plugins:*), Bash(ai-config agents reload-plugins:*), Bash(acg agents rc status), Bash(ai-config agents rc status), Bash(acg agents tidy), Bash(acg agents tidy --dry-run), Bash(ai-config agents tidy), Bash(ai-config agents tidy --dry-run)
 ---
 
 # agents：本機 herdr 窗格裡的 agent
@@ -113,6 +113,13 @@ acg agents rc disable
 4. 跟使用者說交給誰、交辦在哪、預計回來什麼，然後繼續別的事。不要輪詢；小弟會用 `acg msg send` 回報到你的窗格。
 5. 做完用 `acg agents close <窗格>` 關掉 acg 開的窗格（herdr 重開恢復後若 `terminal_id` 變動，會改用幫手專屬的 `helper-<hash>` 名稱確認擁有權；可驗證的 Codex thread 會一併封存），用
    `acg agents remove-worktree <worktree>` 刪 worktree（它會先確認沒有窗格停在裡面；不要直接 `git worktree remove`）。
+
+批次清理已合併的 worktree 和本機分支時，先跑 `acg agents prune-merged` 預覽，可用 `--repo <dir>` 指定專案。
+預覽不抓取 Git 物件或更新索引。用目前登入的 gh 查 github.com，分支名稱與尾端 SHA 都須符合已合併 PR 的 head，且合併 commit 仍在該 PR 的長期目標分支上。
+長期分支（預設分支、main、master、dev、develop）、主 checkout、detached、open PR 的 head（含同 SHA）與 base 都保留。
+也保留目前目錄、`--repo`、herdr 窗格或 Linux 行程所在的 worktree，以及有鎖定、改動、隱藏索引標記、巢狀 worktree、.gitmodules 或非快取 ignored 檔（含 build、dist）的 worktree。
+任何 worktree 有 Git 操作進行中、盤點不可靠或查詢失敗時中止。
+確認清單後才加 `--yes`。不刪遠端分支，記下輸出的完整 SHA，物件還在時可用 `git branch <名稱> <SHA>` 還原。
 
 ### 交辦檔怎麼寫
 
