@@ -1,8 +1,6 @@
 """A commit whose subject ignores this repository's conventions is refused.
 
-The commit-style skill teaches the conventions, but a skill can be passed
-over: the model has to remember to read it. This hook does not depend on
-remembering. It reads the subject out of the `git commit` about to run and,
+The hook reads the subject out of the `git commit` about to run and,
 when the subject does not match, exits 2 so the reason goes back to the
 model, which rewrites the message itself.
 

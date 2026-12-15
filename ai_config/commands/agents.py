@@ -16,6 +16,7 @@ USAGE = (
     " [--brief <檔> | --prompt <文字>]\n"
     "       {entry} agents send <窗格> <文字> | close <窗格> | switch-account <窗格>\n"
     "       {entry} agents tidy [--dry-run | --yes] [--older-than-hours N]\n"
+    "       {entry} agents prune-merged [--repo <dir>] [--yes]\n"
     "       {entry} agents remove-worktree <worktree> [--force]"
 )
 _RC_USAGE = "Usage: {entry} agents rc [status|enable|disable]"
@@ -188,6 +189,26 @@ def _run_reload_plugins(args: list[str]) -> int:
     return 0
 
 
+def _run_prune_merged(args: list[str]) -> int:
+    from pathlib import Path
+
+    from .. import prune_merged
+
+    parser = argparse.ArgumentParser(
+        prog=f"{ENTRYPOINT} agents prune-merged", allow_abbrev=False,
+        description="預覽同名同 SHA 且合併仍在長期分支的 PR，加 --yes 才刪除本機分支與 worktree。",
+    )
+    parser.add_argument("--repo", type=Path, default=Path("."), metavar="DIR")
+    try:
+        options = parser.parse_args(args)
+        return prune_merged.prune(options.repo, dry_run=not forced())
+    except SystemExit as exc:
+        return 0 if exc.code == 0 else 1
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+        log_error(f"prune-merged 失敗：{exc}")
+        return 1
+
+
 def _run_tidy(args: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog=f"{ENTRYPOINT} agents tidy",
@@ -285,6 +306,8 @@ def run_agents(args: list[str]) -> int:
         return _run_reload_plugins(args[1:])
     if action == "rc":
         return _run_rc(args[1:])
+    if action == "prune-merged":
+        return _run_prune_merged(args[1:])
     if action == "tidy":
         return _run_tidy(args[1:])
     from .agents_helpers import HELPER_ACTIONS, run_agents_helper
