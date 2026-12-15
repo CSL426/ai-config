@@ -14,6 +14,7 @@ from .console import log_error
 from .subproc import UTF8
 
 _LIMIT = 10000
+_TIMEOUT = 120
 _CACHE_DIRS = {"__pycache__", ".pytest_cache", ".ruff_cache", "node_modules", ".venv"}
 
 
@@ -32,11 +33,14 @@ class Target:
 
 
 def _run(repo: Path, *argv: str) -> str:
-    result = subprocess.run(
-        argv, cwd=repo, input="", text=True, **UTF8, capture_output=True, check=False,
-        env={**os.environ, "GH_HOST": "github.com", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0",
-             "GH_PROMPT_DISABLED": "1", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_OPTIONAL_LOCKS": "0"},
-    )
+    try:
+        result = subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
+            argv, cwd=repo, input="", text=True, **UTF8, capture_output=True, check=False, timeout=_TIMEOUT,
+                env={**os.environ, "GH_HOST": "github.com", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0",
+                 "GH_PROMPT_DISABLED": "1", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_OPTIONAL_LOCKS": "0"},
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"{argv[0]} 逾時，沒有刪除任何東西") from None
     if result.returncode:
         raise RuntimeError(result.stderr.strip() or f"{argv[0]} {argv[1]} 失敗")
     if "\ufffd" in result.stdout:
@@ -45,7 +49,8 @@ def _run(repo: Path, *argv: str) -> str:
 
 
 def _git(repo: Path, *args: str) -> str:
-    return _run(repo, "git", *args)
+    # A repository can name a command in core.fsmonitor; status must not run it.
+    return _run(repo, "git", "-c", "core.fsmonitor=false", *args)
 
 
 def _trees(repo: Path) -> list[Target]:
@@ -121,8 +126,8 @@ def _github(repo: Path) -> Pulls:
     if not match or match["slug"].split("/")[1] in {".", ".."}:
         raise RuntimeError("無法從 origin 確認 github.com repo")
     host, slug = match["url_host"] or match["scp_host"], match["slug"]
-    if host and host != "github.com":
-        # SSH aliases for separate accounts can also point to Enterprise.
+    if host:
+        # Any SSH host, github.com included, can be remapped to Enterprise in ssh config.
         config = _run(repo, "ssh", "-G", host)
         if not {"hostname github.com", "hostname ssh.github.com"} & set(config.splitlines()):
             raise RuntimeError("SSH 別名未指向 github.com")
@@ -171,7 +176,8 @@ def _evidence(repo: Path, item: Target, pulls: Pulls) -> tuple[str, str]:
     reason = "長期分支未保留合併 commit"
     for number, base, oid in matches:
         # Compare against the branch's SHA: a bare name could resolve to a tag.
-        ref = _api(repo, f"repos/{pulls.slug}/git/ref/heads/{quote(base)}")
+        name = quote(base, safe="")
+        ref = _api(repo, f"repos/{pulls.slug}/git/ref/heads/{name}")
         result = ref and _api(repo, f"repos/{pulls.slug}/compare/{oid}...{ref['object']['sha']}")
         if result is None:
             reason = "遠端查不到 base 分支或合併 commit"
@@ -215,7 +221,9 @@ def _inventory(repo: Path) -> tuple[list[Target], set[Path]]:
             try:
                 busy.add(Path(os.readlink(proc / "cwd").removesuffix(" (deleted)")).resolve())
             except OSError:
-                # Individual processes may exit or belong to another user.
+                # Exited, or privilege-dropped like `systemd --user`, whose cwd even
+                # its owner cannot read. Refusing on those would make the run
+                # impossible on any systemd host; the herdr inventory is the main guard.
                 continue
     return items, busy
 
@@ -242,8 +250,10 @@ def _guard(tree: Target, requested: Path, items: list[Target], busy: set[Path]) 
         return "含有其他 worktree"
     if any(cwd.is_relative_to(root) for cwd in busy):
         return "herdr 窗格或行程正在使用"
-    if ".gitmodules" in os.listdir(root):
-        return "含有 .gitmodules"
+    if ".gitmodules" in os.listdir(root) or any(
+        entry.startswith("160000 ") for entry in _git(root, "ls-files", "-s", "-z").split("\0")
+    ):
+        return "含有 submodule"
     flags = _git(root, "ls-files", "-v", "-z")
     if any(entry[0] == "S" or entry[0].islower() for entry in flags.split("\0") if entry):
         return "索引有 skip-worktree 或 assume-unchanged 標記"

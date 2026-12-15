@@ -89,7 +89,7 @@ def repo(tmp_path, monkeypatch):
     real_which = shutil.which
 
     def run(argv, **kwargs):
-        if list(argv) == ["git", "remote", "get-url", "origin"]:
+        if argv[0] == "git" and list(argv[-3:]) == ["remote", "get-url", "origin"]:
             return subprocess.CompletedProcess(argv, 0, repo.remote, "")
         if Path(argv[0]).stem != "gh":
             return real_run(argv, **kwargs)
@@ -98,6 +98,7 @@ def repo(tmp_path, monkeypatch):
         if argv[1] == "api":
             assert argv[2:4] == ["--hostname", "github.com"]
             if argv[4].startswith("repos/example/project/git/ref/heads/"):
+                assert "/" not in argv[4].split("/git/ref/heads/")[1]
                 if argv[4].rsplit("/", 1)[1] in repo.gone:
                     return subprocess.CompletedProcess(argv, 1, "", "gh: Not Found (HTTP 404)")
                 data = {"object": {"sha": repo.base_sha}}
@@ -168,7 +169,7 @@ def test_integration_missing_head_and_wrong_base(repo):
 def test_protected_worktrees(repo, monkeypatch, capsys):
     tip = repo.tip
     trees = {name: repo.tree(name, tip) for name in [
-        "modified", "untracked", "private", "pane", "locked", "head", "base", "cached", "advanced",
+        "modified", "untracked", "private", "pane", "locked", "openhead", "base", "cached", "advanced",
     ]}
     for name in trees:
         repo.pr(name, tip)
@@ -183,7 +184,7 @@ def test_protected_worktrees(repo, monkeypatch, capsys):
     monkeypatch.setattr(codex_archive, "_panes", lambda: [
         {"pane_id": "w9:p1", "foreground_cwd": str(trees["pane"] / "sub")},
     ])
-    repo.open = [{"headRefName": "head", "headRefOid": repo.base, "baseRefName": "base"}]
+    repo.open = [{"headRefName": "openhead", "headRefOid": repo.base, "baseRefName": "base"}]
     monkeypatch.chdir(repo.clean)
     assert main(["agents", "prune-merged", "--yes"]) == 0
     assert "local/notes.txt" in capsys.readouterr().out
@@ -458,11 +459,17 @@ def test_explicit_linked_repo_argument(repo):
     assert repo.clean.exists()
 
 
-@pytest.mark.parametrize("kind", ["build", "dist", "nested", "modules"])
+@pytest.mark.parametrize("kind", ["build", "dist", "nested", "modules", "gitlink"])
 def test_sensitive_ignored_or_submodule_files(repo, kind):
     if kind == "modules":
         (repo.clean / ".gitmodules").touch()
         repo.merged[0]["headRefOid"] = git_commit_modules(repo.clean)
+    elif kind == "gitlink":
+        (repo.clean / "sub").mkdir()
+        git(repo.clean / "sub", "init", "-q")
+        commit(repo.clean / "sub", "inner")
+        git(repo.clean, "add", "sub")
+        repo.merged[0]["headRefOid"] = commit(repo.clean, "gitlink")
     elif kind == "nested":
         folder = repo.clean / ".venv" / "repo"
         folder.mkdir(parents=True)
@@ -602,4 +609,41 @@ def test_other_github_origin_forms(repo, monkeypatch, remote):
 def test_lookalike_origin_aborts(repo, remote):
     repo.remote = remote
     assert repo.run("--yes") != 0
+    assert repo.clean.exists()
+
+
+def test_ssh_github_com_is_verified_too(repo, monkeypatch):
+    repo.remote = "git@github.com:example/project.git"
+    original = subprocess.run
+
+    def resolve(argv, **kwargs):
+        if argv[0] == "ssh":
+            return subprocess.CompletedProcess(argv, 0, "hostname github.corp.invalid\n", "")
+        return original(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", resolve)
+    assert repo.run("--yes") != 0
+    assert repo.clean.exists() and not repo.queries
+
+
+@pytest.mark.parametrize("program", ["git", "gh"])
+def test_stalled_command_times_out_without_deleting(repo, monkeypatch, program):
+    original = subprocess.run
+    seen = []
+
+    def stall(argv, **kwargs):
+        if Path(argv[0]).stem == program and (argv[1] == "pr" or "status" in argv):
+            seen.append(kwargs.get("timeout"))
+            raise subprocess.TimeoutExpired(argv, kwargs.get("timeout") or 0)
+        return original(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", stall)
+    assert repo.run("--yes") == 1
+    assert seen and all(isinstance(value, int) and value > 0 for value in seen)
+    assert repo.clean.exists() and "topic" in repo.branches()
+
+
+def test_slash_named_base_is_one_path_segment(repo):
+    repo.merged[0]["baseRefName"] = "release/main"
+    assert repo.run("--yes") == 0
     assert repo.clean.exists()
