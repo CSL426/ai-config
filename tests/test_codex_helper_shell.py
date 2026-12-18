@@ -70,7 +70,9 @@ def test_helper_launch_without_a_user_function(tmp_path, shell):
 
     lines, home = _run(tmp_path, shell, [])
 
-    assert lines == [f"home={home} args=first", "home=/pane args=set resume"]
+    # dash 與 ksh 是整個 shell 換帳號,bash 與 zsh 只換這一次
+    after = home if shell in {"dash", "ksh"} else "/pane"
+    assert lines == [f"home={home} args=first", f"home={after} args=set resume"]
 
 
 def test_fish_user_function_survives_the_helper_launch(tmp_path):

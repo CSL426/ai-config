@@ -206,8 +206,9 @@ def _codex_wrapper(shell_name: str, home: Path) -> str:
             f"unset _acg_codex _acg_alias; {launch}; }}"
         )
     if shell_name in {"dash", "ksh", "sh"}:
-        # 這幾種 shell 讀不回函式內容(ksh 實測印不出來),原本的函式留不住
-        return f"unalias codex 2>/dev/null; codex() {{ unset -f codex; {launch}; }}"
+        # 這幾種 shell 讀不回函式內容,原本的函式留不住;macOS 的 ksh 在函式裡
+        # unset 自己會當掉,有 alias 時一行定義函式也會壞,所以只拿掉再設變數
+        return f"unset -f codex; unalias codex 2>/dev/null; export CODEX_HOME={value}"
     raise HelperError(f"無法在 {shell_name or '未知'} shell 指定 Codex 帳號")
 
 

@@ -44,7 +44,9 @@ _GUARDED += _real_data_tools()
 def _tree_fingerprint(root: Path) -> str:
     digest = hashlib.sha256()
     for path in sorted(root.rglob("*")):
-        if path.is_file():
+        if path.is_symlink():
+            digest.update(f"{path.relative_to(root).as_posix()}\0{os.readlink(path)}".encode())
+        elif path.is_file():
             digest.update(path.relative_to(root).as_posix().encode() + b"\0")
             digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
@@ -325,22 +327,29 @@ def _no_inherited_herdr_pane(
 
 @pytest.fixture(autouse=True)
 def _gather_never_reaches_the_real_data_repo(monkeypatch: pytest.MonkeyPatch) -> None:
-    """push gathers live configuration through commands.apply, not a push module.
+    """push gathers live configuration through the tool modules, not a push module.
 
     patch_push moved only the push modules, so one test gathered this machine's
     live ~/.claude into the real data repository on every run: stale files
     overwrote newer ones and newer skills were deleted (found 2026-12-18).
+    Guarded where the writing happens, so every caller is covered. pytest.fail
+    is not an Exception, so _init_tools cannot swallow it.
     """
-    from ai_config import paths
-    from ai_config.commands import apply, push
+    from ai_config import herdr, paths
+    from ai_config.tools import agy, claude, codex
 
     real = paths.SCRIPT_DIR
-    gather = apply._init_tools
 
-    def guarded(*args, **kwargs):
-        if real == apply.SCRIPT_DIR:
-            raise AssertionError("a test would gather live config into the real data repository")
-        return gather(*args, **kwargs)
+    def guard(owner, name, destination):
+        original = getattr(owner, name)
 
-    monkeypatch.setattr(apply, "_init_tools", guarded)
-    monkeypatch.setattr(push, "_init_tools", guarded)
+        def guarded(*args, **kwargs):
+            if destination() == real:
+                pytest.fail("a test would gather live config into the real data repository")
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, guarded)
+
+    for module in (agy, claude, codex):
+        guard(module, "init", lambda module=module: module.SCRIPT_DIR)
+    guard(herdr, "gather", lambda: paths.SCRIPT_DIR)
