@@ -1418,6 +1418,8 @@ def test_a_waiver_on_a_push_without_notes_remembers_nothing(
     tracked_memory(data_repo)
     _write_secret_note(data_repo, CJS)
     patch_push(monkeypatch, "confirm_prompt", lambda prompt: True)
+    # 這裡只看放行清單;真的收集會讀這台的 live 設定
+    patch_push(monkeypatch, "_init_tools", lambda tool: True)
 
     push.do_push("claude", allowed_secret_paths=frozenset({SECRET_NOTE}))
 

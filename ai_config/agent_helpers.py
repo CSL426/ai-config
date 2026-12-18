@@ -179,6 +179,39 @@ def _check_text(text: str) -> None:
         raise ValueError("文字不能留空或含有終端控制字元")
 
 
+def _codex_wrapper(shell_name: str, home: Path) -> str:
+    """Shell code giving the next `codex` in this shell `home`, one time only.
+
+    herdr types a bare `codex`, so a user's account-picking function would override
+    CODEX_HOME. The wrapper puts that function (or alias) back before it runs:
+    removing it for good left `codex <account>` silently broken in helper panes.
+    """
+    value = shlex.quote(str(home))
+    if shell_name == "fish":
+        return (
+            "functions -q codex; and functions --copy codex _acg_codex; "
+            "functions --erase codex; function codex; functions --erase codex; "
+            "functions -q _acg_codex; and functions --copy _acg_codex codex; "
+            "and functions --erase _acg_codex; "
+            f"env CODEX_HOME={value} codex $argv; end"
+        )
+    launch = f'CODEX_HOME={value} command codex "$@"'
+    if shell_name in {"bash", "zsh"}:
+        # `function codex`:寫成 `codex()` 的話,使用者的 alias 會在解析這一行時就展開
+        return (
+            "_acg_codex=$(typeset -f codex); _acg_alias=$(alias codex 2>/dev/null); "
+            "unalias codex 2>/dev/null; function codex { unset -f codex; "
+            'eval "$_acg_codex"; '
+            '[ -z "$_acg_alias" ] || eval "alias ${_acg_alias#alias }"; '
+            f"unset _acg_codex _acg_alias; {launch}; }}"
+        )
+    if shell_name in {"dash", "ksh", "sh"}:
+        # 這幾種 shell 讀不回函式內容,原本的函式留不住;macOS 的 ksh 在函式裡
+        # unset 自己會當掉,有 alias 時一行定義函式也會壞,所以只拿掉再設變數
+        return f"unset -f codex; unalias codex 2>/dev/null; export CODEX_HOME={value}"
+    raise HelperError(f"無法在 {shell_name or '未知'} shell 指定 Codex 帳號")
+
+
 def _prepare_codex_shell(pane: str, terminal: str, home: Path) -> None:
     info = pane_driver.process_info(pane)
     shell = info.get("shell_pid")
@@ -187,14 +220,7 @@ def _prepare_codex_shell(pane: str, terminal: str, home: Path) -> None:
     )
     if not shell or shell != info.get("foreground_process_group_id"):
         raise HelperError(f"窗格 {pane} 的 shell 還未就緒")
-    value = shlex.quote(str(home))
-    shell_name = process.get("name")
-    if shell_name == "fish":
-        select = f"functions --erase codex; set -gx CODEX_HOME {value}"
-    elif shell_name in {"bash", "dash", "ksh", "sh", "zsh"}:
-        select = f"unset -f codex; unalias codex 2>/dev/null; export CODEX_HOME={value}"
-    else:
-        raise HelperError(f"無法在窗格 {pane} 的 {shell_name or '未知'} shell 指定 Codex 帳號")
+    select = _codex_wrapper(process.get("name") or "", home)
     # A shell echo can show the command before executing it. Wait for the joined marker.
     command = select + " && printf '%s%s\\n' acg_codex_ account_ready"
     _check_text(command)
