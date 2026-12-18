@@ -31,9 +31,31 @@ _GUARDED = (
 )
 
 
+def _real_data_tools() -> "tuple[Path, ...]":
+    """資料庫裡各工具的設定;memory/ 是活的共用記憶,測試期間本來就會變。"""
+    from ai_config import paths
+
+    return tuple(paths.SCRIPT_DIR / name for name in ("claude", "codex", "agy", "herdr"))
+
+
+_GUARDED += _real_data_tools()
+
+
+def _tree_fingerprint(root: Path) -> str:
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        if path.is_file():
+            digest.update(path.relative_to(root).as_posix().encode() + b"\0")
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def _settings_fingerprint() -> "tuple[str | None, ...]":
     prints = []
     for path in _GUARDED:
+        if path.is_dir():
+            prints.append(_tree_fingerprint(path))
+            continue
         try:
             prints.append(hashlib.sha256(path.read_bytes()).hexdigest())
         except OSError:
@@ -299,3 +321,26 @@ def _no_inherited_herdr_pane(
     if _path_without_host_herdr is not None:
         monkeypatch.setenv("PATH", _path_without_host_herdr)
     assert shutil.which("herdr") is None or os.name == "nt"
+
+
+@pytest.fixture(autouse=True)
+def _gather_never_reaches_the_real_data_repo(monkeypatch: pytest.MonkeyPatch) -> None:
+    """push gathers live configuration through commands.apply, not a push module.
+
+    patch_push moved only the push modules, so one test gathered this machine's
+    live ~/.claude into the real data repository on every run: stale files
+    overwrote newer ones and newer skills were deleted (found 2026-12-18).
+    """
+    from ai_config import paths
+    from ai_config.commands import apply, push
+
+    real = paths.SCRIPT_DIR
+    gather = apply._init_tools
+
+    def guarded(*args, **kwargs):
+        if real == apply.SCRIPT_DIR:
+            raise AssertionError("a test would gather live config into the real data repository")
+        return gather(*args, **kwargs)
+
+    monkeypatch.setattr(apply, "_init_tools", guarded)
+    monkeypatch.setattr(push, "_init_tools", guarded)
