@@ -240,6 +240,13 @@ def _handoff_remind(args: list[str]) -> int:
     return 0
 
 
+_ARCHIVED_SHOWN = 10
+
+
+def _days(value: float) -> str:
+    return str(int(value)) if float(value).is_integer() else f"{value:g}"
+
+
 def _handoff_list(cwd: "Path | None" = None) -> int:
     """List one project's threads; a path lets a session read another's."""
     from .. import handoff as hand
@@ -254,9 +261,15 @@ def _handoff_list(cwd: "Path | None" = None) -> int:
         archived = []
     # 這些檔案有進版控,不說一聲的話下次 push 會冒出沒人解釋的改名
     if archived:
+        # 升級後第一次會一口氣收幾十條;全部列出來會把真正要看的清單擠掉
+        shown = "、".join(archived[:_ARCHIVED_SHOWN])
+        if len(archived) > _ARCHIVED_SHOWN:
+            shown += f" 等 {len(archived)} 條"
+        stale = hand.stale_archive_days()
+        idle = f"或 {_days(stale)} 天沒人動的線" if stale > 0 else ""
         log_info(
-            f"已把 {len(archived)} 條結案或 {hand.ARCHIVE_AFTER_DAYS} 天沒人動的線"
-            f"移到 {hand.ARCHIVE_DIR_NAME}/:{'、'.join(archived)}"
+            f"已把 {len(archived)} 條結案(含已被接走)的線{idle}"
+            f"移到 handoff/{hand.ARCHIVE_DIR_NAME}/:{shown}"
         )
     # 結束的線留在磁碟上當紀錄,但這裡問的是「有什麼可以接手」,
     # 把它們一起列出來只會讓人多判斷一次哪條還活著

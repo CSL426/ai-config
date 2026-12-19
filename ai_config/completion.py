@@ -52,7 +52,7 @@ DEPLOY_OPTIONS = ("--profile", "--save-as", "--remove")
 HOOKS_COMMANDS = ("list", "enable", "disable", "share", "unshare")
 MEMORY_COMMANDS = (
     "status", "enable", "disable", "adopt", "release", "path", "push",
-    "handoff", "autopush",
+    "handoff", "autopush", "prune",
 )
 AUTOUPDATE_COMMANDS = (
     "status", "enable", "disable", "run", "restart-sessions", "reload-plugins", "tidy",

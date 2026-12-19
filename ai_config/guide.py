@@ -681,9 +681,18 @@ is a warning, not a failed claim. A transcript written to in the last
 minute is moved by a detached process once that minute is up, because
 hooks such as remember still read it in the background after `/clear`. Moving the files back restores the entry. A thread nobody picks up for a day lists as
 `⚠ 可能已過期` — read it before working from it, because the work in it
-may have shipped elsewhere. Closed threads, and any thread untouched for
-a month, move to `handoff/archive/` the next time the list runs; the
-record is kept. The plugin's `/acg handoff` and `/acg pickup` carry the
+may have shipped elsewhere. A finished thread (closed with `done`, or
+picked up, which closes it) moves to `handoff/archive/` the next time the
+list runs once it has been finished for an hour; an open thread moves
+after a month untouched. The record is kept, and claiming an archived
+thread again says who took it. `{entrypoint} memory prune` lists archived
+threads older than 120 days and deletes them only with `--yes`: only
+finished ones, and only those Git has committed unchanged
+(`--include-untracked` also deletes the rest). It never commits; review
+and save the deletion with `memory push`. Config keys under `memory` in
+config.json: `handoff_done_grace_hours` (1; 0 archives at once),
+`handoff_stale_archive_days` (30; 0 never archives open threads),
+`handoff_archive_keep_days` (120; 0 never prunes). The plugin's `/acg handoff` and `/acg pickup` carry the
 same steps, and fire when someone says "交接" or "接著做" instead of
 typing them. Writing the same thread again opens it anew, keeping the date
 it was first opened; `list` shows that age and, once rewritten, the last

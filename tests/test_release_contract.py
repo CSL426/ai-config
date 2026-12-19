@@ -407,6 +407,7 @@ def test_plugin_skills_are_named_and_do_not_shadow_a_command() -> None:
         (["memory", "handoff", "--help"], "memory handoff [list"),
         (["memory", "handoff", "remind", "-h"], "memory handoff remind [status"),
         (["memory", "autopush", "--help"], "memory autopush [status"),
+        (["memory", "prune", "--help"], "memory prune [--yes]"),
         (["msg", "--help"], "msg list [--remote] | setup"),
         (["autoupdate", "--help"], "autoupdate [status"),
         (["repos", "--help"], "repos [list"),

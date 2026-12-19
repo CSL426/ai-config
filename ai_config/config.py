@@ -147,6 +147,26 @@ def configured_gdrive_folder_id(
     return value if isinstance(value, str) and value else None
 
 
+def memory_setting(name: str, default: float) -> float:
+    """A number under the config's ``memory`` object, or ``default``.
+
+    These tune housekeeping that runs at the start of every session
+    (archiving handoffs), so a missing, unreadable or out-of-range value
+    falls back to the default instead of failing the command that read it.
+    """
+    try:
+        section = load_config().get("memory")
+    except ConfigError:
+        return default
+    if not isinstance(section, dict):
+        return default
+    value = section.get(name)
+    # bool 是 int 的子類別:true 不能被讀成 1
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return default
+    return value if value >= 0 else default
+
+
 def configured_data_repo() -> "Path | None":
     override = os.environ.get(DATA_REPO_ENV)
     if override:
