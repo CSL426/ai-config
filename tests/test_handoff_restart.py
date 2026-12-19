@@ -416,3 +416,41 @@ def test_codex_new_picker_is_recognised_when_a_narrow_pane_wraps_it(fake: pane_f
     )
     assert pane_driver.confirm_codex_new_picker("w1:p2", pane.pid) is True
     assert fake.keys == [("w1:p2", "Enter")]
+
+
+def test_the_detached_half_waits_out_background_work_before_relaunching(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tries: list = []
+
+    def busy_twice(pane, session, thread):
+        tries.append(fake.clock.now)
+        if len(tries) <= 2:
+            raise pane_driver.BackgroundWorkRunning("還有背景工作,已按 Esc 取消")
+
+    monkeypatch.setattr(hr, "restart", busy_twice)
+    pane_driver.claim_schedule("w1:p1")
+
+    assert hr.run_detached(["w1:p1", "s1", ""]) == 0
+    assert len(tries) == 3 and tries[1] - tries[0] >= 60
+    assert not pane_driver._schedule_path("w1:p1").exists()
+
+
+def test_the_detached_half_gives_up_on_background_work_that_never_ends(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import agents_restart, shared_hooks
+
+    tries: list = []
+
+    def always_busy(pane, session, thread):
+        tries.append(fake.clock.now)
+        raise pane_driver.BackgroundWorkRunning("還有背景工作,已按 Esc 取消")
+
+    logged: list = []
+    monkeypatch.setattr(hr, "restart", always_busy)
+    monkeypatch.setattr(shared_hooks, "_log", lambda name, message: logged.append(message))
+
+    assert hr.run_detached(["w1:p1", "s1", ""]) == 1
+    assert tries[-1] - tries[0] <= agents_restart.BACKGROUND_WAIT_LIMIT
+    assert logged and "背景工作還沒做完" in logged[0] and "窗格維持原狀" in logged[0]

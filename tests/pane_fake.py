@@ -65,6 +65,8 @@ class Pane:
     cmdline: str = ""                  # `codex resume <id>` the process was launched with
     screen_override: "Callable[[Pane], str] | None" = None
     scrollback: str = ""               # older transcript text still visible above the UI
+    background: list = field(default_factory=list)  # Claude's running background work, e.g. "shell · sleep 300"
+    exit_dialog: bool = False          # Claude's "Background work is running" question is open
 
 
 class FakeHerdr:
@@ -166,9 +168,22 @@ class FakeHerdr:
         if pane.kind == "codex":
             box = pane.draft or "\x1b[2mAsk Codex to do anything\x1b[0m"
             return f"• ready\n\n› {box}\n\n  gpt · 90% left · {pane.cwd}\n"
+        if pane.kind == "claude" and pane.exit_dialog:
+            # Claude 2.1.353 的原樣(實測):有背景工作時 /exit 停在這裡
+            work = "\n".join(f"  {item}" for item in pane.background)
+            return (
+                f"{RULE}\n  Background work is running\n  The following will stop when you exit:\n\n"
+                f"{work}\n\n  ❯ 1. Exit and stop tasks\n    2. Move to background and exit\n"
+                "    3. Stay\n\n  enter to confirm · esc to cancel\n"
+            )
         if pane.kind == "claude":
             banner = "remote-control is active\n" if pane.bridge else ""
-            return f"{banner}{RULE}\n❯ {pane.draft}\n{RULE}\n"
+            shells = sum(1 for item in pane.background if item.startswith("shell"))
+            footer = (
+                f"  ⏸ manual mode on · {shells} shell{'s' if shells > 1 else ''} · ↓ to manage\n"
+                if shells else ""
+            )
+            return f"{banner}{RULE}\n❯ {pane.draft}\n{RULE}\n{footer}"
         if pane.kind == "agy" and pane.pager:
             return ("GEMINI MODELS\n  Weekly Limit Remaining\n"
                     "  ↑/↓ Scroll · pgup/pgdown Page · ctrl+end Bottom · ctrl+home Top · esc Close\n"
@@ -186,6 +201,12 @@ class FakeHerdr:
 
     def _keys(self, pane: Pane, key: str) -> None:
         self.keys.append((pane.id, key))
+        if pane.kind == "claude" and pane.exit_dialog:
+            # 確認框開著時:esc 等於 Stay;這個假 herdr 不接受其他選項(acg 不該選)
+            if key in ("Esc", "esc", "Escape"):
+                pane.exit_dialog = False
+                pane.status = "idle"
+            return
         if pane.kind == "agy" and pane.pager:
             # 面板開著時打字、Enter 都進不了輸入框;esc 只關面板
             if key in ("Esc", "esc", "Escape"):
@@ -317,6 +338,11 @@ def default_submit(fake: FakeHerdr, pane: Pane, line: str) -> None:
         pane.env = {k: v.strip("'") for k, v in _ENV.findall(line)}
         if kind == "claude" and "--rc" in line.split():
             pane.bridge = pane.bridge or "bridge-kept"
+        return
+    if line == "/exit" and pane.kind == "claude" and pane.background:
+        # herdr 把這個確認框判成 blocked(footer 是 enter to confirm · esc to cancel)
+        pane.exit_dialog = True
+        pane.status = "blocked"
         return
     if line == "/exit":
         if pane.kind == "codex":

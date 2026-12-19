@@ -202,3 +202,88 @@ def test_the_status_probe_closes_the_card_even_when_it_finds_nothing(
         pane_driver.codex_status_session("w1:p1", pane.pid)
     assert pane.overlay == -1
     assert [key for _p, key in fake.keys][-1] == "Esc"
+
+
+# --- Claude's "Background work is running" question -----------------------
+
+# Claude 2.1.353 在有背景 shell 時打 /exit 的實際畫面(tmux 擷取)
+_REAL_BACKGROUND_DIALOG = """\
+────────────────────────────────────────────────────────────────
+  Background work is running
+  The following will stop when you exit:
+
+    shell · sleep 300
+
+  ❯ 1. Exit and stop tasks
+    2. Move to background and exit
+    3. Stay
+
+  enter to confirm · esc to cancel
+"""
+
+
+def test_the_background_work_question_is_recognised_only_at_the_bottom() -> None:
+    assert pane_driver.background_exit_dialog(_REAL_BACKGROUND_DIALOG)
+    assert pane_driver.background_exit_dialog("\x1b[1m" + _REAL_BACKGROUND_DIALOG + "\x1b[0m")
+    # 對話裡貼過這段文字,但底部已經是一般的輸入框:不算
+    quoted = _REAL_BACKGROUND_DIALOG + "\n".join(f"line {i}" for i in range(30)) + "\n❯ \n"
+    assert not pane_driver.background_exit_dialog(quoted)
+    assert not pane_driver.background_exit_dialog("Background work is running\n❯ \n")
+
+
+@pytest.mark.parametrize(("footer", "shown"), [
+    ("  ⏸ manual mode on · 1 shell · ↓ to manage", True),
+    ("  ⏵⏵ accept edits on · 3 shells · ↓ to manage", True),
+    ("  2 background shells · ↓ to manage", True),
+    ("  ⏸ manual mode on · ↓ to manage", False),
+    ("  ⏸ manual mode on · 0 shells", False),
+    ("  ? for shortcuts", False),
+])
+def test_the_status_line_tells_when_background_shells_run(
+    fake: pane_fake.FakeHerdr, footer: str, shown: bool,
+) -> None:
+    pane = fake.add("w1:p1", kind="claude", real="cl-1", session="cl-1")
+    pane.screen_override = lambda _p: f"{pane_fake.RULE}\n❯ \n{pane_fake.RULE}\n{footer}\n"
+    assert pane_driver.background_shells_shown("w1:p1") is shown
+
+
+def test_exit_with_a_background_shell_cancels_the_question_and_leaves_claude_running(
+    fake: pane_fake.FakeHerdr,
+) -> None:
+    pane = fake.add("w1:p1", kind="claude", real="cl-1", session="cl-1", background=["shell · sleep 300"])
+    pid = pane.pid
+
+    with pytest.raises(pane_driver.BackgroundWorkRunning, match="Esc"):
+        pane_driver.exit_agent("w1:p1", pane_agents.CLAUDE, "cl-1", pid)
+
+    # 只按了 Esc(等於 Stay),沒有選「Exit and stop tasks」或「Move to background and exit」
+    assert [key for _pane, key in fake.keys] == ["Enter", "Escape"]   # Enter 是送出 /exit
+    assert fake.typed_lines("w1:p1") == ["/exit"]
+    assert pane.kind == "claude" and pane.pid == pid and not pane.exit_dialog
+    assert pane.background == ["shell · sleep 300"]
+
+
+def test_exit_without_background_work_never_presses_esc(fake: pane_fake.FakeHerdr) -> None:
+    pane = fake.add("w1:p1", kind="claude", real="cl-1", session="cl-1")
+    pane_driver.exit_agent("w1:p1", pane_agents.CLAUDE, "cl-1", pane.pid)
+    assert "Escape" not in [key for _pane, key in fake.keys] and pane.kind is None
+
+
+def test_a_question_that_will_not_close_is_left_for_the_user(fake: pane_fake.FakeHerdr) -> None:
+    pane = fake.add("w1:p1", kind="claude", real="cl-1", session="cl-1", background=["shell · sleep 300"])
+    real_keys = fake._keys
+
+    def deaf_to_esc(target: pane_fake.Pane, key: str) -> None:
+        if key == "Escape":   # 確認框對 Esc 沒反應
+            fake.keys.append((target.id, key))
+        else:
+            real_keys(target, key)
+
+    fake._keys = deaf_to_esc
+
+    with pytest.raises(pane_driver.ExitNotConfirmed, match="Stay"):
+        pane_driver.exit_agent("w1:p1", pane_agents.CLAUDE, "cl-1", pane.pid)
+
+    fake._keys = real_keys
+    assert [key for _pane, key in fake.keys if key != "Enter"] == ["Escape"]
+    assert pane.kind == "claude" and pane.background

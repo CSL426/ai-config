@@ -345,12 +345,39 @@ def _put_back(
     return "已接回原本的對話"
 
 
+def _restart_after_background(pane: str, session: str, thread: str) -> None:
+    """`restart`, tried again while the old Claude will not exit for its background work.
+
+    Only the relaunch of an old binary types /exit; when Claude asks about
+    its background work the question is cancelled, nothing else was typed,
+    so trying the whole step again later is safe. The work is never stopped.
+    """
+    from . import agents_restart
+
+    deadline: float | None = None
+    while True:
+        try:
+            restart(pane, session, thread)
+            return
+        except pane_driver.BackgroundWorkRunning as exc:
+            now = time.monotonic()
+            if deadline is None:
+                deadline = now + agents_restart.BACKGROUND_WAIT_LIMIT
+            if now + agents_restart.BACKGROUND_RETRY_SECONDS > deadline:
+                raise RestartError(
+                    f"{exc};等了 {int(agents_restart.BACKGROUND_WAIT_LIMIT // 60)} 分鐘背景工作還沒做完,"
+                    "沒有換版也沒有清空,窗格維持原狀"
+                ) from exc
+            pane_driver.renew_schedule(pane)
+            time.sleep(agents_restart.BACKGROUND_RETRY_SECONDS)
+
+
 def run_detached(args: list[str]) -> int:
     """The detached half: wait for the turn to end, then clear and pick up."""
     if len(args) != 3 or not args[0] or not args[1]:
         return 1
     try:
-        restart(*args)
+        _restart_after_background(*args)
     except RestartError as exc:
         report_failure(COMMAND, str(exc))
         return 1

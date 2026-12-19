@@ -15,6 +15,7 @@ import contextlib
 import json
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -48,6 +49,9 @@ _RELOAD_WORST_CASE = int(
 ) + 15
 # 每晚的排程在 nightly._RESTART_TIMEOUT 秒後砍掉這一輪:剩下的時間不夠一格最壞情況就不開始
 RESTART_BUDGET = 1740.0
+# Claude 還有背景工作時,/exit 會被取消:隔這麼久再試一次,總共最多等這麼久
+BACKGROUND_RETRY_SECONDS = 60.0
+BACKGROUND_WAIT_LIMIT = 1800.0
 _RC_ACTIVE_MARKER = "remote-control is active"
 _STOPPED = pane_driver.STOPPED
 _HERDR_AGENT_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
@@ -75,6 +79,8 @@ class RestartOutcome:
     # "restarted" | "reloaded" | "notified" | "scheduled" | "dry_run" | "skipped" | "timed_out" | "failed"
     status: str
     detail: str
+    # 有背景工作在跑,/exit 被取消:窗格原封不動,背景工作做完後可以再試
+    background: bool = False
 
 
 # ─── failure log for SessionStart reminders ───────────────────
@@ -563,6 +569,8 @@ def _restart_locked(pane: str, kind: pane_agents.Kind) -> RestartOutcome:
     cenv = pane_agents.codex_env(pid) if kind == pane_agents.CODEX else {}
     try:
         printed = pane_driver.exit_agent(pane, kind, session, pid)
+    except pane_driver.BackgroundWorkRunning as exc:
+        return RestartOutcome(pane, kind.name, "skipped", str(exc), background=True)
     except pane_driver.ExitNotConfirmed as exc:
         return _fail(pane, kind.name, str(exc))
     except PaneError as exc:
@@ -599,6 +607,7 @@ def _restart_locked(pane: str, kind: pane_agents.Kind) -> RestartOutcome:
 
 def restart_panes(
     panes: list[str], *, dry_run: bool = False, budget: float = RESTART_BUDGET,
+    on_wait: "Callable[[str], None] | None" = None,
 ) -> list[RestartOutcome]:
     """Restart panes one by one, the caller's own pane last (scheduled in the background).
 
@@ -618,11 +627,70 @@ def restart_panes(
             ))
             continue
         outcomes.append(restart_pane(pane, dry_run=dry_run))
+    if not dry_run:
+        outcomes = wait_out_background(
+            outcomes, restart_pane, deadline=deadline - WORST_CASE_PER_PANE,
+            on_wait=on_wait,
+        )
     outcomes.extend(restart_pane(pane, dry_run=dry_run) for pane in self_targets)
     return outcomes
 
 
+def wait_out_background(
+    outcomes: list[RestartOutcome],
+    retry: "Callable[[str], RestartOutcome]",
+    *,
+    deadline: float,
+    on_wait: "Callable[[str], None] | None" = None,
+) -> list[RestartOutcome]:
+    """Retry the panes whose /exit was cancelled for background work, until it is done.
+
+    Each retry waits `BACKGROUND_RETRY_SECONDS`; a pane whose status line
+    still counts background shells is not asked again, so the question does
+    not pop up for nothing. Panes still busy at the deadline, or after
+    `BACKGROUND_WAIT_LIMIT`, are skipped and say so: they are left exactly as
+    they were and the next round tries again. Background work is never stopped.
+    """
+    started = time.monotonic()
+    deadline = min(deadline, started + BACKGROUND_WAIT_LIMIT)
+    result = list(outcomes)
+    pending = [i for i, outcome in enumerate(result) if outcome.background]
+    if pending and on_wait is not None and started + BACKGROUND_RETRY_SECONDS <= deadline:
+        names = "、".join(result[i].pane for i in pending)
+        on_wait(
+            f"{names} 還有背景工作在跑:等它做完再重開(每 {int(BACKGROUND_RETRY_SECONDS)} 秒看一次,"
+            f"最多等 {_about(deadline - started)}),不會停掉背景工作"
+        )
+    while pending and time.monotonic() + BACKGROUND_RETRY_SECONDS <= deadline:
+        time.sleep(BACKGROUND_RETRY_SECONDS)
+        still: list[int] = []
+        for i in pending:
+            pane = result[i].pane
+            if pane_driver.background_shells_shown(pane) or time.monotonic() > deadline:
+                still.append(i)
+                continue
+            result[i] = retry(pane)
+            if result[i].background:
+                still.append(i)
+        pending = still
+    waited = _about(max(time.monotonic() - started, 0.0))
+    for i in pending:
+        item = result[i]
+        result[i] = RestartOutcome(
+            item.pane, item.kind, "skipped",
+            f"背景工作還在跑(等了 {waited}),已取消 /exit、窗格維持原狀,"
+            "背景工作沒有被停掉;這次沒有重開,下次再試",
+            background=True,
+        )
+    return result
+
+
 # ─── plugin reload in idle panes ──────────────────────────────
+
+
+def _about(seconds: float) -> str:
+    """A rough length of time for people: '約 25 分鐘', or seconds under a minute."""
+    return f"約 {round(seconds / 60)} 分鐘" if seconds >= 60 else f"{int(seconds)} 秒"
 
 
 def _format_wait_limit(wait_limit: float) -> str:
@@ -1056,7 +1124,14 @@ def run_detached(args: list[str]) -> int:
         return 1
     pane = args[0]
     try:
-        outcome = restart_pane(pane, wait_for_idle=True, allow_self=True)
+        def again(target: str) -> RestartOutcome:
+            # 等背景工作的時間可能超過排程記號的過期時間:每試一次就更新記號,別人才不會插隊
+            pane_driver.renew_schedule(target)
+            return restart_pane(target, wait_for_idle=True, allow_self=True)
+
+        outcome = wait_out_background(
+            [again(pane)], again, deadline=time.monotonic() + BACKGROUND_WAIT_LIMIT,
+        )[0]
         if outcome.status == "skipped":
             hr.report_failure(COMMAND, f"背景重開窗格 {pane} 已略過：{outcome.detail}")
             return 1

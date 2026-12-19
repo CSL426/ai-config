@@ -232,7 +232,7 @@ def test_cli_restart_stale_targets_only_stale_panes(
     monkeypatch.setattr(agents_restart, "list_pane_agents", lambda: sample)
     monkeypatch.setattr(
         agents_restart, "restart_panes",
-        lambda panes, dry_run=False: seen_targets.append(list(panes)) or [
+        lambda panes, dry_run=False, **_kw: seen_targets.append(list(panes)) or [
             agents_restart.RestartOutcome(p, "claude", "dry_run", "將重開") for p in panes
         ],
     )
@@ -663,3 +663,97 @@ def test_nightly_records_failure_step_when_restart_sessions_fails(
     assert len(restart_steps) == 1
     assert not restart_steps[0].ok
     assert restart_steps[0] in autoupdate.failures()[1]
+
+
+# --- Claude with background work: wait it out, never stop it --------------
+
+
+def _finish_background_after(
+    monkeypatch: pytest.MonkeyPatch, fake: pane_fake.FakeHerdr, pane: pane_fake.Pane, seconds: float,
+) -> None:
+    """The background work in `pane` ends `seconds` from now (fake clock)."""
+    done_at = fake.clock.now + seconds
+
+    def sleep(step: float) -> None:
+        fake.clock.sleep(step)
+        if fake.clock.now >= done_at:
+            pane.background = []
+
+    monkeypatch.setattr(agents_restart.time, "sleep", sleep)
+
+
+def test_restart_with_a_background_shell_is_skipped_not_failed(fake: pane_fake.FakeHerdr) -> None:
+    pane = fake.add("w1:p1", kind="claude", real="cl-1", session="cl-1", background=["shell · sleep 300"])
+    pid = pane.pid
+
+    outcome = agents_restart.restart_pane("w1:p1")
+
+    assert outcome.status == "skipped" and outcome.background, outcome.detail
+    assert "背景工作" in outcome.detail
+    assert fake.typed_lines("w1:p1") == ["/exit"] and _resumes(fake, "w1:p1") == []
+    assert "Escape" in [key for _p, key in fake.keys]
+    assert pane.kind == "claude" and pane.pid == pid and pane.status == "idle"
+    assert pane.background == ["shell · sleep 300"]
+    assert "w1:p1" not in agents_restart.failures()
+
+
+def test_restart_waits_for_background_work_and_then_restarts(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pane = fake.add("w1:p1", kind="claude", real="cl-1", session="cl-1", background=["shell · sleep 300"])
+    _finish_background_after(monkeypatch, fake, pane, 150)
+    said: list[str] = []
+
+    outcomes = agents_restart.restart_panes(["w1:p1"], on_wait=said.append)
+
+    assert [(o.pane, o.status) for o in outcomes] == [("w1:p1", "restarted")], outcomes
+    # 狀態列還數得到背景 shell 時不再打 /exit,做完後才再試一次
+    assert fake.typed_lines("w1:p1") == ["/exit", "/exit", "claude -r cl-1"]
+    assert said and "w1:p1" in said[0] and "不會停掉背景工作" in said[0]
+
+
+def test_background_subagents_are_retried_each_minute(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 背景子代理不會出現在狀態列的 shell 計數裡:每分鐘再問一次,做完就重開
+    pane = fake.add("w1:p1", kind="claude", real="cl-1", session="cl-1", background=["agent · explore"])
+    _finish_background_after(monkeypatch, fake, pane, 150)
+
+    outcomes = agents_restart.restart_panes(["w1:p1"])
+
+    assert outcomes[0].status == "restarted", outcomes[0].detail
+    assert fake.typed_lines("w1:p1") == ["/exit", "/exit", "/exit", "/exit", "claude -r cl-1"]
+    assert [key for _p, key in fake.keys].count("Escape") == 3
+
+
+def test_background_work_that_never_ends_is_skipped_and_reported(
+    fake: pane_fake.FakeHerdr, capsys: pytest.CaptureFixture[str],
+) -> None:
+    pane = fake.add("w1:p1", kind="claude", real="cl-1", session="cl-1", background=["shell · npm run dev"])
+
+    assert run_agents(["restart", "w1:p1"]) == 0
+
+    out = capsys.readouterr()
+    text = out.out + out.err
+    assert "略過 w1:p1 (claude)" in text and "背景工作還在跑" in text and "沒有被停掉" in text
+    assert fake.typed_lines("w1:p1") == ["/exit"]
+    assert pane.kind == "claude" and pane.background == ["shell · npm run dev"]
+    assert "w1:p1" not in agents_restart.failures()
+
+
+def test_run_detached_waits_out_background_work_in_its_own_pane(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:p9")
+    pane = fake.add("w1:p9", kind="claude", real="cl-9", session="cl-9", background=["shell · sleep 300"])
+    _finish_background_after(monkeypatch, fake, pane, 200)
+    pane_driver.claim_schedule("w1:p9")
+    renewed: list[str] = []
+    real_renew = pane_driver.renew_schedule
+    monkeypatch.setattr(pane_driver, "renew_schedule", lambda p: renewed.append(p) or real_renew(p))
+
+    assert agents_restart.run_detached(["w1:p9"]) == 0
+
+    assert _resumes(fake, "w1:p9") == ["claude -r cl-9"]
+    assert len(renewed) >= 2
+    assert not pane_driver._schedule_path("w1:p9").exists()

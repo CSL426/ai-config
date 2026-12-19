@@ -140,7 +140,7 @@ def _run_restart(args: list[str]) -> int:
             log_info("沒有需要重開的舊版 agent 窗格")
             return 0
 
-    outcomes = agents_restart.restart_panes(targets, dry_run=dry_run)
+    outcomes = agents_restart.restart_panes(targets, dry_run=dry_run, on_wait=log_info)
     for outcome in outcomes:
         _print_outcome(outcome)
     return 1 if any(o.status == "failed" for o in outcomes) else 0
