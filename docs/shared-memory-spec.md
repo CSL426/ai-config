@@ -125,6 +125,15 @@ remember 的日誌由外掛寫，acg 不改內容；滾進 `recent.md`／`archiv
 `topics/` 與各專案 `topics/` 第一層的筆記超過 `memory_note_size_warn_kb`（預設 16，0 表示不檢查）
 也會列出；規則要求把它拆成摘要加 `topics/archive/` 底下的細節，索引只指向摘要。
 
+remember 的日誌由外掛寫，acg 不改內容；滾進 `recent.md`／`archive.md` 後改名的
+`today-<日期>.done.md` 放滿 `memory_journal_keep_days`（預設 45 天，0 表示不清）
+就可以由 `acg memory prune --yes` 刪掉。年齡看檔名日期、不看 mtime；每個專案至少留
+最新 `memory_journal_keep_min`（預設 10）個。檔名不符的一律不碰：還沒 done 的
+`today-*.md`、`recent.md`、`archive.md`、`.gitignore`、`*.from-journal`、衝突副本；
+本機未 adopt 的 `memory/journal/` 也不掃。日誌目錄或專案目錄是連結時跳過並回報。
+`acg memory status` 列出過期日誌數，超過 `memory_journal_prune_hint`（預設 100）
+就提示跑 prune。
+
 交接（`handoff/`）結案或被接走滿 `memory_handoff_done_grace_hours`（預設 1 小時）
 就在下一次 `handoff list` 移進 `handoff/archive/`；沒結案的線閒置滿
 `memory_handoff_stale_archive_days`（預設 30 天）才移。archive/ 保留
