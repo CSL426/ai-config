@@ -103,12 +103,16 @@ Google Drive provider 傳送 Git bundle，包含已提交歷史；未提交內�
 
 上述 enable／disable／adopt／release／prune 不自動提交或推送。
 
-交接（`handoff/`）結案或被接走滿 `memory.handoff_done_grace_hours`（預設 1 小時）
+交接（`handoff/`）結案或被接走滿 `memory_handoff_done_grace_hours`（預設 1 小時）
 就在下一次 `handoff list` 移進 `handoff/archive/`；沒結案的線閒置滿
-`memory.handoff_stale_archive_days`（預設 30 天）才移。archive/ 保留
-`memory.handoff_archive_keep_days`（預設 120 天，0 表示永不刪），之後只有
+`memory_handoff_stale_archive_days`（預設 30 天）才移。archive/ 保留
+`memory_handoff_archive_keep_days`（預設 120 天，0 表示永不刪），之後只有
 `acg memory prune --yes` 會刪。年齡看 frontmatter 的 `updated`，讀不到就看
 撞名歸檔加的 `.<日期>` 後綴，兩者都沒有就不刪；狀態是 open 的封存檔不刪。
+這三個鍵寫在 config.json 的最上層（跟 `gdrive_space` 一樣是扁平鍵），值必須是
+非負整數，`load_config()` 讀到其他值就報錯，不會退回預設。config.json 不同步，
+每台機器各自一份；某台設得較短時，它 prune 後推上去就等於幫所有機器刪了，
+所以 `acg memory status` 與 `acg memory prune` 每次都印出這台用的天數。
 本機記憶目錄可能有大量沒進 Git 的檔，刪了無法從歷史找回，所以預設只刪
 Git 已提交且未改動的版本，其餘列出來交給使用者決定。日誌 release
 不是刪除歷史：本機內容保留，Git 中的移除須另行檢視、提交與同步。

@@ -2,12 +2,14 @@
 
 from pathlib import Path
 
+from ..config import ConfigError
 from ..console import HELP_FLAGS, log_error, log_info, log_success, log_warn
 from ..paths import ENTRYPOINT
 
 USAGE = f"Usage: {ENTRYPOINT} memory prune [--yes] [--include-untracked]"
 # 一次列太多會把結論擠出畫面;數字照實說
 _SHOWN = 20
+_ARCHIVE_KEY = "memory_handoff_archive_keep_days"
 
 
 def _kb(size: int) -> str:
@@ -36,13 +38,19 @@ def run_prune(args: list[str]) -> int:
     apply = "--yes" in args
     include_untracked = "--include-untracked" in args
 
-    plan = prune.plan_archive(include_untracked=include_untracked)
+    try:
+        plan = prune.plan_archive(include_untracked=include_untracked)
+    except ConfigError as exc:
+        # 保留天數讀錯就不猜:退回預設可能刪掉這台本來要留的東西
+        log_error(str(exc))
+        return 1
     where = f"handoff/{handoff.ARCHIVE_DIR_NAME}/"
     if plan.keep_days <= 0:
-        log_info(f"{where}:memory.handoff_archive_keep_days 設成 0,封存的交接不清")
+        log_info(f"{where}:這台機器的 {_ARCHIVE_KEY} 是 0,封存的交接不清")
         return 0
     days = int(plan.keep_days) if float(plan.keep_days).is_integer() else plan.keep_days
-    log_info(f"{where}:保留 {days} 天,只清已結束的線")
+    # 天數是各機器自己的設定,這台刪了推上去就等於幫每台都刪了,所以每次都講
+    log_info(f"{where}:這台機器保留 {days} 天({_ARCHIVE_KEY}),只清已結束的線")
 
     for path, reason in plan.refused:
         log_warn(f"跳過 {path}:{reason}")

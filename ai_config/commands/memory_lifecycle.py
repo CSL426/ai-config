@@ -97,6 +97,7 @@ def _status() -> int:
     else:
         log_info("專案記憶尚未建立,AI 第一次「記住」專案內容時會自己建")
 
+    _report_retention()
     _report_hosts()
     if not state.remember:
         return 0
@@ -438,6 +439,27 @@ def _switch_reminder(enabled: bool) -> None:
 
 _HOST_LABELS = {"codex": "Codex", "agy": "Antigravity"}
 _TRUST_HINT = "開一次 codex,輸入 /hooks 看過 remember 的 hook 就算信任"
+
+
+def _report_retention() -> None:
+    """This machine's housekeeping periods.
+
+    config.json is not synced, so each machine has its own numbers; one that
+    keeps less and pushes after a prune deletes for every machine.
+    """
+    from .. import handoff
+    from ..config import ConfigError
+
+    try:
+        grace = handoff.done_grace_hours()
+        stale = handoff.stale_archive_days()
+        keep = handoff.archive_keep_days()
+    except ConfigError as exc:
+        log_error(str(exc))
+        return
+    idle = f"沒結案的線 {stale} 天沒動也封存" if stale > 0 else "沒結案的線不依閒置時間封存"
+    kept = f"封存區保留 {keep} 天" if keep > 0 else "封存區永不清"
+    log_info(f"這台機器的交接整理:結案滿 {grace} 小時封存,{idle},{kept}")
 
 
 def _report_hosts() -> None:
