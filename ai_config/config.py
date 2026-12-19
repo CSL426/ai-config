@@ -1,6 +1,7 @@
 """Persistent user configuration for the standalone CLI."""
 
 import json
+import math
 import os
 import sys
 import tempfile
@@ -164,7 +165,8 @@ def memory_setting(name: str, default: float) -> float:
     # bool 是 int 的子類別:true 不能被讀成 1
     if isinstance(value, bool) or not isinstance(value, int | float):
         return default
-    return value if value >= 0 else default
+    # json 讀得進 Infinity、NaN;拿去算日期會整個指令出錯
+    return value if math.isfinite(value) and value >= 0 else default
 
 
 def configured_data_repo() -> "Path | None":

@@ -42,6 +42,10 @@ DONE_GRACE_HOURS = 1
 # archive/ 保留多久;只有 acg memory prune 會刪,而且預設只列清單。
 # config.json 的 memory.handoff_archive_keep_days 可以改,0 表示永不刪
 ARCHIVE_KEEP_DAYS = 120
+# 被別人接走、已歸檔的線,原作者多久內不能用同名覆寫。以前要等這條線
+# 被收走(一個月)才放,這裡維持一樣久,不跟著閒置設定變:那個設定是 0 時
+# 防護就整個不見了
+TAKEN_GUARD_DAYS = 30
 # 一條線放到隔天還沒人接,裡面的進度可能已被別處的工作蓋過去
 STALE_AFTER_HOURS = 24
 OPEN = "open"
@@ -381,9 +385,11 @@ def _due_for_archive(note: Handoff, stale_days: float, grace_hours: float) -> bo
         if idle is not None:
             return idle >= grace_hours
     # 0 表示不依閒置時間收:不然每條還沒人接的線都會在下一次 list 被收走
-    if stale_days <= 0 or not note.updated:
+    idle = hours_since(note.updated)
+    if stale_days <= 0 or idle is None:
         return False
-    return age_in_days(note.updated) >= stale_days
+    # 用小時比,不是整天:設 1.5 天就是 36 小時
+    return idle >= stale_days * 24
 
 
 def archive_finished(
@@ -408,8 +414,15 @@ def archive_finished(
     stale_days = stale_archive_days() if older_than_days is None else older_than_days
     grace_hours = done_grace_hours() if done_after_hours is None else done_after_hours
     moved = []
-    for note in load_all():
-        if not _due_for_archive(note, stale_days, grace_hours):
+    for listed in load_all():
+        if not _due_for_archive(listed, stale_days, grace_hours):
+            continue
+        # 列出來到搬走之間可能有人重寫了這條線;照檔案現在的樣子再判斷一次
+        try:
+            note = _parse(listed.path)
+        except (UnicodeDecodeError, OSError):
+            continue
+        if note is None or not _due_for_archive(note, stale_days, grace_hours):
             continue
         target = archive_dir() / note.path.name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -453,6 +466,17 @@ def _archived(name: str) -> "Handoff | None":
     return max(found, key=lambda note: note.updated, default=None)
 
 
+def _archived_finished(note: Handoff) -> bool:
+    """Whether an archived record had ended; the old claimed state counts."""
+    if note.state == DONE:
+        return True
+    try:
+        fields = raw_fields(note.path)
+    except (UnicodeDecodeError, OSError):
+        return False
+    return fields is not None and fields.get("state") == "claimed"
+
+
 def write(
     thread: str, body: str, cwd: "Path | None" = None, *, force: bool = False,
 ) -> Handoff:
@@ -470,7 +494,7 @@ def write(
         # 接走一小時就歸檔了;原作者的 session 之後再寫同名交接,一樣會把別人
         # 接走的線變回待接手,所以跟還沒歸檔時一樣擋到這條線本來會被收走的時候
         archived = _archived(thread)
-        if archived is not None and age_in_days(archived.updated) < stale_archive_days():
+        if archived is not None and age_in_days(archived.updated) < TAKEN_GUARD_DAYS:
             _refuse_if_taken(archived, thread)
     if path.is_file():
         try:
@@ -542,12 +566,14 @@ def _load_or_fail(name: str) -> Handoff:
     if not path.is_file():
         # 結案一小時就歸檔:晚到的第二個 session 該聽到「誰接走了」,不是「沒有這條線」
         archived = _archived(name)
-        if archived is not None and archived.state == DONE:
+        # 查歸檔的這段時間裡,可能有人剛用同名開了一條新的線
+        if archived is not None and _archived_finished(archived) and not path.is_file():
             who = taker(archived)
             if who:
                 raise ValueError(f"這條線已經被 {who} 接走並歸檔了({archived.updated}):{name}")
             raise ValueError(f"這則交接已結束並歸檔({archived.updated}):{name}")
-        raise ValueError(f"沒有這則交接:{name}")
+        if not path.is_file():
+            raise ValueError(f"沒有這則交接:{name}")
     try:
         note = _parse(path)
     except (UnicodeDecodeError, OSError) as exc:

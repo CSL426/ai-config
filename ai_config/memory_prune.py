@@ -28,6 +28,11 @@ from .safety import is_reparse_point
 _STAMP_SUFFIX = re.compile(r"\.(\d{4}-\d{2}-\d{2})(?:-\d+)?$")
 # 能刪的只有已經結束的線;舊版的「持有中」也算(持有者多半早就不在了)
 _FINISHED = (handoff.DONE, "claimed")
+# 這些變數會讓 git 去問別的 repository:那邊剛好有同名檔,沒提交的筆記就會被當成有備份
+_REPO_OVERRIDES = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
+)
 
 
 @dataclass
@@ -36,6 +41,8 @@ class ArchivePlan:
 
     keep_days: float
     directory: Path
+    include_untracked: bool = False
+    now: "datetime | None" = None
     delete: list[Path] = field(default_factory=list)
     # 過期、已結束,但 Git 沒有這一版:刪了就找不回來
     not_in_git: list[Path] = field(default_factory=list)
@@ -63,7 +70,7 @@ def _git(directory: Path, *args: str) -> "subprocess.CompletedProcess[bytes] | N
             capture_output=True, check=False, timeout=60,
             # 檔名是人取的:當成字面路徑;也不要為了 status 去搶 index.lock
             env={
-                **os.environ,
+                **{key: value for key, value in os.environ.items() if key not in _REPO_OVERRIDES},
                 "GIT_LITERAL_PATHSPECS": "1",
                 "GIT_TERMINAL_PROMPT": "0",
                 "GIT_OPTIONAL_LOCKS": "0",
@@ -105,6 +112,10 @@ def _when(path: Path, fields: dict[str, str]) -> "datetime | None":
         return datetime.strptime(fields.get("updated", ""), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
     except ValueError:
         pass
+    # 線名本身就以日期結尾(「週報.2026-01-05」)時,那個日期不是歸檔撞名加的
+    thread = fields.get("thread", "")
+    if thread and handoff._slug(thread) == path.stem:
+        return None
     stamp = _STAMP_SUFFIX.search(path.stem)
     if not stamp:
         return None
@@ -123,7 +134,9 @@ def plan_archive(
     """Sort handoff/archive/ into what prune deletes and what it keeps, changing nothing."""
     days = handoff.archive_keep_days() if keep_days is None else keep_days
     directory = handoff.archive_dir()
-    plan = ArchivePlan(keep_days=days, directory=directory)
+    plan = ArchivePlan(
+        keep_days=days, directory=directory, include_untracked=include_untracked, now=now,
+    )
     # 0 表示永不刪;目錄不在就沒什麼好做
     if days <= 0 or not directory.exists():
         return plan
@@ -132,7 +145,11 @@ def plan_archive(
     except RuntimeError as exc:
         plan.refused.append((directory, str(exc)))
         return plan
-    cutoff = (now or datetime.now(UTC)) - timedelta(days=days)
+    try:
+        cutoff = (now or datetime.now(UTC)) - timedelta(days=days)
+    except OverflowError:
+        # 天數大到算不出日期:沒有任何檔有那麼舊
+        return plan
     expired: list[Path] = []
     for path in sorted(directory.glob("*.md")):
         if is_reparse_point(path):
@@ -175,9 +192,19 @@ class PruneResult:
 
 
 def apply_archive(plan: ArchivePlan) -> PruneResult:
-    """Delete the plan's files, checking each path again right before; say what failed."""
+    """Delete the plan's files that still qualify now; say what was kept and why.
+
+    The archive is judged again first: a file rewritten since the preview,
+    or no longer the version Git has, is kept rather than deleted on the
+    strength of an older look.
+    """
     result = PruneResult()
+    again = plan_archive(plan.keep_days, include_untracked=plan.include_untracked, now=plan.now)
+    still = set(again.delete)
     for path in plan.delete:
+        if path not in still:
+            result.failed.append((path, "預覽之後有改動,這次不刪"))
+            continue
         try:
             # 列清單到刪除之間,目錄可能被換成連結
             assert_plain_path(path, directory=False)

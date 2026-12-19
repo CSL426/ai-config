@@ -1561,3 +1561,52 @@ def test_an_archived_record_of_another_thread_is_not_mistaken_for_this_one(
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-one")
 
     assert handoff.write("api", "另一條線").state == handoff.OPEN
+
+
+def test_a_fractional_idle_limit_counts_hours(notebook: Path, tmp_path: Path) -> None:
+    """Half a day means twelve hours, not a full day after rounding down."""
+    _memory_config(tmp_path, handoff_stale_archive_days=0.5)
+    handoff.write("十三小時", "內容")
+    _backdate_hours(handoff.handoff_dir() / "十三小時.md", 13)
+    handoff.write("十一小時", "內容")
+    _backdate_hours(handoff.handoff_dir() / "十一小時.md", 11)
+
+    assert handoff.archive_finished() == ["十三小時"]
+
+
+def test_turning_off_idle_archiving_keeps_the_overwrite_guard(
+    notebook: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _memory_config(tmp_path, handoff_stale_archive_days=0)
+    handoff.write("交接中", "進度")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-two")
+    handoff.claim("交接中")
+    _backdate_hours(handoff.handoff_dir() / "交接中.md", 2)
+    handoff.archive_finished()
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-one")
+
+    with pytest.raises(ValueError, match="已經被 session 接走了"):
+        handoff.write("交接中", "又寫一次")
+
+
+def test_an_archived_thread_in_the_old_claimed_state_still_reads_as_taken(notebook: Path) -> None:
+    archive = handoff.archive_dir()
+    archive.mkdir(parents=True, exist_ok=True)
+    (archive / "舊版持有.md").write_bytes(
+        "---\nthread: 舊版持有\nproject: o--r\nstate: claimed\nauthor: a\n"
+        "updated: 2026-01-01T00:00:00Z\n---\n\n內容\n".encode()
+    )
+
+    with pytest.raises(ValueError, match="歸檔"):
+        handoff.claim("舊版持有")
+
+
+def test_an_endless_config_value_falls_back_to_the_default(notebook: Path, tmp_path: Path) -> None:
+    """json reads Infinity and NaN; neither can become a date."""
+    (tmp_path / "config.json").write_text(
+        '{"memory": {"handoff_archive_keep_days": Infinity, "handoff_done_grace_hours": NaN}}',
+        encoding="utf-8",
+    )
+
+    assert handoff.archive_keep_days() == handoff.ARCHIVE_KEEP_DAYS
+    assert handoff.done_grace_hours() == handoff.DONE_GRACE_HOURS

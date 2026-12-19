@@ -297,3 +297,55 @@ def test_an_unknown_flag_is_refused(notebook: Path) -> None:
 def test_help_prints_the_usage(notebook: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert _prune("--help") == 0
     assert "memory prune [--yes]" in capsys.readouterr().out
+
+
+def test_a_thread_named_with_a_date_does_not_borrow_it(notebook: Path) -> None:
+    """週報.2026-01-05 is the thread's own name, not the date it was archived."""
+    path = handoff.archive_dir() / "週報.2026-01-05.md"
+    path.write_bytes("---\nthread: 週報.2026-01-05\nstate: done\nauthor: a\n---\n\n內容\n".encode())
+    _commit(notebook)
+
+    plan = memory_prune.plan_archive(now=datetime(2026, 12, 19, tzinfo=UTC))
+
+    assert plan.delete == []
+    assert plan.undated == [path]
+
+
+def test_a_file_rewritten_after_the_preview_is_kept(notebook: Path) -> None:
+    old = _archived("很舊.md", "done", 200)
+    _commit(notebook)
+    plan = memory_prune.plan_archive()
+    assert plan.delete == [old]
+
+    old.write_bytes(old.read_bytes() + "後來補的一行\n".encode())
+
+    result = memory_prune.apply_archive(plan)
+
+    assert result.removed == []
+    assert [path for path, _ in result.failed] == [old]
+    assert old.is_file()
+
+
+def test_another_repository_named_by_the_environment_is_not_asked(
+    notebook: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GIT_DIR left set by a hook would make git answer for the wrong repository."""
+    note = _archived("很舊.md", "done", 200)
+    _commit(notebook)
+    other = tmp_path / "other"
+    other.mkdir()
+    _git(other, "init", "-q")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+
+    plan = memory_prune.plan_archive()
+
+    assert plan.delete == [note]
+    assert not plan.git_problem
+
+
+def test_a_keep_limit_too_large_for_a_date_deletes_nothing(notebook: Path) -> None:
+    _archived("很舊.md", "done", 2000)
+    _commit(notebook)
+
+    assert memory_prune.plan_archive(keep_days=1e300).delete == []
