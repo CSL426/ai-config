@@ -163,19 +163,20 @@ def init() -> bool:
             log_info(f"{name} removed (no longer in {src})")
 
     for name in CLAUDE_MANAGED_DIRS:
+        # apply 沒把這些裝到 Claude,live 少了它們不代表要從 repo 刪掉
+        kept = (
+            _synced_from_account(dst, name) | recorded_left_out()
+            if name == "skills" else frozenset()
+        )
         if (src / name).is_dir():
-            # apply 沒把這些裝到 Claude,live 少了它們不代表要從 repo 刪掉
             mirror_dir(
                 src / name, dst / name,
                 exclude_dir_names=CLAUDE_VENDOR_SKILL_DIRS,
-                exclude_top_names=(
-                    _synced_from_account(dst, name) | recorded_left_out()
-                    if name == "skills" else frozenset()
-                ),
+                exclude_top_names=kept,
             )
             log_success(f"{name}/")
         elif (dst / name).is_dir():
-            shutil.rmtree(dst / name)
+            _remove_except(dst / name, kept)
             log_info(f"{name}/ removed (no longer in {src})")
 
     for name in refresh_shared_both_copies():
@@ -183,6 +184,19 @@ def init() -> bool:
 
     log_success("Claude init complete")
     return True
+
+
+def _remove_except(directory: Path, kept: frozenset[str]) -> None:
+    if not kept:
+        shutil.rmtree(directory)
+        return
+    for child in directory.iterdir():
+        if child.name in kept:
+            continue
+        if child.is_dir() and not child.is_symlink():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
 
 
 def apply_internal(src: Path, dst: Path, *, category: str = "all") -> None:

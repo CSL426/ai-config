@@ -277,6 +277,7 @@ def test_status_explains_instead_of_offering_to_install(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stderr + result.stdout
     assert "claude.ai" in result.stdout
+    assert "on-account" in result.stdout
     assert "skills/on-account/SKILL.md" not in result.stdout
 
 
@@ -329,3 +330,61 @@ def test_a_skill_deleted_locally_still_leaves_the_repository(tmp_path: Path) -> 
     assert result.returncode == 0, result.stderr + result.stdout
     assert not (repo_dir / "claude/skills/local-only").exists()
     assert (repo_dir / "claude/skills/on-account/SKILL.md").is_file()
+
+
+def test_the_repositorys_sync_switch_is_the_one_applied(tmp_path: Path) -> None:
+    """apply writes the repository's settings.json, so its value wins."""
+    import json
+
+    from ai_config.claude_synced import shadowed_repo_skills
+
+    home = tmp_path / "home"
+    _sync_from_account(home, {"on-account": "plugin"})
+    repo_skills = tmp_path / "repo/claude/skills"
+    write(repo_skills / "on-account/SKILL.md", "x\n")
+    claude_home = home / ".claude"
+
+    assert shadowed_repo_skills(repo_skills, claude_home) == ["on-account"]
+    write(repo_skills.parent / "settings.json", json.dumps({"syncClaudeAiSkills": False}))
+    assert shadowed_repo_skills(repo_skills, claude_home) == []
+    write(claude_home / "settings.json", json.dumps({"syncClaudeAiSkills": False}))
+    write(repo_skills.parent / "settings.json", json.dumps({"syncClaudeAiSkills": True}))
+    assert shadowed_repo_skills(repo_skills, claude_home) == ["on-account"]
+
+
+def test_the_record_belongs_to_one_repository(tmp_path: Path, monkeypatch) -> None:
+    from ai_config import claude_synced, paths
+
+    monkeypatch.setattr(paths, "SCRIPT_DIR", tmp_path / "first")
+    claude_synced.record_left_out(["on-account"])
+    assert claude_synced.recorded_left_out() == {"on-account"}
+
+    monkeypatch.setattr(paths, "SCRIPT_DIR", tmp_path / "second")
+    assert claude_synced.recorded_left_out() == frozenset()
+
+
+def test_a_relative_state_home_is_not_used(tmp_path: Path, monkeypatch) -> None:
+    from ai_config import claude_synced, paths
+
+    monkeypatch.setenv("XDG_STATE_HOME", "relative/state")
+    monkeypatch.setattr(paths, "HOME", tmp_path)
+    assert claude_synced._record_path() == tmp_path / ".local/state/acg/claude-synced-skills.json"
+
+
+def test_a_record_that_cannot_be_written_only_warns(tmp_path: Path, monkeypatch, capsys) -> None:
+    import os
+
+    from ai_config import claude_synced
+
+    state = tmp_path / "state"
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    # 狀態資料夾被換成連結:不跟過去寫
+    (tmp_path / "elsewhere").mkdir()
+    state.mkdir()
+    os.symlink(tmp_path / "elsewhere", state / "acg")
+
+    claude_synced.record_left_out(["on-account"])
+
+    assert not (tmp_path / "elsewhere/claude-synced-skills.json").exists()
+    captured = capsys.readouterr()
+    assert "init claude" in captured.out + captured.err

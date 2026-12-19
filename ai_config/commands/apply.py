@@ -66,9 +66,10 @@ def apply_tools(
                     home_dir = tool_home(tool)
                     home_dir.mkdir(parents=True, exist_ok=True)
                     _TOOLS[tool].apply_internal(stages[tool], home_dir, category=category)
-                if "claude" in tools and category in ("all", "skills"):
-                    # init 要知道哪些是 apply 故意沒裝的,不是使用者刪掉的
-                    record_left_out(claude.skills_left_out(stages["claude"]))
+                    if tool == "claude" and category in ("all", "skills"):
+                        # init 要知道哪些是 apply 故意沒裝的,不是使用者刪掉的;
+                        # 裝完 Claude 就記,後面別的工具失敗也不會漏記
+                        record_left_out(claude.skills_left_out(stages["claude"]))
                 if category in ("all", "settings"):
                     _project_shared_hooks(tools)
                 if herdr_change:
