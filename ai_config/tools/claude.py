@@ -8,6 +8,7 @@ from pathlib import Path
 from .. import data_marketplaces, handoff_reminder, shared_hooks
 from ..categories import selected_paths
 from ..claude_plugin import preserve_release_ref, without_release_ref
+from ..claude_synced import recorded_left_out, shadowed_repo_skills
 from ..console import log_error, log_header, log_info, log_success
 from ..fsops import copy_file_to_stage, mirror_dir, overlay_dir_to_stage, safe_cp
 from ..hooks import preserve_hooks, without_hooks
@@ -100,7 +101,20 @@ def stage_projection(dst: Path, *, category: str = "all") -> None:
     for name in selected_paths(CLAUDE_MANAGED_DIRS, category):
         overlay_dir_to_stage(
             src / name, dst / name, exclude_dir_names=CLAUDE_VENDOR_SKILL_DIRS,
+            exclude_top_names=_synced_from_account(src, name),
         )
+
+
+def _synced_from_account(src: Path, name: str) -> frozenset[str]:
+    """Repository skills Claude Code already gets from the claude.ai account.
+
+    They stay in the repository (Codex and agy still install them) but leave
+    Claude's projection, so apply removes the local copy that would load
+    next to the synced one, and puts it back once the account drops it.
+    """
+    if name != "skills":
+        return frozenset()
+    return frozenset(shadowed_repo_skills(src / name))
 
 
 def preflight_init() -> bool:
@@ -150,9 +164,14 @@ def init() -> bool:
 
     for name in CLAUDE_MANAGED_DIRS:
         if (src / name).is_dir():
+            # apply 沒把這些裝到 Claude,live 少了它們不代表要從 repo 刪掉
             mirror_dir(
                 src / name, dst / name,
                 exclude_dir_names=CLAUDE_VENDOR_SKILL_DIRS,
+                exclude_top_names=(
+                    _synced_from_account(dst, name) | recorded_left_out()
+                    if name == "skills" else frozenset()
+                ),
             )
             log_success(f"{name}/")
         elif (dst / name).is_dir():
@@ -206,3 +225,24 @@ def apply_internal(src: Path, dst: Path, *, category: str = "all") -> None:
                 exclude_dir_names=CLAUDE_VENDOR_SKILL_DIRS,
             )
             log_success(f"{name}/")
+        if name == "skills":
+            left_out = skills_left_out(src)
+            if left_out:
+                log_info(
+                    f"claude.ai 已同步 {len(left_out)} 個技能,Claude 用帳號那份,"
+                    f"本機不另裝(Codex/agy 照裝): {', '.join(left_out)}"
+                )
+
+
+def skills_left_out(stage: Path) -> list[str]:
+    """Repository skills this staged projection leaves out for claude.ai sync."""
+    repo_skills = claude_source_dir() / "skills"
+    if not repo_skills.is_dir() or not (stage / "skills").is_dir():
+        return []
+    return sorted(
+        entry.name for entry in repo_skills.iterdir()
+        if entry.is_dir()
+        and entry.name not in CLAUDE_VENDOR_SKILL_DIRS
+        and not entry.name.startswith(".")
+        and not (stage / "skills" / entry.name).exists()
+    )

@@ -98,6 +98,16 @@ Because shared/both wins, a `shared/both` copy of a skill that is also in
 Projection copies the whole skill directory, `SKILL.md` rewritten for the
 tool; credential files are left out and a symlink is refused.
 
+A skill the user also put on their claude.ai account reaches Claude Code by
+itself: Claude Code downloads it to `~/.claude/skills/synced/` and, with a
+local copy of the same name, loads both. `apply` reads that folder's
+`manifest.json` and leaves such a skill out of Claude (removing a copy it
+installed earlier); Codex and agy still get it, and it stays in
+`claude/skills/`. Turning it off on claude.ai brings the local copy back at
+the next `apply`. Anthropic's own skills (`pdf`, `docx`, ...) never count, and
+an unreadable manifest or `syncClaudeAiSkills: false` means every skill is
+installed as before. `status claude` names the skills left out.
+
 Claude Code mods (and any plugin) can live in the data repo too, e.g.
 `claude/mods/` with a `.claude-plugin/marketplace.json`, registered in
 Claude's `settings.json` as a `directory` marketplace and enabled in

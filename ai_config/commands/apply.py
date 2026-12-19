@@ -6,6 +6,7 @@ from typing import Protocol
 from .. import applied_state, herdr
 from ..backup import create_backup
 from ..categories import validate_category
+from ..claude_synced import record_left_out
 from ..console import log_error, log_success, log_warn
 from ..instructionblocks import prepare_instruction_blocks
 from ..links import preflight_windows_links
@@ -65,6 +66,9 @@ def apply_tools(
                     home_dir = tool_home(tool)
                     home_dir.mkdir(parents=True, exist_ok=True)
                     _TOOLS[tool].apply_internal(stages[tool], home_dir, category=category)
+                if "claude" in tools and category in ("all", "skills"):
+                    # init 要知道哪些是 apply 故意沒裝的,不是使用者刪掉的
+                    record_left_out(claude.skills_left_out(stages["claude"]))
                 if category in ("all", "settings"):
                     _project_shared_hooks(tools)
                 if herdr_change:
