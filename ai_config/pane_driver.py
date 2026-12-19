@@ -66,6 +66,16 @@ _EXIT_HINT = re.compile(
     rf"^\s*(?:To (?:continue this session|reconnect), run\s*:?\s*)?codex resume ({_UUID})\s*$",
     re.IGNORECASE | re.MULTILINE,
 )
+# Claude 還有背景工作(背景 shell、子代理、workflow)時,/exit 不會離開,而是停在這個確認框:
+# 「Background work is running / The following will stop when you exit: / 1. Exit and stop tasks /
+# 2. Move to background and exit / 3. Stay / enter to confirm · esc to cancel」(2.1.353 實測,
+# 一個背景 shell 就會跳)。三個字串都要在畫面底部才算,免得對話裡引用的文字被當成確認框
+_BACKGROUND_DIALOG = ("background work is running", "exit and stop tasks", "esc to cancel")
+_BACKGROUND_DIALOG_LINES = 20
+# Claude 底部狀態列上的「· 1 shell · ↓ to manage」:背景 shell 還在跑
+_BACKGROUND_SHELLS = re.compile(r"(?:^|·)\s*[1-9]\d*\s+(?:background\s+)?shells?\s*(?:·|$)", re.IGNORECASE)
+# 按 Esc 之後等確認框收起來的時間
+BACKGROUND_DIALOG_CLOSE = 10.0
 _CODEX_NEW_PROMPT = "where should the new conversation run?"
 _CODEX_NEW_CURRENT_WORKTREE = re.compile(r"›\s*1\.\s*use\s+current\s+git\s+worktree\b", re.IGNORECASE)
 
@@ -91,6 +101,15 @@ class PaneNotReady(PaneError):
 
     Flows that wait for a state change may retry it until their deadline;
     anything else that is refused is a plain PaneError and ends the flow.
+    """
+
+
+class BackgroundWorkRunning(PaneNotReady):
+    """Claude kept running after /exit because it still has background work.
+
+    Claude asked whether to stop that work; the question was cancelled with
+    Esc, so the agent, its conversation and its background work are as they
+    were. Try again once the work has finished; never answer the question.
     """
 
 
@@ -651,7 +670,9 @@ def exit_agent(
             and agent(pane) is not None and _agy_panel_open(pane)
         ):
             type_into_agent(pane, kind, session, kind.exit_command, pid=pid)
-        if not wait_for_shell(pane, pid, timeout):
+        if kind == pane_agents.CLAUDE:
+            _wait_claude_exit(pane, pid, timeout)
+        elif not wait_for_shell(pane, pid, timeout):
             raise ExitNotConfirmed(
                 f"窗格 {pane} 打了 {kind.exit_command} 後 {int(timeout)} 秒內沒有確認回到 shell"
             )
@@ -665,6 +686,78 @@ def exit_agent(
             if time.monotonic() >= deadline:
                 return ""
             time.sleep(POLL_SECONDS)
+
+
+def background_exit_dialog(shown: str) -> bool:
+    """Whether the bottom of a Claude screen is the 'Background work is running' question."""
+    from . import messaging
+
+    lines = [line for line in messaging._strip_ansi(shown).splitlines() if line.strip()]
+    bottom = " ".join(" ".join(lines[-_BACKGROUND_DIALOG_LINES:]).split()).lower()
+    return all(marker in bottom for marker in _BACKGROUND_DIALOG)
+
+
+def background_shells_shown(pane: str) -> bool:
+    """Claude's status line still counts running background shells ('· 1 shell')."""
+    from . import messaging
+
+    try:
+        shown = screen(pane)
+    except PaneError:
+        return False
+    lines = [line for line in messaging._strip_ansi(shown).splitlines() if line.strip()]
+    return any(_BACKGROUND_SHELLS.search(line) for line in lines[-3:])
+
+
+def _wait_claude_exit(pane: str, pid: int, timeout: float) -> None:
+    """Until Claude's shell is back; cancel the background-work question if Claude asks it.
+
+    That question is never answered: "Exit and stop tasks" kills the user's
+    work, and "Move to background and exit" keeps the conversation open in a
+    background session, so resuming it in the pane would collide with it.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        asking = False
+        with contextlib.suppress(HerdrUnavailable):
+            if agent(pane) is None and shell_ready(pane, pid):
+                return
+            asking = background_exit_dialog(screen(pane)) and _still_foreground(pane, pid)
+        if asking:
+            _cancel_background_dialog(pane, pid)
+        if time.monotonic() >= deadline:
+            raise ExitNotConfirmed(
+                f"窗格 {pane} 打了 /exit 後 {int(timeout)} 秒內沒有確認回到 shell"
+            )
+        time.sleep(POLL_SECONDS)
+
+
+def _still_foreground(pane: str, pid: int) -> bool:
+    try:
+        return foreground(pane, pid)
+    except PaneError:
+        return False
+
+
+def _cancel_background_dialog(pane: str, pid: int) -> None:
+    """Press Esc once on the question and confirm it closed; always raises."""
+    press(pane, "Escape")
+    deadline = time.monotonic() + BACKGROUND_DIALOG_CLOSE
+    while True:
+        time.sleep(POLL_SECONDS)
+        closed = False
+        with contextlib.suppress(HerdrUnavailable):
+            closed = not background_exit_dialog(screen(pane))
+        if closed and _still_foreground(pane, pid):
+            raise BackgroundWorkRunning(
+                f"窗格 {pane} 的 Claude 還有背景工作在跑,/exit 跳出「Background work is running」;"
+                "已按 Esc 取消,沒有離開,背景工作照常"
+            )
+        if time.monotonic() >= deadline:
+            raise ExitNotConfirmed(
+                f"窗格 {pane} 的 Claude 停在「Background work is running」確認框,按了 Esc 沒有關掉;"
+                "請到窗格選 Stay 或等背景工作做完"
+            )
 
 
 def _new_hint(before: list[str], hints: list[str]) -> str:
@@ -722,6 +815,12 @@ def claim_schedule(pane: str) -> None:
         os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
     except FileExistsError as exc:
         raise PaneError(f"窗格 {pane} 已經排了一次背景動作(清空接手、改名或重開),還沒做完") from exc
+
+
+def renew_schedule(pane: str) -> None:
+    """Keep this pane's claim fresh while its background job is still waiting."""
+    with contextlib.suppress(OSError, PaneError):
+        os.utime(_schedule_path(pane))
 
 
 def release_schedule(pane: str) -> None:
