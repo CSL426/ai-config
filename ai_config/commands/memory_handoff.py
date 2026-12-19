@@ -269,8 +269,9 @@ def _handoff_list(cwd: "Path | None" = None) -> int:
             shown += f" 等 {len(archived)} 條"
         stale = hand.stale_archive_days()
         idle = f"或 {_days(stale)} 天沒人動的線" if stale > 0 else ""
+        grace = hand.done_grace_hours()
         log_info(
-            f"已把 {len(archived)} 條結案(含已被接走)的線{idle}"
+            f"已把 {len(archived)} 條結案滿 {_days(grace)} 小時(含已被接走)的線{idle}"
             f"移到 handoff/{hand.ARCHIVE_DIR_NAME}/:{shown}"
         )
     if failed:

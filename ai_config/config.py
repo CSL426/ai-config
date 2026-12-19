@@ -1,7 +1,6 @@
 """Persistent user configuration for the standalone CLI."""
 
 import json
-import math
 import os
 import sys
 import tempfile
@@ -16,6 +15,13 @@ GDRIVE_FOLDER_DEFAULT = "ai-config"
 # visible: 檔案放在「我的雲端硬碟」看得到;hidden: appDataFolder 隱藏空間
 GDRIVE_SPACES = frozenset({"visible", "hidden"})
 GDRIVE_SPACE_DEFAULT = "visible"
+# 共用記憶整理的設定。config.json 每台機器各一份、不同步,所以預設值寫在
+# 用到它的模組裡,只有要改的機器才寫進來;鍵名跟 gdrive_space 一樣是扁平的
+MEMORY_SETTINGS = frozenset({
+    "memory_handoff_done_grace_hours",
+    "memory_handoff_stale_archive_days",
+    "memory_handoff_archive_keep_days",
+})
 
 
 class ConfigError(RuntimeError):
@@ -95,6 +101,11 @@ def load_config(path: "Path | None" = None) -> dict[str, Any]:
     space = payload.get("gdrive_space")
     if space is not None and space not in GDRIVE_SPACES:
         raise ConfigError(f"gdrive_space must be visible or hidden in {target}")
+    for key in sorted(MEMORY_SETTINGS):
+        value = payload.get(key)
+        # bool 是 int 的子類別:true 不能被讀成 1;小數、Infinity、NaN 也不收
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+            raise ConfigError(f"{key} must be a non-negative integer in {target}")
     return payload
 
 
@@ -148,25 +159,17 @@ def configured_gdrive_folder_id(
     return value if isinstance(value, str) and value else None
 
 
-def memory_setting(name: str, default: float) -> float:
-    """A number under the config's ``memory`` object, or ``default``.
+def memory_setting(key: str, default: int) -> int:
+    """This machine's value for one of ``MEMORY_SETTINGS``, or ``default`` when unset.
 
-    These tune housekeeping that runs at the start of every session
-    (archiving handoffs), so a missing, unreadable or out-of-range value
-    falls back to the default instead of failing the command that read it.
+    load_config() has already refused anything but a non-negative integer,
+    so a typo stops the command with the file named instead of quietly
+    running on the default: these decide what prune deletes.
     """
-    try:
-        section = load_config().get("memory")
-    except ConfigError:
-        return default
-    if not isinstance(section, dict):
-        return default
-    value = section.get(name)
-    # bool 是 int 的子類別:true 不能被讀成 1
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return default
-    # json 讀得進 Infinity、NaN;拿去算日期會整個指令出錯
-    return value if math.isfinite(value) and value >= 0 else default
+    if key not in MEMORY_SETTINGS:
+        raise KeyError(key)
+    value = load_config().get(key)
+    return default if value is None else value
 
 
 def configured_data_repo() -> "Path | None":

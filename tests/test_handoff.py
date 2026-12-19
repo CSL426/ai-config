@@ -33,7 +33,7 @@ def notebook(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         handoff, "project_key", lambda cwd=None: memory_paths.ProjectKey("o--r", True, "t")
     )
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-one")
-    # 歸檔時間讀 config.json 的 memory.*;這台機器的設定不能影響結果
+    # 歸檔時間讀 config.json 的 memory_*;這台機器的設定不能影響結果
     monkeypatch.setenv("AI_CONFIG_CONFIG", str(tmp_path / "config.json"))
     return root
 
@@ -1354,7 +1354,9 @@ def _backdate_hours(path: Path, hours: float) -> None:
 def _memory_config(tmp_path: Path, **values: object) -> None:
     import json
 
-    (tmp_path / "config.json").write_text(json.dumps({"memory": values}), encoding="utf-8")
+    # config.json 的設定是扁平鍵:memory_handoff_done_grace_hours 之類
+    flat = {f"memory_{key}": value for key, value in values.items()}
+    (tmp_path / "config.json").write_text(json.dumps(flat), encoding="utf-8")
 
 
 def test_a_finished_thread_is_archived_an_hour_later(notebook: Path) -> None:
@@ -1428,21 +1430,50 @@ def test_a_zero_idle_limit_never_archives_an_open_thread(notebook: Path, tmp_pat
     assert handoff.archive_finished() == []
 
 
-def test_unusable_config_values_fall_back_to_the_defaults(notebook: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize("value", [True, -3, 0.5, "never", None])
+def test_a_value_that_is_not_a_non_negative_integer_is_refused(
+    notebook: Path, tmp_path: Path, value: object,
+) -> None:
+    """A typo names the file and stops; the default could delete what this machine keeps."""
     from ai_config import config
 
-    _memory_config(
-        tmp_path, handoff_done_grace_hours=True, handoff_stale_archive_days=-3,
-        handoff_archive_keep_days="never",
+    if value is None:
+        # null 等於沒設,用預設
+        _memory_config(tmp_path, handoff_done_grace_hours=None)
+        assert handoff.done_grace_hours() == handoff.DONE_GRACE_HOURS
+        return
+    _memory_config(tmp_path, handoff_done_grace_hours=value)
+
+    with pytest.raises(config.ConfigError, match="memory_handoff_done_grace_hours must be a non-negative integer"):
+        config.load_config()
+    with pytest.raises(config.ConfigError):
+        handoff.done_grace_hours()
+
+
+def test_a_bad_value_still_lets_the_list_run(
+    notebook: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Every session starts with the list; a config typo skips the tidying, not the list."""
+    from ai_config.commands import memory as command
+
+    handoff.write("等人接", "進度")
+    _memory_config(tmp_path, handoff_stale_archive_days="30")
+
+    assert command.run_memory(["handoff", "list"]) == 0
+
+    out = capsys.readouterr().out
+    assert "memory_handoff_stale_archive_days" in out
+    assert "等人接" in out
+
+
+def test_the_old_nested_memory_object_is_not_read(notebook: Path, tmp_path: Path) -> None:
+    """Only the flat keys count; the nested form was never released."""
+    import json
+
+    (tmp_path / "config.json").write_text(
+        json.dumps({"memory": {"handoff_done_grace_hours": 48}}), encoding="utf-8",
     )
-    assert handoff.done_grace_hours() == handoff.DONE_GRACE_HOURS
-    assert handoff.stale_archive_days() == handoff.ARCHIVE_AFTER_DAYS
-    assert handoff.archive_keep_days() == handoff.ARCHIVE_KEEP_DAYS
 
-    (tmp_path / "config.json").write_text("{broken", encoding="utf-8")
-    assert config.memory_setting("handoff_done_grace_hours", 1) == 1
-
-    (tmp_path / "config.json").write_text('{"memory": [1]}', encoding="utf-8")
     assert handoff.done_grace_hours() == handoff.DONE_GRACE_HOURS
 
 
@@ -1563,15 +1594,15 @@ def test_an_archived_record_of_another_thread_is_not_mistaken_for_this_one(
     assert handoff.write("api", "另一條線").state == handoff.OPEN
 
 
-def test_a_fractional_idle_limit_counts_hours(notebook: Path, tmp_path: Path) -> None:
-    """Half a day means twelve hours, not a full day after rounding down."""
-    _memory_config(tmp_path, handoff_stale_archive_days=0.5)
-    handoff.write("十三小時", "內容")
-    _backdate_hours(handoff.handoff_dir() / "十三小時.md", 13)
-    handoff.write("十一小時", "內容")
-    _backdate_hours(handoff.handoff_dir() / "十一小時.md", 11)
+def test_the_idle_limit_counts_hours_not_calendar_days(notebook: Path, tmp_path: Path) -> None:
+    """One day is 24 hours since the last update, not 'yesterday or before'."""
+    _memory_config(tmp_path, handoff_stale_archive_days=1)
+    handoff.write("二十五小時", "內容")
+    _backdate_hours(handoff.handoff_dir() / "二十五小時.md", 25)
+    handoff.write("二十三小時", "內容")
+    _backdate_hours(handoff.handoff_dir() / "二十三小時.md", 23)
 
-    assert handoff.archive_finished() == ["十三小時"]
+    assert handoff.archive_finished() == ["二十五小時"]
 
 
 def test_turning_off_idle_archiving_keeps_the_overwrite_guard(
@@ -1601,16 +1632,16 @@ def test_an_archived_thread_in_the_old_claimed_state_still_reads_as_taken(notebo
         handoff.claim("舊版持有")
 
 
-def test_an_endless_config_value_falls_back_to_the_default(notebook: Path, tmp_path: Path) -> None:
-    """json reads Infinity and NaN; neither can become a date."""
+def test_an_endless_config_value_is_refused(notebook: Path, tmp_path: Path) -> None:
+    """json reads Infinity and NaN; neither is a number of days."""
+    from ai_config import config
+
     (tmp_path / "config.json").write_text(
-        '{"memory": {"handoff_archive_keep_days": Infinity, "handoff_done_grace_hours": NaN}}',
-        encoding="utf-8",
+        '{"memory_handoff_archive_keep_days": Infinity}', encoding="utf-8",
     )
 
-    assert handoff.archive_keep_days() == handoff.ARCHIVE_KEEP_DAYS
-    assert handoff.done_grace_hours() == handoff.DONE_GRACE_HOURS
-
+    with pytest.raises(config.ConfigError):
+        handoff.archive_keep_days()
 
 def test_one_thread_that_cannot_move_does_not_stop_the_rest(
     notebook: Path, monkeypatch: pytest.MonkeyPatch,

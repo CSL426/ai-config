@@ -82,6 +82,9 @@ def test_enable_links_and_installs_rules_then_disable_restores(tmp_path: Path) -
     assert status.returncode == 0
     assert "已安裝" in status.stdout
     assert "指向記憶目錄" in status.stdout
+    # 保留天數各機器自己設,status 要說這台用的是多少
+    assert "這台機器的交接整理:結案滿 1 小時封存" in status.stdout
+    assert "封存區保留 120 天" in status.stdout
 
     disabled = run_ai_config(repo_dir, home_dir, "memory", "disable")
     assert disabled.returncode == 0, disabled.stdout + disabled.stderr

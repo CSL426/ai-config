@@ -689,10 +689,12 @@ thread again says who took it. `{entrypoint} memory prune` lists archived
 threads older than 120 days and deletes them only with `--yes`: only
 finished ones, and only those Git has committed unchanged
 (`--include-untracked` also deletes the rest). It never commits; review
-and save the deletion with `memory push`. Config keys under `memory` in
-config.json: `handoff_done_grace_hours` (1; 0 archives at once),
-`handoff_stale_archive_days` (30; 0 never archives open threads),
-`handoff_archive_keep_days` (120; 0 never prunes). The plugin's `/acg handoff` and `/acg pickup` carry the
+and save the deletion with `memory push`. Flat config.json keys, each a
+non-negative integer set per machine (a bad value is an error, not the
+default): `memory_handoff_done_grace_hours` (1; 0 archives at once),
+`memory_handoff_stale_archive_days` (30; 0 never archives open threads),
+`memory_handoff_archive_keep_days` (120; 0 never prunes); `memory status`
+and `memory prune` print this machine's values. The plugin's `/acg handoff` and `/acg pickup` carry the
 same steps, and fire when someone says "交接" or "接著做" instead of
 typing them. Writing the same thread again opens it anew, keeping the date
 it was first opened; `list` shows that age and, once rewritten, the last

@@ -182,7 +182,7 @@ def test_zero_keep_days_never_prunes(
     notebook: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
     (tmp_path / "config.json").write_text(
-        json.dumps({"memory": {"handoff_archive_keep_days": 0}}), encoding="utf-8",
+        json.dumps({"memory_handoff_archive_keep_days": 0}), encoding="utf-8",
     )
     old = _archived("很舊.md", "done", 999)
     _commit(notebook)
@@ -195,7 +195,7 @@ def test_zero_keep_days_never_prunes(
 
 def test_keep_days_come_from_the_config(notebook: Path, tmp_path: Path) -> None:
     (tmp_path / "config.json").write_text(
-        json.dumps({"memory": {"handoff_archive_keep_days": 10}}), encoding="utf-8",
+        json.dumps({"memory_handoff_archive_keep_days": 10}), encoding="utf-8",
     )
     month = _archived("一個月前.md", "done", 30)
     _commit(notebook)
@@ -368,3 +368,52 @@ def test_a_change_git_was_told_to_ignore_is_kept(
     assert "沒提交的補充" in note.read_text(encoding="utf-8")
     assert "skip-worktree 或 assume-unchanged" in out.out + out.err
     assert memory_prune.committed_unchanged(handoff.archive_dir())[0] == set()
+
+
+def test_a_bad_keep_days_stops_prune_instead_of_guessing(
+    notebook: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Falling back to 120 days could delete what this machine meant to keep."""
+    (tmp_path / "config.json").write_text(
+        json.dumps({"memory_handoff_archive_keep_days": "365"}), encoding="utf-8",
+    )
+    old = _archived("很舊.md", "done", 999)
+    _commit(notebook)
+
+    assert _prune("--yes") == 1
+
+    assert old.is_file()
+    assert "memory_handoff_archive_keep_days" in capsys.readouterr().err
+
+
+def test_every_run_says_how_many_days_this_machine_keeps(
+    notebook: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Each machine sets its own period; one that keeps less deletes for all once it pushes."""
+    (tmp_path / "config.json").write_text(
+        json.dumps({"memory_handoff_archive_keep_days": 45}), encoding="utf-8",
+    )
+
+    assert _prune() == 0
+
+    out = capsys.readouterr().out
+    assert "這台機器保留 45 天" in out
+    assert "memory_handoff_archive_keep_days" in out
+
+
+def test_status_reports_this_machines_periods(
+    notebook: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ai_config.commands import memory_lifecycle
+
+    (tmp_path / "config.json").write_text(
+        json.dumps({"memory_handoff_archive_keep_days": 0, "memory_handoff_stale_archive_days": 7}),
+        encoding="utf-8",
+    )
+
+    memory_lifecycle._report_retention()
+
+    out = capsys.readouterr().out
+    assert "結案滿 1 小時封存" in out
+    assert "7 天沒動也封存" in out
+    assert "封存區永不清" in out

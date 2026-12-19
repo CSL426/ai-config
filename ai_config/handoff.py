@@ -33,14 +33,14 @@ from .safety import is_reparse_point
 HANDOFF_DIR_NAME = "handoff"
 ARCHIVE_DIR_NAME = "archive"
 # 沒結案的線一個月沒人動才收走:流程是交接、清空、接手,線常常沒人打 done。
-# config.json 的 memory.handoff_stale_archive_days 可以改,0 表示不依閒置時間收
+# config.json 的 memory_handoff_stale_archive_days 可以改(非負整數),0 表示不依閒置時間收
 ARCHIVE_AFTER_DAYS = 30
 # 結案(含被接走)的線不會再列出來,留在 handoff/ 只會讓目錄和 Git 差異變雜。
 # 等一小時是給「剛結案又反悔」和同一輪裡重寫同名交接的人;
-# config.json 的 memory.handoff_done_grace_hours 可以改,0 表示立刻收
+# config.json 的 memory_handoff_done_grace_hours 可以改(非負整數),0 表示立刻收
 DONE_GRACE_HOURS = 1
 # archive/ 保留多久;只有 acg memory prune 會刪,而且預設只列清單。
-# config.json 的 memory.handoff_archive_keep_days 可以改,0 表示永不刪
+# config.json 的 memory_handoff_archive_keep_days 可以改(非負整數),0 表示永不刪
 ARCHIVE_KEEP_DAYS = 120
 # 被別人接走、已歸檔的線,原作者多久內不能用同名覆寫。以前要等這條線
 # 被收走(一個月)才放,這裡維持一樣久,不跟著閒置設定變:那個設定是 0 時
@@ -356,25 +356,25 @@ def load_all(project: str = "") -> list[Handoff]:
     return sorted(notes, key=lambda n: n.updated, reverse=True)
 
 
-def stale_archive_days() -> float:
-    """Days an unfinished thread may sit untouched before it is archived."""
+def stale_archive_days() -> int:
+    """Days an unfinished thread may sit untouched before it is archived, on this machine."""
     from .config import memory_setting
 
-    return memory_setting("handoff_stale_archive_days", ARCHIVE_AFTER_DAYS)
+    return memory_setting("memory_handoff_stale_archive_days", ARCHIVE_AFTER_DAYS)
 
 
-def done_grace_hours() -> float:
-    """Hours a finished thread stays in handoff/ before it is archived."""
+def done_grace_hours() -> int:
+    """Hours a finished thread stays in handoff/ before it is archived, on this machine."""
     from .config import memory_setting
 
-    return memory_setting("handoff_done_grace_hours", DONE_GRACE_HOURS)
+    return memory_setting("memory_handoff_done_grace_hours", DONE_GRACE_HOURS)
 
 
-def archive_keep_days() -> float:
+def archive_keep_days() -> int:
     """Days an archived thread is kept before prune may delete it; 0 keeps it forever."""
     from .config import memory_setting
 
-    return memory_setting("handoff_archive_keep_days", ARCHIVE_KEEP_DAYS)
+    return memory_setting("memory_handoff_archive_keep_days", ARCHIVE_KEEP_DAYS)
 
 
 def _due_for_archive(note: Handoff, stale_days: float, grace_hours: float) -> bool:
@@ -388,7 +388,7 @@ def _due_for_archive(note: Handoff, stale_days: float, grace_hours: float) -> bo
     idle = hours_since(note.updated)
     if stale_days <= 0 or idle is None:
         return False
-    # 用小時比,不是整天:設 1.5 天就是 36 小時
+    # 用小時比,不是整天:30 天是從最後更新起算滿 720 小時
     return idle >= stale_days * 24
 
 
