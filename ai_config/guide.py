@@ -1174,7 +1174,24 @@ none, so adding a remote later changes the key. A journal still filed
 under the old name is moved to the new one (with the project's other
 notes) by `adopt` and the nightly run, and its links repointed; a machine
 that pulls after another already moved it only repoints. Without a remote
-nothing is moved, since a folder name is not reliable enough. The scan
+nothing is moved, since a folder name is not reliable enough. An `origin`
+that is a path on this machine (`/…`, `~/…`, `file://…`, `C:\\…`) is
+followed one hop: the key comes from that checkout's own `origin` when it
+has a host URL; otherwise the folder name is used and `memory status` says
+the key is not guaranteed across machines. A merge between two keys moves
+the old key's whole notes: journal files that clash keep both copies (the
+moved one renamed `.from-<old key>`), and any other note the new key
+already has stays under the old key for a person to merge.
+`{entrypoint} memory rekey <old-key> <new-key>` does that merge by hand,
+for keys no project links to any more: it previews by default, moves only
+with `--yes`, refuses a new key that does not exist unless `--create` is
+given, refuses links anywhere in either folder, never touches a project's
+`.remember` link and never commits. `memory status` lists keys that may
+name one repository (same repository name, one with an owner), notes
+listed on more than one line of the global or a project `MEMORY.md`, and
+topic notes over `memory_note_size_warn_kb` (16 KB; 0 turns it off),
+which the rules ask to split into a summary plus `topics/archive/`. It
+only reports; the index and notes are written by hand. The scan
 leaves the home directory and the data repository out: neither is a
 project, and adopting the repository would nest the notebook in its own
 journal. The nightly memory push (autopush) adopts these projects by itself

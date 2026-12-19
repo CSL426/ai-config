@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -40,25 +41,27 @@ def ensure_index() -> bool:
 _INDEX_LINK = re.compile(r"^\s*-\s*\[[^\]]*\]\(([^)]+)\)", re.MULTILINE)
 
 
-def index_drift(index: Path, subdir: str) -> tuple[list[str], list[str]]:
-    """Notes the index forgot, and index lines pointing at nothing.
+def index_drift(index: Path, subdir: str) -> tuple[list[str], list[str], list[str]]:
+    """Notes the index forgot, index lines pointing at nothing, and notes
+    more than one line points at.
 
     The index is written by hand: its one-line summaries cannot be
-    regenerated from the notes themselves. So this reports the two
-    drifts instead of repairing them — a note nobody linked is invisible
-    to the next session, and a dead link wastes the reader's time.
+    regenerated from the notes themselves. So this reports the drifts
+    instead of repairing them — a note nobody linked is invisible to the
+    next session, a dead link wastes the reader's time, and two lines for
+    one note leave the reader to guess which summary is current.
     """
     root = index.parent / subdir
     if not index.is_file():
-        return [], []
-    linked = set()
+        return [], [], []
+    linked: Counter[str] = Counter()
     for target in _INDEX_LINK.findall(memory_paths._read_text(index)):
         # 外部網址要在切成檔名之前排除,否則 scheme 已經被切掉認不出來
         if "://" in target or target.startswith("mailto:"):
             continue
         name = target.replace("\\", "/").split("/")[-1].split("#")[0]
         if name:
-            linked.add(name)
+            linked[name] += 1
     present = set()
     if root.is_dir():
         present = {
@@ -67,7 +70,98 @@ def index_drift(index: Path, subdir: str) -> tuple[list[str], list[str]]:
             # 衝突副本另外由開場提醒列出,等人合併後就會刪掉,不必進索引
             if item.is_file() and item.suffix == ".md" and not memory_paths.is_conflict_copy(item.name)
         }
-    return sorted(present - linked), sorted(linked - present)
+    duplicated = sorted(
+        name for name, count in linked.items()
+        if count > 1 and not memory_paths.is_conflict_copy(name)
+    )
+    return sorted(present - set(linked)), sorted(set(linked) - present), duplicated
+
+
+def _project_dirs() -> list[Path]:
+    projects = memory_paths.memory_dir() / memory_paths.PROJECTS_NAME
+    if not projects.is_dir() or projects.is_symlink() or is_reparse_point(projects):
+        return []
+    return sorted(
+        item for item in projects.iterdir()
+        if item.is_dir() and not item.is_symlink() and not is_reparse_point(item)
+    )
+
+
+def duplicated_index_lines() -> list[str]:
+    """Notes listed on more than one line of the global or a project index."""
+    root = memory_paths.memory_dir()
+    found = [
+        f"{memory_paths.TOPICS_NAME}/{name}"
+        for name in index_drift(memory_paths.index_path(), memory_paths.TOPICS_NAME)[2]
+    ]
+    for project in _project_dirs():
+        index = project / memory_paths.INDEX_NAME
+        if index.is_symlink() or is_reparse_point(index):
+            continue
+        prefix = project.relative_to(root).as_posix()
+        found += [
+            f"{prefix}/{memory_paths.TOPICS_NAME}/{name}"
+            for name in index_drift(index, memory_paths.TOPICS_NAME)[2]
+        ]
+    return found
+
+
+NOTE_SIZE_WARN_KB = 16
+
+
+def note_size_warn_kb() -> int:
+    """Topic notes above this many KB are listed by status; 0 turns it off."""
+    from .config import memory_setting
+
+    return memory_setting("memory_note_size_warn_kb", NOTE_SIZE_WARN_KB)
+
+
+def large_notes(limit_kb: int) -> list[tuple[str, int]]:
+    """Topic notes past the limit, with their size in bytes, largest first.
+
+    Only the notes a session reads through the index: the global and each
+    project's topics/, not journals or handoffs, and not what a split moved
+    into a subfolder such as topics/archive/.
+    """
+    if limit_kb <= 0:
+        return []
+    root = memory_paths.memory_dir()
+    folders = [root / memory_paths.TOPICS_NAME]
+    folders += [project / memory_paths.TOPICS_NAME for project in _project_dirs()]
+    found: list[tuple[str, int]] = []
+    for folder in folders:
+        if not folder.is_dir() or folder.is_symlink() or is_reparse_point(folder):
+            continue
+        for item in folder.iterdir():
+            if (
+                item.suffix != ".md" or item.is_symlink() or is_reparse_point(item)
+                or not item.is_file() or memory_paths.is_conflict_copy(item.name)
+            ):
+                continue
+            size = item.stat().st_size
+            if size > limit_kb * 1024:
+                found.append((item.relative_to(root).as_posix(), size))
+    return sorted(found, key=lambda pair: (-pair[1], pair[0]))
+
+
+def duplicate_project_keys() -> list[list[str]]:
+    """Project keys that may name one repository, grouped by repository name.
+
+    A key is owner--repo when it came from a remote and a bare folder name
+    otherwise. Two keys ending in the same repository name, at least one of
+    them with an owner, are likely one project filed twice: an origin that
+    was a path on one machine, or a folder keyed before it had a remote.
+    Names only; a fork and its upstream look the same, so this is reported
+    and never merged.
+    """
+    groups: dict[str, list[str]] = {}
+    for project in _project_dirs():
+        repo = project.name.rpartition("--")[2]
+        groups.setdefault(repo.casefold(), []).append(project.name)
+    return [
+        sorted(keys) for _, keys in sorted(groups.items())
+        if len(keys) > 1 and any("--" in key for key in keys)
+    ]
 
 
 def secret_notes() -> list[str]:
@@ -192,6 +286,15 @@ class MemoryStatus:
     secret_notes: list[str]
     # 同步時合併不了、等人併回原檔的筆記副本
     conflict_copies: list[str] = field(default_factory=list)
+    # 被兩行以上索引指到的筆記(全域與各專案的 MEMORY.md)
+    index_duplicated: list[str] = field(default_factory=list)
+    # repo 名稱相同、可能是同一個專案的幾個鍵
+    duplicate_keys: list[list[str]] = field(default_factory=list)
+    large_notes: list[tuple[str, int]] = field(default_factory=list)
+    # 這台的筆記大小門檻(KB);0 表示不檢查
+    note_size_limit_kb: int = NOTE_SIZE_WARN_KB
+    # memory_note_size_warn_kb 設錯時的訊息;設錯就不檢查,但要說出來
+    note_size_error: str = ""
 
     @property
     def enabled(self) -> bool:
@@ -205,7 +308,13 @@ def inspect(cwd: "Path | None" = None) -> MemoryStatus:
     root = memory_paths.project_root(cwd)
     config_state, config_value = memory_journal.journal_config_state()
     journal, journal_detail = memory_journal.journal_state(root)
-    unlisted, dangling = index_drift(memory_paths.index_path(), memory_paths.TOPICS_NAME)
+    unlisted, dangling, _ = index_drift(memory_paths.index_path(), memory_paths.TOPICS_NAME)
+    from .config import ConfigError
+
+    try:
+        limit, limit_error = note_size_warn_kb(), ""
+    except ConfigError as exc:
+        limit, limit_error = 0, str(exc)
     return MemoryStatus(
         directory=memory_paths.memory_dir(),
         index_exists=memory_paths.index_path().is_file(),
@@ -230,6 +339,11 @@ def inspect(cwd: "Path | None" = None) -> MemoryStatus:
         index_dangling=dangling,
         secret_notes=secret_notes(),
         conflict_copies=conflict_copies(memory_paths.memory_dir().parent),
+        index_duplicated=duplicated_index_lines(),
+        duplicate_keys=duplicate_project_keys(),
+        large_notes=large_notes(limit),
+        note_size_limit_kb=limit,
+        note_size_error=limit_error,
     )
 
 

@@ -238,6 +238,24 @@ function renderMemoryHealth(info: MemoryInfo): void {
       hint: "檔案已不在，連結留著只會浪費閱讀的人的時間。",
       paths: info.index_dangling ?? [],
     },
+    {
+      kind: "warn",
+      heading: "索引裡重複的筆記",
+      hint: "同一則筆記在索引裡不只一行，讀的人不知道哪句摘要才是新的。合併成一行、留較新的摘要。",
+      paths: info.index_duplicated ?? [],
+    },
+    {
+      kind: "warn",
+      heading: "過大的筆記",
+      hint: "拆成摘要加 topics/archive/ 裡的細節，索引只指向摘要。門檻是這台的 memory_note_size_warn_kb。",
+      paths: info.large_notes ?? [],
+    },
+    {
+      kind: "warn",
+      heading: "可能重複的專案鍵",
+      hint: "repo 名稱相同，依名稱判斷。確定是同一個專案，就在終端機執行 acg memory rekey <舊鍵> <新鍵> 先預覽再合併。",
+      paths: info.duplicate_keys ?? [],
+    },
   ];
   const groups = checks
     .filter((c) => c.paths.length > 0)

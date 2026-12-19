@@ -19,6 +19,8 @@ import tempfile
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
+from urllib.request import url2pathname
 
 from .links import _path_identity, _reparse_target, _try_create_junction
 from .paths import (
@@ -50,7 +52,8 @@ RULES_BLOCK = f"""{BLOCK_BEGIN}
 
 - 開始工作前先讀 `~/.claude/shared-memory/MEMORY.md`。目錄不存在就略過整節。
 - 判斷專案鍵值:執行 `git remote get-url origin`,取網址最後兩段 `owner/repo`
-  (去掉 `.git`),寫成 `owner--repo`。沒有遠端就用專案目錄名稱。
+  (去掉 `.git`),寫成 `owner--repo`。origin 是本機路徑時,到那個路徑再讀一次
+  它的 origin(只跟一層);還是沒有遠端網址,就用專案目錄名稱。
 - 若 `~/.claude/shared-memory/projects/<鍵值>/MEMORY.md` 存在也讀它,再依兩份
   索引按需讀取各自 `topics/` 裡的主題文件。
 - 換一台機器、換一個工具也成立的結論(專案的決定、陷阱、限制,使用者的
@@ -64,6 +67,8 @@ RULES_BLOCK = f"""{BLOCK_BEGIN}
   就寫全域層;分不清就問使用者。
 - 每則記錄寫結論、日期、適用範圍與來源。不寫憑證、聊天紀錄或暫時狀態,
   避免重複與未證實的猜測。
+- 單一主題筆記超過 16KB(`acg memory status` 會列出)就拆:原檔留摘要,細節
+  搬到 `topics/archive/` 底下並從摘要連過去,索引只指向摘要。
 - 專案層目錄不存在時自行建立 MEMORY.md。`acg memory path` 會印出兩層路徑。
 - 若 `~/.claude/shared-memory/projects/<鍵值>/journal/recent.md` 或專案目錄的
   `.remember/recent.md` 存在,讀它了解最近進度。那是 Claude 的工作日誌,唯讀。
@@ -136,6 +141,7 @@ def is_conflict_copy(name: str) -> bool:
 
 _REMOTE_TAIL = re.compile(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?/?$")
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
+_DRIVE_PATH = re.compile(r"^[A-Za-z]:[\\/]")
 
 
 def memory_dir() -> Path:
@@ -317,9 +323,40 @@ def _git_output(cwd: Path, *args: str) -> str:
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
+def local_remote_path(remote_url: str) -> "Path | None":
+    """The folder an origin points at when it is a path on this machine.
+
+    Cloned from another checkout, a repository's origin is that checkout's
+    path; its last two segments are a home directory and a folder name,
+    not an owner and a repository, and differ from machine to machine.
+    """
+    url = remote_url.strip()
+    if url.startswith("file://"):
+        return Path(url2pathname(unquote(urlsplit(url).path)))
+    if url.startswith("~"):
+        try:
+            return Path(url).expanduser()
+        except RuntimeError:
+            return Path(url)
+    if url.startswith("/") or _DRIVE_PATH.match(url):
+        return Path(url)
+    return None
+
+
 def project_key(cwd: "Path | None" = None) -> ProjectKey:
     here = Path.cwd() if cwd is None else cwd
     remote = _git_output(here, "remote", "get-url", "origin")
+    local = local_remote_path(remote) if remote else None
+    if local is not None:
+        # 本機路徑當 origin:往那個 repo 再問一次 origin,只跟一跳
+        upstream = _git_output(local, "remote", "get-url", "origin") if local.is_dir() else ""
+        if upstream and local_remote_path(upstream) is None:
+            key = parse_project_key(upstream)
+            if key:
+                return ProjectKey(key, True, "remote")
+        toplevel = _git_output(here, "rev-parse", "--show-toplevel")
+        name = Path(toplevel).name if toplevel else here.resolve().name
+        return ProjectKey(sanitize_key(name), False, "local-remote")
     if remote:
         key = parse_project_key(remote)
         if key:

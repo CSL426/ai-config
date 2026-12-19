@@ -53,6 +53,23 @@ test("索引漂移的兩種狀況分開列出", async ({ page }) => {
   await expect(health.locator("[data-kind=warn]")).toHaveCount(2);
 });
 
+test("重複索引、過大筆記與可能重複的專案鍵都列出", async ({ page }) => {
+  await boot(page);
+  await openMemory(page, {
+    ...base,
+    index_duplicated: ["topics/user-voice.md"],
+    large_notes: ["topics/source-evaluation.md（31 KB）"],
+    duplicate_keys: ["human--ai-config ↔ o--ai-config"],
+  });
+
+  const health = page.locator("#memory-health");
+  await expect(health).toContainText("索引裡重複的筆記（1）");
+  await expect(health).toContainText("過大的筆記（1）");
+  await expect(health).toContainText("可能重複的專案鍵（1）");
+  await expect(health).toContainText("human--ai-config ↔ o--ai-config");
+  await expect(health.locator("[data-kind=warn]")).toHaveCount(3);
+});
+
 test("舊版後端沒有這些欄位時不會讓整頁停擺", async ({ page }) => {
   const { index_unlisted, index_dangling, secret_notes, ...legacy } = base;
   await boot(page);
