@@ -5,13 +5,13 @@ from pathlib import Path
 from .. import memory_index
 from ..console import HELP_FLAGS, log_error, log_info, log_success, log_warn
 from ..paths import ENTRYPOINT
-from . import memory_handoff, memory_lifecycle, memory_prune
+from . import memory_handoff, memory_lifecycle, memory_prune, memory_rekey
 
 USAGE = (
     f"Usage: {ENTRYPOINT} memory "
     "<status|enable [codex|agy]|disable [codex|agy]|"
     "adopt [路徑|all|--scan [目錄]]|release [路徑]|path|push|"
-    "handoff|autopush|prune>"
+    "handoff|autopush|prune|rekey>"
 )
 
 
@@ -123,6 +123,8 @@ def _run_memory(args: list[str]) -> int:
         return memory_handoff._handoff(rest)
     if command == "prune":
         return memory_prune.run_prune(rest)
+    if command == "rekey":
+        return memory_rekey.run_rekey(rest)
     log_error(USAGE)
     return 1
 

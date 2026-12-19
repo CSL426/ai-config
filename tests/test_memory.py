@@ -45,6 +45,97 @@ def test_project_key_falls_back_to_directory_name(tmp_path: Path) -> None:
     assert key.stable is False
 
 
+def _repo(path: Path, origin: "str | None" = None) -> Path:
+    path.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(path)], check=True, capture_output=True)
+    if origin is not None:
+        subprocess.run(
+            ["git", "-C", str(path), "remote", "add", "origin", origin],
+            check=True, capture_output=True,
+        )
+    return path
+
+
+@pytest.mark.parametrize(
+    ("url", "remote"),
+    [
+        ("https://github.com/owner/repo.git", "owner--repo"),
+        ("git@github.com:owner/repo.git", "owner--repo"),
+    ],
+)
+def test_a_host_remote_keys_the_project_as_before(tmp_path: Path, url: str, remote: str) -> None:
+    key = memory_paths.project_key(_repo(tmp_path / "work", url))
+    assert (key.key, key.stable, key.source) == (remote, True, "remote")
+
+
+@pytest.mark.parametrize("form", ["path", "file-url"])
+def test_a_local_path_origin_follows_to_its_host_remote(tmp_path: Path, form: str) -> None:
+    """2026-12-19: a clone of /home/<user>/ai-config was keyed <user>--ai-config."""
+    upstream = _repo(tmp_path / "home" / "someone" / "ai-config", "https://github.com/owner/ai-config.git")
+    origin = str(upstream) if form == "path" else upstream.resolve().as_uri()
+    clone = _repo(tmp_path / "work" / "ai-config", origin)
+
+    key = memory_paths.project_key(clone)
+
+    assert (key.key, key.stable, key.source) == ("owner--ai-config", True, "remote")
+
+
+def test_a_local_path_origin_without_a_remote_is_not_stable(tmp_path: Path) -> None:
+    upstream = _repo(tmp_path / "home" / "someone" / "tool")
+    clone = _repo(tmp_path / "work" / "my tool", str(upstream))
+
+    key = memory_paths.project_key(clone)
+
+    assert (key.key, key.stable, key.source) == ("my-tool", False, "local-remote")
+
+
+def test_a_local_path_origin_is_followed_only_one_hop(tmp_path: Path) -> None:
+    first = _repo(tmp_path / "first", "https://github.com/owner/tool.git")
+    second = _repo(tmp_path / "second", str(first))
+    clone = _repo(tmp_path / "clone", str(second))
+
+    key = memory_paths.project_key(clone)
+
+    assert (key.stable, key.source) == (False, "local-remote")
+    assert key.key == "clone"
+
+
+def test_a_local_path_origin_that_is_gone_is_not_stable(tmp_path: Path) -> None:
+    clone = _repo(tmp_path / "clone", str(tmp_path / "removed" / "tool"))
+
+    key = memory_paths.project_key(clone)
+
+    assert (key.key, key.stable, key.source) == ("clone", False, "local-remote")
+
+
+def test_a_home_relative_origin_is_a_local_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    _repo(tmp_path / "src" / "tool", "https://github.com/owner/tool.git")
+    clone = _repo(tmp_path / "work" / "tool", "~/src/tool")
+
+    key = memory_paths.project_key(clone)
+
+    assert (key.key, key.stable) == ("owner--tool", True)
+
+
+@pytest.mark.parametrize(
+    ("url", "local"),
+    [
+        ("/srv/git/team/tool.git", True),
+        ("~/src/tool", True),
+        ("file:///srv/git/tool.git", True),
+        ("C:\\Users\\me\\tool", True),
+        ("D:/work/tool", True),
+        ("https://github.com/owner/repo.git", False),
+        ("git@github.com:owner/repo.git", False),
+        ("ssh://git@code-host/team/sample.git", False),
+    ],
+)
+def test_which_origins_are_local_paths(url: str, local: bool) -> None:
+    assert (memory_paths.local_remote_path(url) is not None) is local
+
+
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],

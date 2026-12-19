@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import memory_paths
@@ -579,6 +580,132 @@ def adopt_journal(root: Path, *, old_journals: bool = True) -> list[str]:
     return lines
 
 
+@dataclass
+class KeyMerge:
+    """What merging one project key's folder into another would do."""
+
+    old: Path
+    new: Path
+    # journal/ 裡每一項:(原檔, 搬到哪);撞名的照日誌規則改名,兩份都留
+    journal: list[tuple[Path, Path]] = field(default_factory=list)
+    # 新鍵沒有同名的檔或資料夾,整個搬過去
+    moves: list[tuple[Path, Path]] = field(default_factory=list)
+    # 新鍵已有同名檔:留在舊鍵,等人合併
+    kept: list[Path] = field(default_factory=list)
+
+    @property
+    def new_exists(self) -> bool:
+        return self.new.is_dir()
+
+
+def _key_folder(key: str) -> Path:
+    if not key or memory_paths.sanitize_key(key) != key:
+        raise ValueError(f"不是專案鍵:{key}")
+    return memory_paths.memory_dir() / memory_paths.PROJECTS_NAME / key
+
+
+def _plan_tree(source: Path, destination: Path, plan: KeyMerge) -> None:
+    for entry in sorted(source.iterdir()):
+        memory_paths.assert_plain_path(entry)
+        target = destination / entry.name
+        if source == plan.old and entry.name == memory_paths.JOURNAL_DIR_NAME and entry.is_dir():
+            _check_journal_tree(entry)
+            _check_journal_tree(target)
+            for item in sorted(entry.iterdir()):
+                if item.name in (".gitignore", MIGRATED_NOTE):
+                    continue
+                held = target / item.name
+                plan.journal.append((item, journal_destination(
+                    target, item, plan.old.name, held if held.exists() else None,
+                )))
+            continue
+        memory_paths.assert_plain_path(target)
+        if not (target.exists() or target.is_symlink()):
+            if entry.is_dir():
+                _check_journal_tree(entry)
+            plan.moves.append((entry, target))
+        elif entry.is_dir() and target.is_dir():
+            _plan_tree(entry, target, plan)
+        else:
+            plan.kept.append(entry)
+
+
+def plan_key_merge(old_key: str, new_key: str) -> KeyMerge:
+    """Refuse links and odd names before anything moves; touch nothing."""
+    old, new = _key_folder(old_key), _key_folder(new_key)
+    memory_paths.assert_plain_path(old.parent, directory=True)
+    memory_paths.assert_plain_path(old, directory=True)
+    memory_paths.assert_plain_path(new, directory=True)
+    if not old.is_dir():
+        raise RuntimeError(f"projects/ 底下沒有 {old_key} 這個專案鍵")
+    if old_key == new_key or (new.exists() and _path_identity(old, new)):
+        raise RuntimeError("新舊專案鍵是同一個資料夾")
+    plan = KeyMerge(old, new)
+    _plan_tree(old, new, plan)
+    return plan
+
+
+def _prune_empty(folder: Path) -> None:
+    """Remove the folders a merge emptied, deepest first; rmdir leaves any with files."""
+    for item in sorted(folder.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+        if item.is_dir() and not item.is_symlink() and not is_reparse_point(item):
+            with contextlib.suppress(OSError):
+                item.rmdir()
+    with contextlib.suppress(OSError):
+        folder.rmdir()
+
+
+def merge_project_keys(old_key: str, new_key: str, *, create: bool = False) -> list[str]:
+    """Fold projects/<old_key>/ into projects/<new_key>/; return what happened.
+
+    Only the two folders under projects/ change: no project's .remember link
+    is touched, nothing is committed. Journal entries that clash are kept
+    side by side the way every journal move keeps them; any other file the
+    new key already has stays under the old key for a person to merge, since
+    notes are written by hand. A move that fails is undone.
+    """
+    plan = plan_key_merge(old_key, new_key)
+    if not plan.new_exists and not create:
+        raise RuntimeError(f"projects/ 底下沒有 {new_key} 這個專案鍵(要新建就加 --create)")
+    plan.new.mkdir(exist_ok=True)
+    records: list[tuple[Path, Path, str]] = []
+    lines: list[str] = []
+    try:
+        old_journal = plan.old / memory_paths.JOURNAL_DIR_NAME
+        if old_journal.is_dir():
+            target = plan.new / memory_paths.JOURNAL_DIR_NAME
+            moved = _move_contents(old_journal, target, moves=records)
+            lines.append(f"從舊鍵值 {old_key} 搬入 {moved} 項日誌")
+            ignore = target / ".gitignore"
+            if not ignore.exists():
+                memory_paths._write_text_atomic(ignore, JOURNAL_GITIGNORE)
+            for name in (".gitignore", MIGRATED_NOTE):
+                (old_journal / name).unlink(missing_ok=True)
+        for source, destination in plan.moves:
+            memory_paths.assert_plain_path(source)
+            memory_paths.assert_plain_path(destination)
+            if destination.exists() or destination.is_symlink():
+                plan.kept.append(source)
+                continue
+            records.append((source, destination, _journal_fingerprint(source)))
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source), str(destination))
+        if plan.moves:
+            lines.append(f"從舊鍵值 {old_key} 搬入 {len(plan.moves)} 項筆記")
+    except (OSError, RuntimeError) as exc:
+        errors = _restore_journal_moves(records)
+        if errors:
+            raise JournalRecoveryError("專案鍵合併失敗;" + ";".join(errors)) from exc
+        raise
+    lines.extend(
+        f"舊鍵值還留有 {source.relative_to(plan.old).as_posix()}"
+        f"(新位置已有同名),請手動合併:{source}"
+        for source in plan.kept
+    )
+    _prune_empty(plan.old)
+    return lines
+
+
 def rekey_journal(root: Path, old: Path, target: Path) -> list[str]:
     """Move a journal filed under the project's old key to its current one.
 
@@ -589,25 +716,8 @@ def rekey_journal(root: Path, old: Path, target: Path) -> list[str]:
     _check_journal_tree(target)
     lines: list[str] = []
     if old.is_dir():
-        _check_journal_tree(old)
-        moved = _move_contents(old, target)
-        lines.append(f"從舊鍵值 {old.parent.name} 搬入 {moved} 項日誌")
-        leftover = [p for p in old.iterdir() if p.name not in (".gitignore", MIGRATED_NOTE)]
-        if not leftover:
-            for name in (".gitignore", MIGRATED_NOTE):
-                (old / name).unlink(missing_ok=True)
-            old.rmdir()
-        # 專案層的其他筆記(MEMORY.md、topics/)跟著搬;新位置已有同名的就留著讓人合併
-        project_old = old.parent
-        for child in sorted(project_old.iterdir()):
-            memory_paths.assert_plain_path(child)
-            destination = target.parent / child.name
-            if destination.exists() or destination.is_symlink():
-                lines.append(f"舊鍵值還留有 {child.name}(新位置已有同名),請手動合併:{child}")
-                continue
-            shutil.move(str(child), str(destination))
-        with contextlib.suppress(OSError):
-            project_old.rmdir()
+        # 日誌與專案層筆記(MEMORY.md、topics/)都由 merge_project_keys 搬;同名的留著讓人合併
+        lines.extend(merge_project_keys(old.parent.name, target.parent.name, create=True))
     else:
         target.mkdir(parents=True, exist_ok=True)
     target_ignore = target / ".gitignore"

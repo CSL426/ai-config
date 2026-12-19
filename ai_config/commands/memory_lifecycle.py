@@ -60,6 +60,15 @@ def _status() -> int:
         for name in state.index_dangling:
             print(f"  {memory_paths.TOPICS_NAME}/{name}")
 
+    if state.index_duplicated:
+        log_warn(
+            f"有 {len(state.index_duplicated)} 則筆記在索引裡不只一行;"
+            "合併成一行、留較新的摘要(索引是手寫的,acg 不改):"
+        )
+        for name in state.index_duplicated:
+            print(f"  {name}")
+    _report_large_notes(state)
+
     if state.conflict_copies:
         log_warn(
             f"有 {len(state.conflict_copies)} 份同步時無法自動合併的筆記衝突副本,"
@@ -90,12 +99,25 @@ def _status() -> int:
         log_success("記憶已全部保存")
 
     key = state.project
-    scope = "跨機器穩定" if key.stable else "只在這台有效,專案沒有 git 遠端"
+    if key.stable:
+        scope = "跨機器穩定"
+    elif key.source == "local-remote":
+        scope = "跨機器一致性未保證:origin 是本機路徑,那裡也沒有遠端網址"
+    else:
+        scope = "只在這台有效,專案沒有 git 遠端"
     log_info(f"目前專案鍵值:{key.key}({scope})")
     if state.project_exists:
         log_info(f"專案記憶:{tilde(state.project_dir)}")
     else:
         log_info("專案記憶尚未建立,AI 第一次「記住」專案內容時會自己建")
+
+    if state.duplicate_keys:
+        log_warn(
+            "可能重複的專案鍵(repo 名稱相同,依名稱判斷,只回報不合併;"
+            f"確定是同一個專案就用 {ENTRYPOINT} memory rekey <舊鍵> <新鍵> 合併):"
+        )
+        for keys in state.duplicate_keys:
+            print(f"  {' ↔ '.join(keys)}")
 
     _report_retention()
     _report_hosts()
@@ -135,6 +157,20 @@ def _report_unadopted() -> None:
             f"另有 {len(old)} 個專案只剩舊時代的 .remember;排程不會搬,"
             f"要同步就手動 {ENTRYPOINT} memory adopt <路徑>,不要就刪掉"
         )
+
+
+def _report_large_notes(state: memory_index.MemoryStatus) -> None:
+    if state.note_size_error:
+        log_error(state.note_size_error)
+        return
+    if not state.large_notes:
+        return
+    log_warn(
+        f"有 {len(state.large_notes)} 則筆記超過 {state.note_size_limit_kb} KB"
+        "(memory_note_size_warn_kb);拆成摘要加 topics/archive/ 裡的細節,索引只指向摘要:"
+    )
+    for name, size in state.large_notes:
+        print(f"  {name}  {size / 1024:.0f} KB")
 
 
 def _report_journal(state: str, detail: str) -> None:

@@ -75,6 +75,12 @@ export interface MemoryInfo extends RunResult {
   secret_notes: string[];
   /** 同步時合併不了、另存在原檔旁邊的筆記副本(memory/… 路徑)。舊版後端沒有這欄。 */
   conflict_copies?: string[];
+  /** 全域或專案索引裡被兩行以上指到的筆記。舊版後端沒有這欄。 */
+  index_duplicated?: string[];
+  /** 超過 memory_note_size_warn_kb 的筆記,含大小。舊版後端沒有這欄。 */
+  large_notes?: string[];
+  /** repo 名稱相同、可能是同一個專案的鍵,以「 ↔ 」連起來。舊版後端沒有這欄。 */
+  duplicate_keys?: string[];
   autopush: {
     installed: boolean; last_push: string; reason: string;
     /** 每晚排程在不在;自動上傳關了、只開自動更新時也是 true。 */

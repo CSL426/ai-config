@@ -447,7 +447,7 @@ def test_a_conflict_copy_is_neither_a_live_handoff_nor_index_drift(machines, tmp
     (mine / "memory/MEMORY.md").write_text("- [a](topics/a.md) — a\n", encoding="utf-8")
     (mine / "memory/topics/a.conflict-gpu-20261211.md").write_text("b\n", encoding="utf-8")
 
-    assert index_drift(mine / "memory/MEMORY.md", "topics") == (["source-evaluation.md"], [])
+    assert index_drift(mine / "memory/MEMORY.md", "topics") == (["source-evaluation.md"], [], [])
     assert note_merge.is_conflict_copy("line.conflict-gpu-20261211-2.md")
     assert not note_merge.is_conflict_copy("conflict-notes.md")
 

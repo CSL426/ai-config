@@ -77,9 +77,15 @@ Google Drive provider 傳送 Git bundle，包含已提交歷史；未提交內�
 專案鍵值由 `origin` 最後兩段 `owner/repo` 去掉 `.git` 並依程式規則
 正規化為 `<owner>--<repo>`。同一遠端的不同 checkout 共用專案記憶。
 沒有遠端時退回目錄名稱，顯示「依本機目錄名稱，跨機器一致性未保證」。
+`origin` 是本機路徑（開頭是 `/`、`~`、`file://` 或 Windows 磁碟代號）時，
+最後兩段只是家目錄和資料夾名稱，所以往那個 repo 再讀一次它的 `origin`，
+最多一跳：讀到有主機的網址就用它算鍵值；讀不到就退回目錄名稱，
+`acg memory status` 顯示「跨機器一致性未保證」。
 這不是全球唯一識別碼；不同 Git host 或巢狀 namespace 可能碰撞，
 不得宣稱同名一定是同一專案。GUI 在日誌搬移前顯示鍵值與目的地，
-若使用者發現碰撞應停止操作；自動偵測碰撞與鍵值遷移另案處理。
+若使用者發現碰撞應停止操作。`acg memory status` 依名稱列出「可能重複的專案鍵」
+（repo 段相同、其中至少一個帶 owner），只回報；確定是同一個專案時用
+`acg memory rekey` 合併。
 
 專案裡的 `.remember/` 是給人看的入口：adopt 之後它是指向共用日誌的
 連結，release 之後指向本機日誌，兩者都是同一份資料。這條連結寫進專案
@@ -91,7 +97,7 @@ Google Drive provider 傳送 Git bundle，包含已提交歷史；未提交內�
 
 | 指令 | 行為 |
 | --- | --- |
-| `acg memory status` | 唯讀顯示入口、連結、Git 變更與目前專案日誌狀態 |
+| `acg memory status` | 唯讀顯示入口、連結、Git 變更與目前專案日誌狀態；列出索引漂移（沒進索引、指向不存在、同一則被兩行以上指到）、超過大小門檻的筆記與可能重複的專案鍵 |
 | `acg memory path [--global\|--project]` | 印出全域或目前專案路徑；不建立目錄 |
 | `acg memory enable` | 預檢、備份、建立索引與連結、安裝規則；有 remember 時處理其日誌設定 |
 | `acg memory disable` | 移除 acg 管理的入口與日誌設定，保留記憶和既有日誌內容 |
@@ -101,7 +107,9 @@ Google Drive provider 傳送 Git bundle，包含已提交歷史；未提交內�
 | `acg pull` | 更新整個資料 repository；設定／skills 尚須 apply，記憶直接生效 |
 | `acg memory prune [--yes] [--include-untracked] [--project <key>\|--all]` | 列出超過保留期的 remember 日誌（`projects/*/journal/today-<日期>.done.md`）與 `handoff/archive/` 裡已結束的交接；`--yes` 才刪，且只刪 Git HEAD 有、工作區沒改過的檔；`--include-untracked` 連 Git 沒有的一起刪；`--project` 只看一個專案的日誌；不自動提交 |
 
-上述 enable／disable／adopt／release／prune 不自動提交或推送。
+| `acg memory rekey <舊鍵> <新鍵> [--yes] [--create]` | 把 `projects/<舊鍵>/` 併進 `projects/<新鍵>/`：日誌撞名兩份都留，其他同名檔留在舊鍵等人合併；預設乾跑，`--yes` 才搬；新鍵不存在時拒絕，除非加 `--create`；路徑有連結就拒絕；不動任何專案的 `.remember` 連結；不自動提交 |
+
+上述 enable／disable／adopt／release／prune／rekey 的刪除與搬移都不自動提交或推送。
 
 remember 的日誌由外掛寫，acg 不改內容；滾進 `recent.md`／`archive.md` 後改名的
 `today-<日期>.done.md` 放滿 `memory_journal_keep_days`（預設 45 天，0 表示不清）
@@ -111,6 +119,11 @@ remember 的日誌由外掛寫，acg 不改內容；滾進 `recent.md`／`archiv
 本機未 adopt 的 `memory/journal/` 也不掃。日誌目錄或專案目錄是連結時跳過並回報。
 `acg memory status` 列出過期日誌數，超過 `memory_journal_prune_hint`（預設 100）
 就提示跑 prune。
+
+索引 `MEMORY.md` 是手寫的，摘要無法重建，所以 status 對全域與每個專案的索引只回報：
+沒進索引的筆記、指向不存在檔案的行，以及被兩行以上指到的筆記（外部網址與衝突副本不算）。
+`topics/` 與各專案 `topics/` 第一層的筆記超過 `memory_note_size_warn_kb`（預設 16，0 表示不檢查）
+也會列出；規則要求把它拆成摘要加 `topics/archive/` 底下的細節，索引只指向摘要。
 
 交接（`handoff/`）結案或被接走滿 `memory_handoff_done_grace_hours`（預設 1 小時）
 就在下一次 `handoff list` 移進 `handoff/archive/`；沒結案的線閒置滿
