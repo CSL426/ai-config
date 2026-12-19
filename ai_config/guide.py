@@ -695,13 +695,20 @@ may have shipped elsewhere. A finished thread (closed with `done`, or
 picked up, which closes it) moves to `handoff/archive/` the next time the
 list runs once it has been finished for an hour; an open thread moves
 after a month untouched. The record is kept, and claiming an archived
-thread again says who took it. `{entrypoint} memory prune` lists archived
-threads older than 120 days and deletes them only with `--yes`: only
-finished ones, and only those Git has committed unchanged
-(`--include-untracked` also deletes the rest). It never commits; review
-and save the deletion with `memory push`. Flat config.json keys, each a
-non-negative integer set per machine (a bad value is an error, not the
-default): `memory_handoff_done_grace_hours` (1; 0 archives at once),
+thread again says who took it. `{entrypoint} memory prune` lists remember's
+finished journals (`projects/<key>/journal/today-<date>.done.md`) older
+than 45 days by the date in the name, keeping each project's newest 10
+whatever their age, and archived threads older than 120 days (finished
+ones only); it deletes only with `--yes`, and only files Git has committed
+unchanged (`--include-untracked` also deletes the rest). `--project <key>`
+limits it to one project's journals. Unfinished `today-*.md`, `recent.md`,
+`archive.md` and this machine's own `memory/journal/` are never touched.
+It never commits; review and save the deletion with `memory push`. Flat
+config.json keys, each a non-negative integer set per machine (a bad value
+is an error, not the default): `memory_journal_keep_days` (45; 0 never
+prunes journals), `memory_journal_keep_min` (10),
+`memory_journal_prune_hint` (100; status suggests a prune past it),
+`memory_handoff_done_grace_hours` (1; 0 archives at once),
 `memory_handoff_stale_archive_days` (30; 0 never archives open threads),
 `memory_handoff_archive_keep_days` (120; 0 never prunes); `memory status`
 and `memory prune` print this machine's values. The plugin's `/acg handoff` and `/acg pickup` carry the

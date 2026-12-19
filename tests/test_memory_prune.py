@@ -290,8 +290,12 @@ def test_deleting_does_not_commit(notebook: Path, capsys: pytest.CaptureFixture[
     assert after == head
 
 
-def test_an_unknown_flag_is_refused(notebook: Path) -> None:
-    assert _prune("--all") == 1
+@pytest.mark.parametrize("flags", [
+    ("--bogus",), ("--project",), ("--project", "--yes"), ("--project", "a", "--all"),
+    ("--project", "a", "--project", "b"),
+])
+def test_a_wrong_command_line_is_refused(notebook: Path, flags: "tuple[str, ...]") -> None:
+    assert _prune(*flags) == 1
 
 
 def test_help_prints_the_usage(notebook: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -417,3 +421,342 @@ def test_status_reports_this_machines_periods(
     assert "結案滿 1 小時封存" in out
     assert "7 天沒動也封存" in out
     assert "封存區永不清" in out
+
+
+# ─── 日誌:projects/<key>/journal/today-<日期>.done.md ───────────────────────
+
+_TODAY = datetime(2026, 12, 19, tzinfo=UTC).date()
+
+
+def _dir_link(link: Path, target: Path) -> None:
+    """A directory link the way each platform makes one: a Junction on Windows."""
+    try:
+        if os.name == "nt":
+            import _winapi
+
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("this platform cannot create a directory link here")
+
+
+def _journal(notebook: Path, key: str, name: str, body: str = "日誌") -> Path:
+    path = notebook / "projects" / key / "journal" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def _done(notebook: Path, key: str, days_ago: int) -> Path:
+    day = _TODAY - timedelta(days=days_ago)
+    return _journal(notebook, key, f"today-{day.isoformat()}.done.md")
+
+
+def _plan(**kwargs: object) -> memory_prune.JournalPlan:
+    kwargs.setdefault("today", _TODAY)
+    return memory_prune.plan_journals(**kwargs)  # type: ignore[arg-type]
+
+
+def test_a_journal_preview_deletes_nothing(notebook: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    olds = [_done(notebook, "o--r", 60 + n) for n in range(12)]
+    _commit(notebook)
+
+    assert _prune() == 0
+
+    out = capsys.readouterr().out
+    assert all(path.is_file() for path in olds)
+    assert "會刪 2 個日誌" in out
+    assert "o--r  2 個" in out
+    assert "這台機器保留 45 天(memory_journal_keep_days)" in out
+    assert "加 --yes 才刪" in out
+
+
+def test_yes_deletes_only_expired_finished_journals(
+    notebook: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    olds = [_done(notebook, "o--r", 50 + n) for n in range(3)]
+    news = [_done(notebook, "o--r", n) for n in range(10)]
+    _commit(notebook)
+
+    assert _prune("--yes") == 0
+
+    assert not any(path.exists() for path in olds)
+    assert all(path.is_file() for path in news)
+    assert "已刪 3 檔" in capsys.readouterr().out
+
+
+def test_age_comes_from_the_name_not_the_mtime(notebook: Path) -> None:
+    """A fresh clone stamps every file with today; the name still says how old it is."""
+    olds = [_done(notebook, "o--r", 100 + n) for n in range(3)]
+    for n in range(10):
+        _done(notebook, "o--r", n)
+    for path in olds:
+        os.utime(path, None)
+    _commit(notebook)
+
+    assert sorted(_plan().delete) == sorted(olds)
+
+
+def test_the_cutoff_is_today_minus_the_keep_days(notebook: Path) -> None:
+    for n in range(10):
+        _done(notebook, "o--r", n)
+    edge = _done(notebook, "o--r", 45)
+    over = _done(notebook, "o--r", 46)
+    _commit(notebook)
+
+    assert _plan().delete == [over]
+    assert edge.is_file()
+
+
+def test_only_finished_journal_names_are_ever_touched(notebook: Path) -> None:
+    for n in range(10):
+        _done(notebook, "o--r", n)
+    kept = [
+        _journal(notebook, "o--r", "today-2020-01-01.md"),
+        _journal(notebook, "o--r", "recent.md"),
+        _journal(notebook, "o--r", "archive.md"),
+        _journal(notebook, "o--r", ".gitignore"),
+        _journal(notebook, "o--r", "today-2020-01-01.done.md.from-journal"),
+        _journal(notebook, "o--r", "today-2020-01-01.done.conflict-host-20201231.md"),
+        _journal(notebook, "o--r", "today-2020-02-30.done.md"),
+        _journal(notebook, "o--r", "notes-2020-01-01.done.md"),
+    ]
+    old = _done(notebook, "o--r", 400)
+    _commit(notebook)
+
+    assert _prune("--yes") == 0
+
+    assert not old.exists()
+    assert all(path.exists() for path in kept)
+
+
+def test_each_project_keeps_its_newest_few(notebook: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A project that went quiet still has its last ten days of work."""
+    olds = [_done(notebook, "quiet--r", 200 + n) for n in range(3)]
+    _commit(notebook)
+
+    plan = _plan()
+
+    assert plan.delete == []
+    assert sorted(plan.projects[0].kept_for_min) == sorted(olds)
+    assert _prune("--yes") == 0
+    assert all(path.is_file() for path in olds)
+    assert "最新的 10 個裡,留著" in capsys.readouterr().out
+
+
+def test_the_minimum_counts_the_newest_by_date(notebook: Path) -> None:
+    dates = [60, 61, 62, 63, 64]
+    paths = {n: _done(notebook, "o--r", n) for n in dates}
+    _commit(notebook)
+
+    plan = _plan(keep_min=2)
+
+    assert sorted(plan.delete) == sorted(paths[n] for n in (62, 63, 64))
+
+
+def test_zero_keep_days_never_prunes_journals(
+    notebook: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    (tmp_path / "config.json").write_text(json.dumps({"memory_journal_keep_days": 0}), encoding="utf-8")
+    olds = [_done(notebook, "o--r", 300 + n) for n in range(15)]
+    _commit(notebook)
+
+    assert _prune("--yes") == 0
+
+    assert all(path.is_file() for path in olds)
+    assert "memory_journal_keep_days 是 0,日誌不清" in capsys.readouterr().out
+
+
+def test_journal_settings_come_from_the_config(notebook: Path, tmp_path: Path) -> None:
+    (tmp_path / "config.json").write_text(
+        json.dumps({"memory_journal_keep_days": 5, "memory_journal_keep_min": 1}), encoding="utf-8",
+    )
+    newest = _done(notebook, "o--r", 1)
+    week = _done(notebook, "o--r", 7)
+    _commit(notebook)
+
+    plan = _plan()
+
+    assert plan.delete == [week]
+    assert newest.is_file()
+
+
+def test_a_linked_journal_directory_is_skipped_and_reported(
+    notebook: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    for n in range(15):
+        day = (_TODAY - timedelta(days=100 + n)).isoformat()
+        (elsewhere / f"today-{day}.done.md").write_text("x", encoding="utf-8")
+    (notebook / "projects" / "linked--r").mkdir(parents=True)
+    _dir_link(notebook / "projects" / "linked--r" / "journal", elsewhere)
+
+    plan = _plan()
+
+    assert plan.delete == []
+    assert [path.name for path, _ in plan.refused] == ["journal"]
+    assert _prune("--yes", "--include-untracked") == 0
+    assert len(list(elsewhere.iterdir())) == 15
+    assert "跳過" in capsys.readouterr().out
+
+
+def test_a_linked_project_directory_is_skipped(notebook: Path, tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere-project"
+    (elsewhere / "journal").mkdir(parents=True)
+    for n in range(15):
+        (elsewhere / "journal" / f"today-{(_TODAY - timedelta(days=100 + n)).isoformat()}.done.md").write_text(
+            "x", encoding="utf-8",
+        )
+    (notebook / "projects").mkdir(parents=True, exist_ok=True)
+    _dir_link(notebook / "projects" / "linked--r", elsewhere)
+
+    plan = _plan(include_untracked=True)
+
+    assert plan.delete == []
+    assert [path.name for path, _ in plan.refused] == ["linked--r"]
+
+
+def test_a_linked_journal_file_is_skipped(notebook: Path, tmp_path: Path) -> None:
+    for n in range(10):
+        _done(notebook, "o--r", n)
+    target = tmp_path / "outside.md"
+    target.write_text("x", encoding="utf-8")
+    link = notebook / "projects" / "o--r" / "journal" / f"today-{(_TODAY - timedelta(days=90)).isoformat()}.done.md"
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("this platform cannot create a symlink here")
+
+    plan = _plan(include_untracked=True)
+
+    assert link not in plan.delete
+    assert plan.projects[0].refused[0][0] == link
+    assert target.is_file()
+
+
+def test_the_machines_own_journal_links_are_never_reached(notebook: Path) -> None:
+    """memory/journal/ holds this machine's unadopted journals; prune only reads projects/."""
+    local = notebook / "journal" / "some-project"
+    local.mkdir(parents=True)
+    old = local / "today-2020-01-01.done.md"
+    old.write_text("x", encoding="utf-8")
+    for n in range(12):
+        (local / f"today-2020-02-{n + 1:02d}.done.md").write_text("x", encoding="utf-8")
+    _commit(notebook)
+
+    assert _prune("--yes", "--include-untracked") == 0
+
+    assert old.is_file()
+
+
+def test_journals_git_lacks_are_kept_unless_asked(
+    notebook: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    for n in range(10):
+        _done(notebook, "o--r", n)
+    _commit(notebook)
+    untracked = _done(notebook, "o--r", 80)
+
+    assert _prune("--yes") == 0
+
+    assert untracked.is_file()
+    assert "Git 裡沒有這一版" in capsys.readouterr().out
+    assert _prune("--yes", "--include-untracked") == 0
+    assert not untracked.exists()
+
+
+def test_project_narrows_the_run_to_one_key(
+    notebook: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    mine = [_done(notebook, "a--r", 60 + n) for n in range(12)]
+    theirs = [_done(notebook, "b--r", 60 + n) for n in range(12)]
+    archived = _archived("很舊.md", "done", 999)
+    _commit(notebook)
+
+    assert _prune("--yes", "--project", "a--r") == 0
+
+    assert sum(path.exists() for path in mine) == 10
+    assert all(path.is_file() for path in theirs)
+    assert archived.is_file()
+    assert "handoff/archive/ 不在這次範圍" in capsys.readouterr().out
+
+
+def test_an_unknown_project_is_refused(notebook: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _done(notebook, "a--r", 60)
+
+    assert _prune("--project", "nope--r") == 1
+    assert "nope--r" in capsys.readouterr().err
+
+
+def test_all_is_the_default(notebook: Path) -> None:
+    olds = [_done(notebook, key, 60 + n) for key in ("a--r", "b--r") for n in range(11)]
+    _commit(notebook)
+
+    assert _prune("--all", "--yes") == 0
+
+    assert sum(not path.exists() for path in olds) == 2
+
+
+def test_a_journal_rewritten_after_the_preview_is_kept(notebook: Path) -> None:
+    for n in range(10):
+        _done(notebook, "o--r", n)
+    old = _done(notebook, "o--r", 90)
+    _commit(notebook)
+    plan = _plan()
+    old.write_text("改過了", encoding="utf-8")
+
+    result = memory_prune.apply_journals(plan)
+
+    assert old.is_file()
+    assert result.failed and result.failed[0][0] == old
+
+
+def test_prune_never_commits_journal_deletions(notebook: Path) -> None:
+    olds = [_done(notebook, "o--r", 60 + n) for n in range(12)]
+    _commit(notebook)
+    head = subprocess.run(
+        ["git", "-C", str(notebook.parent), "rev-parse", "HEAD"],
+        capture_output=True, check=True, env=_GIT_ENV,
+    ).stdout
+
+    assert _prune("--yes") == 0
+
+    assert sum(not path.exists() for path in olds) == 2
+    after = subprocess.run(
+        ["git", "-C", str(notebook.parent), "rev-parse", "HEAD"],
+        capture_output=True, check=True, env=_GIT_ENV,
+    ).stdout
+    assert after == head
+
+
+def test_status_counts_expired_journals_and_hints_past_the_threshold(
+    notebook: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ai_config.commands import memory_lifecycle
+
+    (tmp_path / "config.json").write_text(json.dumps({"memory_journal_prune_hint": 2}), encoding="utf-8")
+    old = datetime.now(UTC).date()
+    for n in range(13):
+        _journal(notebook, "o--r", f"today-{(old - timedelta(days=60 + n)).isoformat()}.done.md")
+
+    memory_lifecycle._report_retention()
+
+    out = capsys.readouterr().out
+    assert ".done.md 保留 45 天,每個專案至少留 10 個;目前過期 3 個" in out
+    assert "memory prune" in out
+
+
+def test_status_says_zero_when_nothing_is_expired(
+    notebook: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ai_config.commands import memory_lifecycle
+
+    _journal(notebook, "o--r", "today-2026-01-01.md")
+
+    memory_lifecycle._report_retention()
+
+    out = capsys.readouterr().out
+    assert "目前過期 0 個" in out
+    assert "memory prune 看要刪哪些" not in out

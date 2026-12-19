@@ -18,6 +18,9 @@ GDRIVE_SPACE_DEFAULT = "visible"
 # 共用記憶整理的設定。config.json 每台機器各一份、不同步,所以預設值寫在
 # 用到它的模組裡,只有要改的機器才寫進來;鍵名跟 gdrive_space 一樣是扁平的
 MEMORY_SETTINGS = frozenset({
+    "memory_journal_keep_days",
+    "memory_journal_keep_min",
+    "memory_journal_prune_hint",
     "memory_handoff_done_grace_hours",
     "memory_handoff_stale_archive_days",
     "memory_handoff_archive_keep_days",

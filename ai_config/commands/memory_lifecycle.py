@@ -447,16 +447,29 @@ def _report_retention() -> None:
     config.json is not synced, so each machine has its own numbers; one that
     keeps less and pushes after a prune deletes for every machine.
     """
-    from .. import handoff
+    from .. import handoff, memory_prune
     from ..config import ConfigError
 
     try:
         grace = handoff.done_grace_hours()
         stale = handoff.stale_archive_days()
         keep = handoff.archive_keep_days()
+        # 只數過期的檔,不問 Git:status 要快,實際能不能刪由 prune 判斷
+        journals = memory_prune.plan_journals(ask_git=False)
+        hint = memory_prune.journal_prune_hint()
     except ConfigError as exc:
         log_error(str(exc))
         return
+    if journals.keep_days > 0:
+        expired = len(journals.delete)
+        log_info(
+            f"這台機器的日誌整理:.done.md 保留 {journals.keep_days} 天,"
+            f"每個專案至少留 {journals.keep_min} 個;目前過期 {expired} 個"
+        )
+        if expired > hint:
+            log_warn(f"過期日誌超過 {hint} 個,執行 {ENTRYPOINT} memory prune 看要刪哪些")
+    else:
+        log_info("這台機器的日誌整理:memory_journal_keep_days 是 0,日誌不清")
     idle = f"沒結案的線 {stale} 天沒動也封存" if stale > 0 else "沒結案的線不依閒置時間封存"
     kept = f"封存區保留 {keep} 天" if keep > 0 else "封存區永不清"
     log_info(f"這台機器的交接整理:結案滿 {grace} 小時封存,{idle},{kept}")

@@ -99,9 +99,18 @@ Google Drive provider 傳送 Git bundle，包含已提交歷史；未提交內�
 | `acg memory release` | 將目前專案日誌移回本機普通目錄；資料庫會產生日誌刪除差異 |
 | `acg memory push`／`acg push memory` | 檢視 memory 範圍，確認後提交及推送；不 gather 記憶 |
 | `acg pull` | 更新整個資料 repository；設定／skills 尚須 apply，記憶直接生效 |
-| `acg memory prune [--yes] [--include-untracked]` | 列出 `handoff/archive/` 裡超過保留期、已結束的交接；`--yes` 才刪，且只刪 Git HEAD 有、工作區沒改過的檔；`--include-untracked` 連 Git 沒有的一起刪；不自動提交 |
+| `acg memory prune [--yes] [--include-untracked] [--project <key>\|--all]` | 列出超過保留期的 remember 日誌（`projects/*/journal/today-<日期>.done.md`）與 `handoff/archive/` 裡已結束的交接；`--yes` 才刪，且只刪 Git HEAD 有、工作區沒改過的檔；`--include-untracked` 連 Git 沒有的一起刪；`--project` 只看一個專案的日誌；不自動提交 |
 
 上述 enable／disable／adopt／release／prune 不自動提交或推送。
+
+remember 的日誌由外掛寫，acg 不改內容；滾進 `recent.md`／`archive.md` 後改名的
+`today-<日期>.done.md` 放滿 `memory_journal_keep_days`（預設 45 天，0 表示不清）
+就可以由 `acg memory prune --yes` 刪掉。年齡看檔名日期、不看 mtime；每個專案至少留
+最新 `memory_journal_keep_min`（預設 10）個。檔名不符的一律不碰：還沒 done 的
+`today-*.md`、`recent.md`、`archive.md`、`.gitignore`、`*.from-journal`、衝突副本；
+本機未 adopt 的 `memory/journal/` 也不掃。日誌目錄或專案目錄是連結時跳過並回報。
+`acg memory status` 列出過期日誌數，超過 `memory_journal_prune_hint`（預設 100）
+就提示跑 prune。
 
 交接（`handoff/`）結案或被接走滿 `memory_handoff_done_grace_hours`（預設 1 小時）
 就在下一次 `handoff list` 移進 `handoff/archive/`；沒結案的線閒置滿
@@ -109,7 +118,7 @@ Google Drive provider 傳送 Git bundle，包含已提交歷史；未提交內�
 `memory_handoff_archive_keep_days`（預設 120 天，0 表示永不刪），之後只有
 `acg memory prune --yes` 會刪。年齡看 frontmatter 的 `updated`，讀不到就看
 撞名歸檔加的 `.<日期>` 後綴，兩者都沒有就不刪；狀態是 open 的封存檔不刪。
-這三個鍵寫在 config.json 的最上層（跟 `gdrive_space` 一樣是扁平鍵），值必須是
+這些 `memory_` 開頭的鍵寫在 config.json 的最上層（跟 `gdrive_space` 一樣是扁平鍵），值必須是
 非負整數，`load_config()` 讀到其他值就報錯，不會退回預設。config.json 不同步，
 每台機器各自一份；某台設得較短時，它 prune 後推上去就等於幫所有機器刪了，
 所以 `acg memory status` 與 `acg memory prune` 每次都印出這台用的天數。
