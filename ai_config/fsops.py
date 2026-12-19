@@ -39,9 +39,17 @@ def copy_file_to_stage(src: Path, dst: Path) -> None:
 
 
 def overlay_dir_to_stage(
-    src: Path, dst: Path, *, exclude_dir_names: "frozenset[str] | None" = None,
+    src: Path,
+    dst: Path,
+    *,
+    exclude_dir_names: "frozenset[str] | None" = None,
+    exclude_top_names: "frozenset[str] | None" = None,
 ) -> None:
-    """rsync -aL src/ dst/ — merge overlay, dereference symlinks, no deletion."""
+    """rsync -aL src/ dst/ — merge overlay, dereference symlinks, no deletion.
+
+    `exclude_top_names` skips entries directly under src with those names
+    (one skill folder), unlike `exclude_dir_names`, which matches at any depth.
+    """
     if not src.is_dir():
         return
     assert_no_symlinks(src)
@@ -50,6 +58,8 @@ def overlay_dir_to_stage(
     for item in sorted(src.rglob("*")):
         rel = item.relative_to(src)
         if exclude_dir_names and any(part in exclude_dir_names for part in rel.parts):
+            continue
+        if exclude_top_names and rel.parts[0] in exclude_top_names:
             continue
         target = dst / rel
         if item.is_dir():
@@ -110,6 +120,7 @@ def mirror_dir(
     exclude_credentials: bool = True,
     allow_internal_symlinks: bool = False,
     exclude_dir_names: "frozenset[str] | None" = None,
+    exclude_top_names: "frozenset[str] | None" = None,
 ) -> None:
     """rsync -a --delete [--exclude creds] src/ dst/ — exact mirror.
 
@@ -117,6 +128,8 @@ def mirror_dir(
     matching rsync --exclude semantics. `exclude_dir_names` additionally
     skips any path with a directory component matching one of those names
     (e.g. a regenerable cache directory), regardless of nesting depth.
+    `exclude_top_names` skips only entries directly under src/dst with those
+    names, so a skill called "scripts" does not hide every skill's scripts/.
     """
     assert_links = assert_internal_symlinks if allow_internal_symlinks else assert_no_symlinks
     assert_links(src)
@@ -126,9 +139,12 @@ def mirror_dir(
     def excluded(p: Path) -> bool:
         if exclude_credentials and is_excluded(p):
             return True
-        if exclude_dir_names:
+        if exclude_dir_names or exclude_top_names:
             base = src if p.is_relative_to(src) else dst
-            if any(part in exclude_dir_names for part in p.relative_to(base).parts):
+            parts = p.relative_to(base).parts
+            if exclude_dir_names and any(part in exclude_dir_names for part in parts):
+                return True
+            if exclude_top_names and parts and parts[0] in exclude_top_names:
                 return True
         return False
 

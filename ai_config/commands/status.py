@@ -217,6 +217,14 @@ def _mirror_live_only_files(stage_dir: Path, live_dir: Path) -> list[Path]:
     return sorted(removals)
 
 
+def _report_synced_from_account(stage_dir: Path) -> None:
+    left_out = claude.skills_left_out(stage_dir)
+    if left_out:
+        log_info(
+            f"claude.ai 已同步,Claude 不另裝本機版(Codex/agy 照裝): {', '.join(left_out)}"
+        )
+
+
 def _planned_removals(tool: str, stage_dir: Path, home_dir: Path) -> list[Path]:
     removals = []
     if tool == "claude":
@@ -325,6 +333,8 @@ def status_tool(tool: str) -> None:
     try:
         module.stage_projection(stage_dir)
         log_header(f"Status: {tool}")
+        if tool == "claude":
+            _report_synced_from_account(stage_dir)
 
         if not dir_has_files(stage_dir):
             log_warn(f"No config in ai-config/{tool}/")
