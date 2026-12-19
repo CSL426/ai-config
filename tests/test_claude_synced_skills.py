@@ -388,3 +388,17 @@ def test_a_record_that_cannot_be_written_only_warns(tmp_path: Path, monkeypatch,
     assert not (tmp_path / "elsewhere/claude-synced-skills.json").exists()
     captured = capsys.readouterr()
     assert "init claude" in captured.out + captured.err
+
+
+def test_init_says_a_local_edit_of_a_synced_skill_is_not_gathered(tmp_path: Path) -> None:
+    from test_apply_projection import run_ai_config
+
+    repo_dir, home_dir = _repo_with_skills(tmp_path)
+    assert run_ai_config(repo_dir, home_dir, "apply", "all").returncode == 0
+    write(home_dir / ".claude/skills/on-account/SKILL.md", "edited by hand\n")
+
+    result = run_ai_config(repo_dir, home_dir, "init", "claude")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert "on-account" in result.stdout + result.stderr
+    assert "from the repository" in (repo_dir / "claude/skills/on-account/SKILL.md").read_text()

@@ -9,7 +9,7 @@ from .. import data_marketplaces, handoff_reminder, shared_hooks
 from ..categories import selected_paths
 from ..claude_plugin import preserve_release_ref, without_release_ref
 from ..claude_synced import recorded_left_out, shadowed_repo_skills
-from ..console import log_error, log_header, log_info, log_success
+from ..console import log_error, log_header, log_info, log_success, log_warn
 from ..fsops import copy_file_to_stage, mirror_dir, overlay_dir_to_stage, safe_cp
 from ..hooks import preserve_hooks, without_hooks
 from ..instructionblocks import gather_memory_block
@@ -175,6 +175,7 @@ def init() -> bool:
                 exclude_top_names=kept,
             )
             log_success(f"{name}/")
+            _warn_local_edits_not_gathered(src / name, dst / name, kept)
         elif (dst / name).is_dir():
             _remove_except(dst / name, kept)
             log_info(f"{name}/ removed (no longer in {src})")
@@ -184,6 +185,31 @@ def init() -> bool:
 
     log_success("Claude init complete")
     return True
+
+
+def _same_tree(left: Path, right: Path) -> bool:
+    def files(root: Path) -> dict[str, bytes]:
+        return {
+            path.relative_to(root).as_posix(): path.read_bytes()
+            for path in root.rglob("*") if path.is_file()
+        }
+    try:
+        return right.is_dir() and files(left) == files(right)
+    except OSError:
+        return False
+
+
+def _warn_local_edits_not_gathered(live: Path, repo: Path, kept: frozenset[str]) -> None:
+    # 本機那份不收也不顯示的話,使用者改了它會以為存進資料庫了,下次 apply 才被移走
+    edited = sorted(
+        name for name in kept
+        if (live / name).is_dir() and not _same_tree(live / name, repo / name)
+    )
+    if edited:
+        log_warn(
+            "這些技能 Claude 用 claude.ai 同步的那份,本機資料夾的改動沒收進資料庫,"
+            f"下次 apply 會移走(會先備份): {', '.join(edited)}"
+        )
 
 
 def _remove_except(directory: Path, kept: frozenset[str]) -> None:
