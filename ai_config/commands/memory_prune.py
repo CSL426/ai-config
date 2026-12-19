@@ -59,6 +59,12 @@ def run_prune(args: list[str]) -> int:
             f"(先 {ENTRYPOINT} memory push,或確定不要了再加 --include-untracked):"
         )
         _list(plan.not_in_git, plan.dates)
+    if plan.hidden_from_git:
+        log_warn(
+            f"{len(plan.hidden_from_git)} 個已過期,但 Git 被設成不看它的改動"
+            "(skip-worktree 或 assume-unchanged),看不出有沒有備份,所以不刪:"
+        )
+        _list(plan.hidden_from_git, plan.dates)
     if plan.still_open:
         log_info(f"{len(plan.still_open)} 個已過期但還是待接手的狀態,不刪,只列出來:")
         _list(plan.still_open, plan.dates)

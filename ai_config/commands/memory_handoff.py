@@ -255,10 +255,12 @@ def _handoff_list(cwd: "Path | None" = None) -> int:
         raise ValueError(f"找不到這個專案目錄:{cwd}")
     # 每個 session 開工都會走這裡,所以歸檔掛在這:結束很久的線自己
     # 讓開,不必有人記得清。搬不動就算了,列表比歸檔重要
+    failed: list[tuple[str, str]] = []
     try:
-        archived = hand.archive_finished()
-    except OSError:
+        archived = hand.archive_finished(failed=failed)
+    except (OSError, RuntimeError) as exc:
         archived = []
+        log_warn(f"這次沒整理 handoff/{hand.ARCHIVE_DIR_NAME}/:{exc}")
     # 這些檔案有進版控,不說一聲的話下次 push 會冒出沒人解釋的改名
     if archived:
         # 升級後第一次會一口氣收幾十條;全部列出來會把真正要看的清單擠掉
@@ -270,6 +272,14 @@ def _handoff_list(cwd: "Path | None" = None) -> int:
         log_info(
             f"已把 {len(archived)} 條結案(含已被接走)的線{idle}"
             f"移到 handoff/{hand.ARCHIVE_DIR_NAME}/:{shown}"
+        )
+    if failed:
+        names = "、".join(thread for thread, _ in failed[:_ARCHIVED_SHOWN])
+        if len(failed) > _ARCHIVED_SHOWN:
+            names += f" 等 {len(failed)} 條"
+        log_warn(
+            f"{len(failed)} 條該歸檔的線沒搬成,留在原處:{names}"
+            f"(第一條的原因:{failed[0][1]})"
         )
     # 結束的線留在磁碟上當紀錄,但這裡問的是「有什麼可以接手」,
     # 把它們一起列出來只會讓人多判斷一次哪條還活著

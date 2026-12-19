@@ -395,6 +395,8 @@ def _due_for_archive(note: Handoff, stale_days: float, grace_hours: float) -> bo
 def archive_finished(
     older_than_days: "float | None" = None,
     done_after_hours: "float | None" = None,
+    *,
+    failed: "list[tuple[str, str]] | None" = None,
 ) -> list[str]:
     """Move finished threads, and threads left untouched for a month, into archive/; say which.
 
@@ -407,6 +409,9 @@ def archive_finished(
     for ``older_than_days`` is moved as well. The record is kept, not
     deleted: threads get reread months later for why a decision went the
     way it did. Deleting old archived records is `acg memory prune`'s job.
+
+    One thread that cannot move does not stop the rest: give ``failed`` a
+    list and each thread left in place is added to it with the reason.
     """
     root = handoff_dir()
     if not root.is_dir():
@@ -424,21 +429,32 @@ def archive_finished(
             continue
         if note is None or not _due_for_archive(note, stale_days, grace_hours):
             continue
-        target = archive_dir() / note.path.name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        # 工作線名稱是人取的,「收尾」「release」會重複用。直接搬會
-        # 讓先歸檔的那份無聲消失,所以撞名就加上結束的日期
-        if target.exists():
-            stamp = note.updated[:10] or _now()[:10]
-            target = target.with_name(f"{note.path.stem}.{stamp}.md")
-            spare = 2
-            while target.exists():
-                target = target.with_name(f"{note.path.stem}.{stamp}-{spare}.md")
-                spare += 1
-        assert_plain_path(target, directory=False)
-        os.replace(note.path, target)
+        # 一條搬不動(archive/ 被換成連結、權限、檔案被鎖)只留下那一條,
+        # 其他照搬;不然每個 session 開工都卡在同一條上
+        try:
+            _move_to_archive(note)
+        except (OSError, RuntimeError) as exc:
+            if failed is not None:
+                failed.append((note.thread, str(exc)))
+            continue
         moved.append(note.thread)
     return moved
+
+
+def _move_to_archive(note: Handoff) -> None:
+    target = archive_dir() / note.path.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # 工作線名稱是人取的,「收尾」「release」會重複用。直接搬會
+    # 讓先歸檔的那份無聲消失,所以撞名就加上結束的日期
+    if target.exists():
+        stamp = note.updated[:10] or _now()[:10]
+        target = target.with_name(f"{note.path.stem}.{stamp}.md")
+        spare = 2
+        while target.exists():
+            target = target.with_name(f"{note.path.stem}.{stamp}-{spare}.md")
+            spare += 1
+    assert_plain_path(target, directory=False)
+    os.replace(note.path, target)
 
 
 def _archived(name: str) -> "Handoff | None":

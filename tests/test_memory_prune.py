@@ -349,3 +349,22 @@ def test_a_keep_limit_too_large_for_a_date_deletes_nothing(notebook: Path) -> No
     _commit(notebook)
 
     assert memory_prune.plan_archive(keep_days=1e300).delete == []
+
+
+@pytest.mark.parametrize("flag", ["--skip-worktree", "--assume-unchanged"])
+def test_a_change_git_was_told_to_ignore_is_kept(
+    notebook: Path, flag: str, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """git diff reports such a file as unchanged even after an edit, so it proves no backup."""
+    note = _archived("很舊.md", "done", 200)
+    _commit(notebook)
+    _git(notebook.parent, "update-index", flag, "memory/handoff/archive/很舊.md")
+    note.write_bytes(note.read_bytes() + "沒提交的補充\n".encode())
+
+    assert _prune("--yes", "--include-untracked") == 0
+
+    out = capsys.readouterr()
+    assert note.is_file()
+    assert "沒提交的補充" in note.read_text(encoding="utf-8")
+    assert "skip-worktree 或 assume-unchanged" in out.out + out.err
+    assert memory_prune.committed_unchanged(handoff.archive_dir())[0] == set()

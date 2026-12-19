@@ -46,6 +46,7 @@ class ArchivePlan:
     delete: list[Path] = field(default_factory=list)
     # 過期、已結束,但 Git 沒有這一版:刪了就找不回來
     not_in_git: list[Path] = field(default_factory=list)
+    hidden_from_git: list[Path] = field(default_factory=list)
     still_open: list[Path] = field(default_factory=list)
     undated: list[Path] = field(default_factory=list)
     refused: list[tuple[Path, str]] = field(default_factory=list)
@@ -87,11 +88,35 @@ def _names(raw: bytes) -> set[str]:
     }
 
 
+def hidden_from_git(directory: Path) -> "tuple[set[str], str]":
+    """File names directly in ``directory`` whose changes Git has been told not to look at.
+
+    skip-worktree and assume-unchanged make ``git diff`` report a file as
+    unchanged whatever is on disk, so neither can vouch for a backup. The
+    second value says why Git could not be asked.
+    """
+    listed = _git(directory, "ls-files", "-v", "-z", "--", ".")
+    if listed is None:
+        return set(), "找不到 git"
+    if listed.returncode != 0:
+        return set(), "讀不到 git ls-files"
+    hidden = set()
+    for entry in listed.stdout.split(b"\0"):
+        if len(entry) < 3:
+            continue
+        tag, name = entry[:1], entry[2:]
+        # 小寫標記是 assume-unchanged,S 是 skip-worktree
+        if tag.islower() or tag == b"S":
+            hidden.add(name.decode("utf-8", "surrogateescape"))
+    return hidden, ""
+
+
 def committed_unchanged(directory: Path) -> "tuple[set[str], str]":
     """File names directly in ``directory`` that HEAD has and the working tree has not changed.
 
     The second value says why Git could not be asked; then the set is empty,
-    so nothing is treated as backed up.
+    so nothing is treated as backed up. A file Git is told not to check is
+    never counted as unchanged.
     """
     listed = _git(directory, "ls-tree", "-z", "--name-only", "HEAD", "--", ".")
     if listed is None:
@@ -103,7 +128,10 @@ def committed_unchanged(directory: Path) -> "tuple[set[str], str]":
     changed = _git(directory, "diff", "--name-only", "-z", "--relative", "HEAD", "--", ".")
     if changed is None or changed.returncode != 0:
         return set(), "讀不到 git diff"
-    return _names(listed.stdout) - _names(changed.stdout), ""
+    hidden, problem = hidden_from_git(directory)
+    if problem:
+        return set(), problem
+    return _names(listed.stdout) - _names(changed.stdout) - hidden, ""
 
 
 def _when(path: Path, fields: dict[str, str]) -> "datetime | None":
@@ -176,8 +204,12 @@ def plan_archive(
     if not expired:
         return plan
     backed_up, plan.git_problem = committed_unchanged(directory)
+    hidden, _ = hidden_from_git(directory)
     for path in expired:
-        if path.name in backed_up or include_untracked:
+        # 被設成不看改動的檔,Git 說沒改不代表真的沒改;--include-untracked 也不刪
+        if path.name in hidden:
+            plan.hidden_from_git.append(path)
+        elif path.name in backed_up or include_untracked:
             plan.delete.append(path)
         else:
             plan.not_in_git.append(path)

@@ -1610,3 +1610,59 @@ def test_an_endless_config_value_falls_back_to_the_default(notebook: Path, tmp_p
 
     assert handoff.archive_keep_days() == handoff.ARCHIVE_KEEP_DAYS
     assert handoff.done_grace_hours() == handoff.DONE_GRACE_HOURS
+
+
+def test_one_thread_that_cannot_move_does_not_stop_the_rest(
+    notebook: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("第一條", "卡住的", "第三條"):
+        handoff.write(name, "內容")
+        handoff.done(name)
+        _backdate_hours(handoff.handoff_dir() / f"{name}.md", 2)
+    real = handoff.os.replace
+
+    def replace(source: object, target: object) -> None:
+        if "卡住的" in str(source):
+            raise PermissionError("檔案被鎖住")
+        real(source, target)
+
+    monkeypatch.setattr(handoff.os, "replace", replace)
+    failed: list[tuple[str, str]] = []
+
+    assert sorted(handoff.archive_finished(failed=failed)) == ["第一條", "第三條"]
+    assert [thread for thread, _ in failed] == ["卡住的"]
+    assert "檔案被鎖住" in failed[0][1]
+    assert (handoff.handoff_dir() / "卡住的.md").is_file()
+
+
+def test_a_linked_archive_directory_leaves_the_list_working(
+    notebook: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Every session starts with handoff list; a swapped archive/ must not break it."""
+    from ai_config.commands import memory as command
+
+    monkeypatch.setattr(
+        memory_paths, "project_key", lambda cwd=None: memory_paths.ProjectKey("o--r", True, "t"),
+    )
+    handoff.write("結案的", "內容")
+    handoff.done("結案的")
+    _backdate_hours(handoff.handoff_dir() / "結案的.md", 2)
+    handoff.write("待接手", "內容")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    try:
+        handoff.archive_dir().symlink_to(elsewhere, target_is_directory=True)
+    except OSError:
+        pytest.skip("this platform cannot create a symlink here")
+
+    assert command.run_memory(["handoff", "list"]) == 0
+
+    out = capsys.readouterr()
+    text = out.out + out.err
+    assert "待接手" in text
+    assert "沒搬成" in text and "結案的" in text
+    assert list(elsewhere.iterdir()) == []
+    assert (handoff.handoff_dir() / "結案的.md").is_file()
