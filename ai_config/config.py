@@ -1,6 +1,7 @@
 """Persistent user configuration for the standalone CLI."""
 
 import json
+import math
 import os
 import sys
 import tempfile
@@ -145,6 +146,27 @@ def configured_gdrive_folder_id(
 ) -> "str | None":
     value = load_config(config_path(environ)).get("gdrive_folder_id")
     return value if isinstance(value, str) and value else None
+
+
+def memory_setting(name: str, default: float) -> float:
+    """A number under the config's ``memory`` object, or ``default``.
+
+    These tune housekeeping that runs at the start of every session
+    (archiving handoffs), so a missing, unreadable or out-of-range value
+    falls back to the default instead of failing the command that read it.
+    """
+    try:
+        section = load_config().get("memory")
+    except ConfigError:
+        return default
+    if not isinstance(section, dict):
+        return default
+    value = section.get(name)
+    # bool 是 int 的子類別:true 不能被讀成 1
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return default
+    # json 讀得進 Infinity、NaN;拿去算日期會整個指令出錯
+    return value if math.isfinite(value) and value >= 0 else default
 
 
 def configured_data_repo() -> "Path | None":

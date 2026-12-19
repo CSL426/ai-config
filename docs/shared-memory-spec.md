@@ -99,8 +99,18 @@ Google Drive provider 傳送 Git bundle，包含已提交歷史；未提交內�
 | `acg memory release` | 將目前專案日誌移回本機普通目錄；資料庫會產生日誌刪除差異 |
 | `acg memory push`／`acg push memory` | 檢視 memory 範圍，確認後提交及推送；不 gather 記憶 |
 | `acg pull` | 更新整個資料 repository；設定／skills 尚須 apply，記憶直接生效 |
+| `acg memory prune [--yes] [--include-untracked]` | 列出 `handoff/archive/` 裡超過保留期、已結束的交接；`--yes` 才刪，且只刪 Git HEAD 有、工作區沒改過的檔；`--include-untracked` 連 Git 沒有的一起刪；不自動提交 |
 
-上述 enable／disable／adopt／release 不自動提交或推送。日誌 release
+上述 enable／disable／adopt／release／prune 不自動提交或推送。
+
+交接（`handoff/`）結案或被接走滿 `memory.handoff_done_grace_hours`（預設 1 小時）
+就在下一次 `handoff list` 移進 `handoff/archive/`；沒結案的線閒置滿
+`memory.handoff_stale_archive_days`（預設 30 天）才移。archive/ 保留
+`memory.handoff_archive_keep_days`（預設 120 天，0 表示永不刪），之後只有
+`acg memory prune --yes` 會刪。年齡看 frontmatter 的 `updated`，讀不到就看
+撞名歸檔加的 `.<日期>` 後綴，兩者都沒有就不刪；狀態是 open 的封存檔不刪。
+本機記憶目錄可能有大量沒進 Git 的檔，刪了無法從歷史找回，所以預設只刪
+Git 已提交且未改動的版本，其餘列出來交給使用者決定。日誌 release
 不是刪除歷史：本機內容保留，Git 中的移除須另行檢視、提交與同步。
 另一台機器的既有日誌連結會受到後續 pull 影響，確認畫面必須說明。
 adopt 可以建立缺少的共用連結，不代表已安裝三個 AI 的記憶規則。

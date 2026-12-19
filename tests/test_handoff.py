@@ -33,6 +33,8 @@ def notebook(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         handoff, "project_key", lambda cwd=None: memory_paths.ProjectKey("o--r", True, "t")
     )
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-one")
+    # 歸檔時間讀 config.json 的 memory.*;這台機器的設定不能影響結果
+    monkeypatch.setenv("AI_CONFIG_CONFIG", str(tmp_path / "config.json"))
     return root
 
 
@@ -1337,3 +1339,330 @@ def test_a_conflict_copy_is_not_listed_as_a_thread(notebook: Path) -> None:
     copy.write_text(note.path.read_text(encoding="utf-8"), encoding="utf-8")
 
     assert [found.path for found in handoff.load_all()] == [note.path]
+
+
+def _backdate_hours(path: Path, hours: float) -> None:
+    """Move a note's updated stamp back by some hours, keeping its line endings."""
+    from datetime import timedelta
+
+    stamp = (datetime.now(UTC) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _rewrite(path, lambda text: re.sub(
+        r"^updated: .*$", f"updated: {stamp}", text, count=1, flags=re.MULTILINE
+    ))
+
+
+def _memory_config(tmp_path: Path, **values: object) -> None:
+    import json
+
+    (tmp_path / "config.json").write_text(json.dumps({"memory": values}), encoding="utf-8")
+
+
+def test_a_finished_thread_is_archived_an_hour_later(notebook: Path) -> None:
+    """A finished thread never lists again; waiting a month only cluttered handoff/.
+
+    One shared notebook had 83 of its 84 handoffs finished and still in
+    the working directory, all of them in every diff.
+    """
+    handoff.write("做完了", "內容")
+    handoff.done("做完了")
+    _backdate_hours(handoff.handoff_dir() / "做完了.md", 2)
+    handoff.write("還在做的", "內容")
+
+    assert handoff.archive_finished() == ["做完了"]
+    assert (handoff.archive_dir() / "做完了.md").is_file()
+    assert [n.thread for n in handoff.load_all()] == ["還在做的"]
+
+
+def test_a_thread_finished_within_the_hour_stays(notebook: Path) -> None:
+    handoff.write("剛結案", "內容")
+    handoff.done("剛結案")
+    _backdate_hours(handoff.handoff_dir() / "剛結案.md", 0.5)
+
+    assert handoff.archive_finished() == []
+
+
+def test_a_claimed_thread_follows_the_finished_rule(notebook: Path) -> None:
+    """Picking a thread up closes it, so it is archived an hour after the pickup."""
+    handoff.write("接走的", "內容")
+    handoff.claim("接走的")
+    _backdate_hours(handoff.handoff_dir() / "接走的.md", 2)
+
+    assert handoff.archive_finished() == ["接走的"]
+
+
+def test_an_open_thread_is_archived_only_after_the_idle_limit(notebook: Path) -> None:
+    handoff.write("放了一週", "內容")
+    _age_note(handoff.handoff_dir() / "放了一週.md", "updated", 7)
+    handoff.write("放了一個多月", "內容")
+    _age_note(handoff.handoff_dir() / "放了一個多月.md", "updated", 40)
+
+    assert handoff.archive_finished() == ["放了一個多月"]
+    assert [n.thread for n in handoff.load_all()] == ["放了一週"]
+
+
+def test_archive_timing_comes_from_the_config(notebook: Path, tmp_path: Path) -> None:
+    _memory_config(tmp_path, handoff_done_grace_hours=48, handoff_stale_archive_days=5)
+    handoff.write("兩小時前結案", "內容")
+    handoff.done("兩小時前結案")
+    _backdate_hours(handoff.handoff_dir() / "兩小時前結案.md", 2)
+    handoff.write("一週沒動", "內容")
+    _age_note(handoff.handoff_dir() / "一週沒動.md", "updated", 7)
+
+    assert handoff.archive_finished() == ["一週沒動"]
+
+
+def test_a_zero_grace_archives_a_finished_thread_at_once(notebook: Path, tmp_path: Path) -> None:
+    _memory_config(tmp_path, handoff_done_grace_hours=0)
+    handoff.write("馬上收", "內容")
+    handoff.done("馬上收")
+
+    assert handoff.archive_finished() == ["馬上收"]
+
+
+def test_a_zero_idle_limit_never_archives_an_open_thread(notebook: Path, tmp_path: Path) -> None:
+    """0 means off; read literally it would sweep every waiting thread away."""
+    _memory_config(tmp_path, handoff_stale_archive_days=0)
+    handoff.write("很舊但沒人接", "內容")
+    _age_note(handoff.handoff_dir() / "很舊但沒人接.md", "updated", 400)
+
+    assert handoff.archive_finished() == []
+
+
+def test_unusable_config_values_fall_back_to_the_defaults(notebook: Path, tmp_path: Path) -> None:
+    from ai_config import config
+
+    _memory_config(
+        tmp_path, handoff_done_grace_hours=True, handoff_stale_archive_days=-3,
+        handoff_archive_keep_days="never",
+    )
+    assert handoff.done_grace_hours() == handoff.DONE_GRACE_HOURS
+    assert handoff.stale_archive_days() == handoff.ARCHIVE_AFTER_DAYS
+    assert handoff.archive_keep_days() == handoff.ARCHIVE_KEEP_DAYS
+
+    (tmp_path / "config.json").write_text("{broken", encoding="utf-8")
+    assert config.memory_setting("handoff_done_grace_hours", 1) == 1
+
+    (tmp_path / "config.json").write_text('{"memory": [1]}', encoding="utf-8")
+    assert handoff.done_grace_hours() == handoff.DONE_GRACE_HOURS
+
+
+def test_claiming_an_archived_thread_says_who_took_it(notebook: Path) -> None:
+    """A second session asking an hour later should hear who took it, not that it never existed."""
+    handoff.write("被接走的", "內容")
+    handoff.claim("被接走的")
+    _backdate_hours(handoff.handoff_dir() / "被接走的.md", 2)
+    handoff.archive_finished()
+
+    with pytest.raises(ValueError, match="接走並歸檔"):
+        handoff.claim("被接走的")
+
+
+def test_claiming_an_archived_finished_thread_says_it_ended(notebook: Path) -> None:
+    handoff.write("結案的", "內容")
+    handoff.done("結案的")
+    _backdate_hours(handoff.handoff_dir() / "結案的.md", 2)
+    handoff.archive_finished()
+
+    with pytest.raises(ValueError, match="已結束並歸檔"):
+        handoff.claim("結案的")
+
+
+def test_a_thread_never_written_is_still_missing(notebook: Path) -> None:
+    with pytest.raises(ValueError, match="沒有這則交接"):
+        handoff.claim("從來沒有")
+
+
+def test_the_first_big_archive_names_only_a_few_threads(
+    notebook: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The first list after upgrading moves dozens of threads at once."""
+    from ai_config.commands import memory as command
+
+    monkeypatch.setattr(
+        memory_paths, "project_key", lambda cwd=None: memory_paths.ProjectKey("o--r", True, "t"),
+    )
+    for number in range(12):
+        name = f"舊線{number:02d}"
+        handoff.write(name, "內容")
+        handoff.done(name)
+        _backdate_hours(handoff.handoff_dir() / f"{name}.md", 2)
+
+    assert command.run_memory(["handoff", "list"]) == 0
+
+    line = next(text for text in capsys.readouterr().out.splitlines() if "已把" in text)
+    assert "已把 12 條結案" in line
+    assert line.endswith("等 12 條")
+    assert line.count("舊線") == 10
+    assert len(list(handoff.archive_dir().glob("*.md"))) == 12
+
+
+def test_the_writer_cannot_reopen_a_thread_taken_and_archived(
+    notebook: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Archiving an hour after pickup must not drop the overwrite guard.
+
+    The guard exists because a writer's session wrote the same thread again
+    after another session took it, turning it back into one to pick up.
+    """
+    handoff.write("交接中", "進度")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-two")
+    handoff.claim("交接中")
+    _backdate_hours(handoff.handoff_dir() / "交接中.md", 2)
+    handoff.archive_finished()
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-one")
+
+    with pytest.raises(ValueError, match="已經被 session 接走了"):
+        handoff.write("交接中", "又寫一次")
+
+    assert handoff.write("交接中", "確定要覆寫", force=True).state == handoff.OPEN
+
+
+def test_the_taker_may_write_its_archived_thread_again(
+    notebook: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    handoff.write("交接中", "進度")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-two")
+    handoff.claim("交接中")
+    _backdate_hours(handoff.handoff_dir() / "交接中.md", 2)
+    handoff.archive_finished()
+
+    assert handoff.write("交接中", "接著寫").state == handoff.OPEN
+
+
+def test_a_name_reused_after_a_done_or_an_old_claim_opens_a_new_thread(
+    notebook: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    handoff.write("收尾", "第一次")
+    handoff.done("收尾")
+    _backdate_hours(handoff.handoff_dir() / "收尾.md", 2)
+    handoff.archive_finished()
+    assert handoff.write("收尾", "第二次").state == handoff.OPEN
+
+    handoff.write("release", "第一次")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-two")
+    handoff.claim("release")
+    _age_note(handoff.handoff_dir() / "release.md", "updated", 40)
+    handoff.archive_finished()
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-one")
+    assert handoff.write("release", "第二次").state == handoff.OPEN
+
+
+def test_an_archived_record_of_another_thread_is_not_mistaken_for_this_one(
+    notebook: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """api.v2 archived as api.v2.md must not guard a thread named api."""
+    handoff.write("api.v2", "進度")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-two")
+    handoff.claim("api.v2")
+    _backdate_hours(handoff.handoff_dir() / "api.v2.md", 2)
+    handoff.archive_finished()
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-one")
+
+    assert handoff.write("api", "另一條線").state == handoff.OPEN
+
+
+def test_a_fractional_idle_limit_counts_hours(notebook: Path, tmp_path: Path) -> None:
+    """Half a day means twelve hours, not a full day after rounding down."""
+    _memory_config(tmp_path, handoff_stale_archive_days=0.5)
+    handoff.write("十三小時", "內容")
+    _backdate_hours(handoff.handoff_dir() / "十三小時.md", 13)
+    handoff.write("十一小時", "內容")
+    _backdate_hours(handoff.handoff_dir() / "十一小時.md", 11)
+
+    assert handoff.archive_finished() == ["十三小時"]
+
+
+def test_turning_off_idle_archiving_keeps_the_overwrite_guard(
+    notebook: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _memory_config(tmp_path, handoff_stale_archive_days=0)
+    handoff.write("交接中", "進度")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-two")
+    handoff.claim("交接中")
+    _backdate_hours(handoff.handoff_dir() / "交接中.md", 2)
+    handoff.archive_finished()
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-one")
+
+    with pytest.raises(ValueError, match="已經被 session 接走了"):
+        handoff.write("交接中", "又寫一次")
+
+
+def test_an_archived_thread_in_the_old_claimed_state_still_reads_as_taken(notebook: Path) -> None:
+    archive = handoff.archive_dir()
+    archive.mkdir(parents=True, exist_ok=True)
+    (archive / "舊版持有.md").write_bytes(
+        "---\nthread: 舊版持有\nproject: o--r\nstate: claimed\nauthor: a\n"
+        "updated: 2026-01-01T00:00:00Z\n---\n\n內容\n".encode()
+    )
+
+    with pytest.raises(ValueError, match="歸檔"):
+        handoff.claim("舊版持有")
+
+
+def test_an_endless_config_value_falls_back_to_the_default(notebook: Path, tmp_path: Path) -> None:
+    """json reads Infinity and NaN; neither can become a date."""
+    (tmp_path / "config.json").write_text(
+        '{"memory": {"handoff_archive_keep_days": Infinity, "handoff_done_grace_hours": NaN}}',
+        encoding="utf-8",
+    )
+
+    assert handoff.archive_keep_days() == handoff.ARCHIVE_KEEP_DAYS
+    assert handoff.done_grace_hours() == handoff.DONE_GRACE_HOURS
+
+
+def test_one_thread_that_cannot_move_does_not_stop_the_rest(
+    notebook: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("第一條", "卡住的", "第三條"):
+        handoff.write(name, "內容")
+        handoff.done(name)
+        _backdate_hours(handoff.handoff_dir() / f"{name}.md", 2)
+    real = handoff.os.replace
+
+    def replace(source: object, target: object) -> None:
+        if "卡住的" in str(source):
+            raise PermissionError("檔案被鎖住")
+        real(source, target)
+
+    monkeypatch.setattr(handoff.os, "replace", replace)
+    failed: list[tuple[str, str]] = []
+
+    assert sorted(handoff.archive_finished(failed=failed)) == ["第一條", "第三條"]
+    assert [thread for thread, _ in failed] == ["卡住的"]
+    assert "檔案被鎖住" in failed[0][1]
+    assert (handoff.handoff_dir() / "卡住的.md").is_file()
+
+
+def test_a_linked_archive_directory_leaves_the_list_working(
+    notebook: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Every session starts with handoff list; a swapped archive/ must not break it."""
+    from ai_config.commands import memory as command
+
+    monkeypatch.setattr(
+        memory_paths, "project_key", lambda cwd=None: memory_paths.ProjectKey("o--r", True, "t"),
+    )
+    handoff.write("結案的", "內容")
+    handoff.done("結案的")
+    _backdate_hours(handoff.handoff_dir() / "結案的.md", 2)
+    handoff.write("待接手", "內容")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    try:
+        handoff.archive_dir().symlink_to(elsewhere, target_is_directory=True)
+    except OSError:
+        pytest.skip("this platform cannot create a symlink here")
+
+    assert command.run_memory(["handoff", "list"]) == 0
+
+    out = capsys.readouterr()
+    text = out.out + out.err
+    assert "待接手" in text
+    assert "沒搬成" in text and "結案的" in text
+    assert list(elsewhere.iterdir()) == []
+    assert (handoff.handoff_dir() / "結案的.md").is_file()

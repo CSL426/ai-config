@@ -32,9 +32,20 @@ from .safety import is_reparse_point
 
 HANDOFF_DIR_NAME = "handoff"
 ARCHIVE_DIR_NAME = "archive"
-# 結束的線還會被回頭查:那個決定當初怎麼下的、驗過什麼。放一個月
-# 才收走,夠久到不會擋住還在用的記憶,也不必記得手動清
+# 沒結案的線一個月沒人動才收走:流程是交接、清空、接手,線常常沒人打 done。
+# config.json 的 memory.handoff_stale_archive_days 可以改,0 表示不依閒置時間收
 ARCHIVE_AFTER_DAYS = 30
+# 結案(含被接走)的線不會再列出來,留在 handoff/ 只會讓目錄和 Git 差異變雜。
+# 等一小時是給「剛結案又反悔」和同一輪裡重寫同名交接的人;
+# config.json 的 memory.handoff_done_grace_hours 可以改,0 表示立刻收
+DONE_GRACE_HOURS = 1
+# archive/ 保留多久;只有 acg memory prune 會刪,而且預設只列清單。
+# config.json 的 memory.handoff_archive_keep_days 可以改,0 表示永不刪
+ARCHIVE_KEEP_DAYS = 120
+# 被別人接走、已歸檔的線,原作者多久內不能用同名覆寫。以前要等這條線
+# 被收走(一個月)才放,這裡維持一樣久,不跟著閒置設定變:那個設定是 0 時
+# 防護就整個不見了
+TAKEN_GUARD_DAYS = 30
 # 一條線放到隔天還沒人接,裡面的進度可能已被別處的工作蓋過去
 STALE_AFTER_HOURS = 24
 OPEN = "open"
@@ -195,7 +206,8 @@ class Handoff:
         return self.path.stem
 
 
-def _parse(path: Path) -> "Handoff | None":
+def _split(path: Path) -> "tuple[dict[str, str], str] | None":
+    """A note's front-matter fields as written, and its body."""
     # 這個目錄會同步到 Windows,回來可能帶 CRLF。欄位的正規表示式
     # 錨在 $,留著 \r 會讓每個欄位都讀成空的,整份筆記等於消失
     text = _read_text(path).replace("\r\n", "\n")
@@ -205,7 +217,20 @@ def _parse(path: Path) -> "Handoff | None":
     front, sep, body = rest.partition(_FRONT)
     if not sep:
         return None
-    fields = dict(_FIELD.findall(front))
+    return dict(_FIELD.findall(front)), body
+
+
+def raw_fields(path: Path) -> "dict[str, str] | None":
+    """Front-matter fields exactly as written, old states such as claimed included."""
+    split = _split(path)
+    return None if split is None else {key: value.strip() for key, value in split[0].items()}
+
+
+def _parse(path: Path) -> "Handoff | None":
+    split = _split(path)
+    if split is None:
+        return None
+    fields, body = split
     state = fields.get("state", "").strip()
     # 舊版有「持有中」這個狀態;持有者多半早就不在了,當成還沒人接
     state = OPEN if state == "claimed" else state
@@ -331,40 +356,141 @@ def load_all(project: str = "") -> list[Handoff]:
     return sorted(notes, key=lambda n: n.updated, reverse=True)
 
 
-def archive_finished(older_than_days: int = ARCHIVE_AFTER_DAYS) -> list[str]:
-    """Move threads closed or untouched for a month into archive/; say which.
+def stale_archive_days() -> float:
+    """Days an unfinished thread may sit untouched before it is archived."""
+    from .config import memory_setting
 
-    A closed thread never lists again, so it only makes the directory
-    harder to read. Threads are rarely closed, though: the usual flow is
-    handoff, /clear, pickup, and nobody types `done`, so a thread nobody
-    has touched for as long is treated the same. The record is kept, not
+    return memory_setting("handoff_stale_archive_days", ARCHIVE_AFTER_DAYS)
+
+
+def done_grace_hours() -> float:
+    """Hours a finished thread stays in handoff/ before it is archived."""
+    from .config import memory_setting
+
+    return memory_setting("handoff_done_grace_hours", DONE_GRACE_HOURS)
+
+
+def archive_keep_days() -> float:
+    """Days an archived thread is kept before prune may delete it; 0 keeps it forever."""
+    from .config import memory_setting
+
+    return memory_setting("handoff_archive_keep_days", ARCHIVE_KEEP_DAYS)
+
+
+def _due_for_archive(note: Handoff, stale_days: float, grace_hours: float) -> bool:
+    """Finished an hour ago, or untouched for a month while still open."""
+    if note.state == DONE:
+        idle = hours_since(note.updated)
+        # 讀不到 updated 的結案線退回舊規則,不要因為欄位壞了就馬上搬
+        if idle is not None:
+            return idle >= grace_hours
+    # 0 表示不依閒置時間收:不然每條還沒人接的線都會在下一次 list 被收走
+    idle = hours_since(note.updated)
+    if stale_days <= 0 or idle is None:
+        return False
+    # 用小時比,不是整天:設 1.5 天就是 36 小時
+    return idle >= stale_days * 24
+
+
+def archive_finished(
+    older_than_days: "float | None" = None,
+    done_after_hours: "float | None" = None,
+    *,
+    failed: "list[tuple[str, str]] | None" = None,
+) -> list[str]:
+    """Move finished threads, and threads left untouched for a month, into archive/; say which.
+
+    A finished thread never lists again, so it only makes the directory
+    and its Git diff harder to read: it moves once it has been finished
+    for ``done_after_hours`` (an hour by default). Picking a thread up
+    finishes it too, so a claimed thread follows the same rule. Threads
+    are often never closed, though: the usual flow is handoff, /clear,
+    pickup, and nobody types `done`, so an open thread nobody has touched
+    for ``older_than_days`` is moved as well. The record is kept, not
     deleted: threads get reread months later for why a decision went the
-    way it did.
+    way it did. Deleting old archived records is `acg memory prune`'s job.
+
+    One thread that cannot move does not stop the rest: give ``failed`` a
+    list and each thread left in place is added to it with the reason.
     """
     root = handoff_dir()
     if not root.is_dir():
         return []
+    stale_days = stale_archive_days() if older_than_days is None else older_than_days
+    grace_hours = done_grace_hours() if done_after_hours is None else done_after_hours
     moved = []
-    for note in load_all():
-        # 結案的線,或一個月沒人動的線:流程是交接、清空、接手,
-        # 沒有人會打 done,只收結案的線等於什麼都不會收
-        if age_in_days(note.updated) < older_than_days:
+    for listed in load_all():
+        if not _due_for_archive(listed, stale_days, grace_hours):
             continue
-        target = archive_dir() / note.path.name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        # 工作線名稱是人取的,「收尾」「release」會重複用。直接搬會
-        # 讓先歸檔的那份無聲消失,所以撞名就加上結束的日期
-        if target.exists():
-            stamp = note.updated[:10] or _now()[:10]
-            target = target.with_name(f"{note.path.stem}.{stamp}.md")
-            spare = 2
-            while target.exists():
-                target = target.with_name(f"{note.path.stem}.{stamp}-{spare}.md")
-                spare += 1
-        assert_plain_path(target, directory=False)
-        os.replace(note.path, target)
+        # 列出來到搬走之間可能有人重寫了這條線;照檔案現在的樣子再判斷一次
+        try:
+            note = _parse(listed.path)
+        except (UnicodeDecodeError, OSError):
+            continue
+        if note is None or not _due_for_archive(note, stale_days, grace_hours):
+            continue
+        # 一條搬不動(archive/ 被換成連結、權限、檔案被鎖)只留下那一條,
+        # 其他照搬;不然每個 session 開工都卡在同一條上
+        try:
+            _move_to_archive(note)
+        except (OSError, RuntimeError) as exc:
+            if failed is not None:
+                failed.append((note.thread, str(exc)))
+            continue
         moved.append(note.thread)
     return moved
+
+
+def _move_to_archive(note: Handoff) -> None:
+    target = archive_dir() / note.path.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # 工作線名稱是人取的,「收尾」「release」會重複用。直接搬會
+    # 讓先歸檔的那份無聲消失,所以撞名就加上結束的日期
+    if target.exists():
+        stamp = note.updated[:10] or _now()[:10]
+        target = target.with_name(f"{note.path.stem}.{stamp}.md")
+        spare = 2
+        while target.exists():
+            target = target.with_name(f"{note.path.stem}.{stamp}-{spare}.md")
+            spare += 1
+    assert_plain_path(target, directory=False)
+    os.replace(note.path, target)
+
+
+def _archived(name: str) -> "Handoff | None":
+    """The newest archived record of a thread, if it has one.
+
+    A reused name is archived as ``<name>.<date>.md`` (``-N`` on a second
+    clash that day), so every such file is a record of the same thread.
+    """
+    slug = _slug(name)
+    root = archive_dir()
+    if not root.is_dir():
+        return None
+    own = re.compile(rf"^{re.escape(slug)}(?:\.\d{{4}}-\d{{2}}-\d{{2}}(?:-\d+)?)?\.md$")
+    found: list[Handoff] = []
+    for path in root.glob("*.md"):
+        if not own.match(path.name):
+            continue
+        try:
+            assert_plain_path(path, directory=False)
+            note = _parse(path) if path.is_file() else None
+        except (RuntimeError, UnicodeDecodeError, OSError):
+            continue
+        if note is not None and _slug(note.thread) == slug:
+            found.append(note)
+    return max(found, key=lambda note: note.updated, default=None)
+
+
+def _archived_finished(note: Handoff) -> bool:
+    """Whether an archived record had ended; the old claimed state counts."""
+    if note.state == DONE:
+        return True
+    try:
+        fields = raw_fields(note.path)
+    except (UnicodeDecodeError, OSError):
+        return False
+    return fields is not None and fields.get("state") == "claimed"
 
 
 def write(
@@ -380,6 +506,12 @@ def write(
     path = root / f"{_slug(thread)}.md"
     assert_plain_path(path, directory=False)
     existing: Handoff | None = None
+    if not force and not path.is_file():
+        # 接走一小時就歸檔了;原作者的 session 之後再寫同名交接,一樣會把別人
+        # 接走的線變回待接手,所以跟還沒歸檔時一樣擋到這條線本來會被收走的時候
+        archived = _archived(thread)
+        if archived is not None and age_in_days(archived.updated) < TAKEN_GUARD_DAYS:
+            _refuse_if_taken(archived, thread)
     if path.is_file():
         try:
             existing = _parse(path)
@@ -448,7 +580,16 @@ def _load_or_fail(name: str) -> Handoff:
     path = handoff_dir() / f"{_slug(name)}.md"
     assert_plain_path(path, directory=False)
     if not path.is_file():
-        raise ValueError(f"沒有這則交接:{name}")
+        # 結案一小時就歸檔:晚到的第二個 session 該聽到「誰接走了」,不是「沒有這條線」
+        archived = _archived(name)
+        # 查歸檔的這段時間裡,可能有人剛用同名開了一條新的線
+        if archived is not None and _archived_finished(archived) and not path.is_file():
+            who = taker(archived)
+            if who:
+                raise ValueError(f"這條線已經被 {who} 接走並歸檔了({archived.updated}):{name}")
+            raise ValueError(f"這則交接已結束並歸檔({archived.updated}):{name}")
+        if not path.is_file():
+            raise ValueError(f"沒有這則交接:{name}")
     try:
         note = _parse(path)
     except (UnicodeDecodeError, OSError) as exc:
