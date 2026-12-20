@@ -471,6 +471,13 @@ of them at once, and reads their notes back; Codex lists them as
 The journal answers what happened in a project; handoff answers where one thread
 got to, which matters when several sessions work on the same project at once.
 
+[plugin/README.md](plugin/README.md) is the plugin's own page: what it runs,
+what acg reads and writes, and where data goes. The plugin has no hooks or MCP
+servers, and its skills pre-approve only commands that read, plus
+`acg memory handoff` in the handoff skills. Everything else that writes,
+uploads, deletes or restarts a session waits at Claude Code's permission
+prompt. `tests/test_plugin_contract.py` holds that line.
+
 The 14 subcommand entries are user-only (`disable-model-invocation: true` for
 Claude Code and `agents/openai.yaml` `allow_implicit_invocation: false` for
 Codex), so they stay out of implicit context until picked. A separate `acg`

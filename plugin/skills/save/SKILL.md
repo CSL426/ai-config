@@ -3,7 +3,7 @@ name: save
 description: 把這台的設定收集起來,審閱後提交並上傳
 argument-hint: '[claude|codex|agy|all]'
 disable-model-invocation: true
-allowed-tools: Bash(acg status:*), Bash(ai-config status:*), Bash(acg push:*), Bash(ai-config push:*)
+allowed-tools: Bash(acg status:*), Bash(ai-config status:*)
 ---
 
 # save:收集這台的設定,審閱後提交並上傳

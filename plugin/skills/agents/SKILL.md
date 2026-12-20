@@ -3,7 +3,7 @@ name: agents
 description: 管理本機 herdr 窗格裡的 Claude、Codex、Antigravity：列出版本與狀態、工具更新後安全重開舊版窗格、招小弟派工、封存拋棄式 Codex 對話，或在 Codex 額度用完時切換帳號
 argument-hint: '[list | restart <窗格> | restart --stale [--dry-run] | reload-plugins [--dry-run] [--wait] | rc [status|enable|disable] | spawn | send | close | switch-account | prune-merged [--repo <dir>] [--yes] | tidy [--dry-run | --yes]]'
 disable-model-invocation: true
-allowed-tools: Bash(acg agents prune-merged), Bash(ai-config agents prune-merged), Bash(acg agents list), Bash(ai-config agents list), Bash(acg agents restart:*), Bash(ai-config agents restart:*), Bash(acg agents reload-plugins:*), Bash(ai-config agents reload-plugins:*), Bash(acg agents rc status), Bash(ai-config agents rc status), Bash(acg agents tidy), Bash(acg agents tidy --dry-run), Bash(ai-config agents tidy), Bash(ai-config agents tidy --dry-run)
+allowed-tools: Bash(acg agents list), Bash(ai-config agents list), Bash(acg agents rc status), Bash(ai-config agents rc status), Bash(acg agents tidy --dry-run), Bash(ai-config agents tidy --dry-run)
 ---
 
 # agents：本機 herdr 窗格裡的 agent

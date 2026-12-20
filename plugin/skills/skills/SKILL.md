@@ -3,7 +3,6 @@ name: skills
 description: 同步專案自己的技能:只寫在 .agents/skills,複製給 Claude,一份給三個工具用
 argument-hint: '[專案目錄] [--check]'
 disable-model-invocation: true
-allowed-tools: Bash(acg skill sync:*), Bash(ai-config skill sync:*)
 ---
 
 # skills:專案技能只寫一份

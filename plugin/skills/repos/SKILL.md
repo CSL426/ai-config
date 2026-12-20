@@ -2,7 +2,7 @@
 name: repos
 description: 查這台每晚同步哪些 git repo(例如知識庫)與上次結果,或加入、移除、立即同步
 disable-model-invocation: true
-allowed-tools: Bash(acg repos list), Bash(ai-config repos list), Bash(acg repos sync:*), Bash(ai-config repos sync:*)
+allowed-tools: Bash(acg repos list), Bash(ai-config repos list)
 ---
 
 # repos:每晚同步的 git repo

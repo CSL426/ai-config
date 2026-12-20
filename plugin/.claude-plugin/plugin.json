@@ -1,10 +1,14 @@
 {
   "name": "acg",
-  "version": "1.0.184",
-  "description": "Cross-AI CLI configuration manager and sync engine for Claude Code, Codex and Antigravity.",
+  "displayName": "acg",
+  "version": "1.0.185",
+  "description": "Slash commands for the acg CLI: sync Claude Code, Codex and Antigravity settings, skills and shared memory across machines, and hand a work thread to the next session. Requires the acg CLI.",
   "author": {
-    "name": "CSL426"
+    "name": "CSL426",
+    "url": "https://github.com/CSL426"
   },
+  "homepage": "https://github.com/CSL426/ai-config/tree/main/plugin",
+  "repository": "https://github.com/CSL426/ai-config",
   "license": "MIT",
   "keywords": [
     "config",
