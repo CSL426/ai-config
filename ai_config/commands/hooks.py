@@ -5,7 +5,7 @@ from ..paths import ENTRYPOINT
 
 USAGE = (
     f"Usage: {ENTRYPOINT} hooks <list|enable <名稱>|disable <名稱>|"
-    "share [<編號> --name <名稱> [--to both|codex|agy]]|unshare <名稱>>"
+    "share [<編號> --name <名稱> [--to both|codex|agy]]|unshare <名稱>|sync [--dry-run]>"
 )
 
 
@@ -21,6 +21,8 @@ def run_hooks(args: list[str]) -> int:
             return _share(rest)
         if action == "unshare" and len(rest) == 1:
             return _unshare(rest[0])
+        if action == "sync" and rest in ([], ["--dry-run"]):
+            return _sync(dry_run=bool(rest))
         if action in {"enable", "disable"} and len(rest) == 1:
             hook = hooks.REGISTRY.get(rest[0])
             if hook is None:
@@ -103,6 +105,39 @@ def _list_shared() -> None:
             f"Codex({home.name})尚無這些 hook 的信任紀錄。"
             f"執行 {ENTRYPOINT} apply codex 後可用 /hooks 檢查"
         )
+
+
+def _sync(*, dry_run: bool) -> int:
+    """Rewrite the shared hooks in Codex and Antigravity, and nothing else.
+
+    A shared hook changed in the data repository reaches them only through
+    apply, which also rewrites settings, rules and skills. After a pull that
+    changed only a hook that is too much to ask for: the stale command keeps
+    running against a path the new skills no longer have.
+    """
+    from .. import shared_hooks
+    from ..locking import apply_lock
+    from ..paths import tilde
+
+    _, broken = shared_hooks.load_readable()
+    for reason in broken:
+        log_error(f"{reason};修好之前不能同步")
+    if broken:
+        return 1
+    pending = [path for tool in ("codex", "agy") for path in shared_hooks.pending_projection(tool)]
+    if not pending:
+        log_success("Codex 與 Antigravity 的共用 hook 已經是最新的")
+        return 0
+    if dry_run:
+        for path in pending:
+            log_info(f"會改寫 {tilde(path)}")
+        return 0
+    with apply_lock():
+        changed = shared_hooks.project_tools(["codex", "agy"])
+    for path in changed:
+        log_success(f"shared hooks → {tilde(path)}")
+    log_info("只動了 hook 檔;設定、規則、技能沒有碰。Codex 用 /hooks 檢查信任")
+    return 0
 
 
 def _save(document: dict) -> None:

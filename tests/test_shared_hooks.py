@@ -1056,3 +1056,75 @@ def test_windows_snapshot_hides_console(world: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(subprocess, "run", run)
     shared_hooks._run_snapshot("acg-sidebar-agy-start", {"command": "fake"}, "{}", None)
     assert flags == [0x08000000]
+
+
+def _sync(*args: str) -> int:
+    from ai_config.commands.hooks import run_hooks
+
+    return run_hooks(["sync", *args])
+
+
+def test_hooks_sync_rewrites_a_stale_shared_hook_and_leaves_everything_else(
+    world: Path, capsys: pytest.CaptureFixture,
+) -> None:
+    old = shared_hooks.SharedHook(
+        "after-push", "PostToolUse", 'bash "$HOME/.claude/skills/pr-agent-review/x.sh"', matcher="Bash",
+    )
+    shared_hooks.write_definition(old)
+    shared_hooks.project_tools(["codex", "agy"])
+    config = world / ".codex" / "config.toml"
+    config.write_text('[tui]\nresume_cwd = "current"\n', encoding="utf-8")
+    # 資料庫裡的指令換了路徑,Codex 還是舊的
+    shared_hooks.write_definition(shared_hooks.SharedHook(
+        "after-push", "PostToolUse", 'bash "$HOME/.claude/skills/pr-ci/x.sh"', matcher="Bash",
+    ))
+    assert shared_hooks.pending_projection("codex")
+
+    assert _sync() == 0
+
+    for home in (".codex", ".codex-work"):
+        document = json.loads((world / home / "hooks.json").read_text(encoding="utf-8"))
+        [entry] = _entries(document, "PostToolUse")
+        assert "pr-ci" in entry["command"] and "pr-agent-review" not in entry["command"]
+    assert shared_hooks.pending_projection("codex") == []
+    # 只動 hook 檔:config.toml 裡只在這台的設定原封不動
+    assert config.read_text(encoding="utf-8") == '[tui]\nresume_cwd = "current"\n'
+    assert "shared hooks" in capsys.readouterr().out
+
+
+def test_hooks_sync_says_so_when_nothing_is_stale_and_dry_run_writes_nothing(
+    world: Path, capsys: pytest.CaptureFixture,
+) -> None:
+    shared_hooks.write_definition(PUSH)
+    shared_hooks.project_tools(["codex", "agy"])
+    assert _sync() == 0
+    assert "最新" in capsys.readouterr().out
+
+    shared_hooks.write_definition(shared_hooks.SharedHook("after-push", "PostToolUse", "bash changed", matcher="Bash"))
+    before = (world / ".codex" / "hooks.json").read_text(encoding="utf-8")
+
+    assert _sync("--dry-run") == 0
+
+    assert (world / ".codex" / "hooks.json").read_text(encoding="utf-8") == before
+    assert "會改寫" in capsys.readouterr().out
+    assert shared_hooks.pending_projection("codex")
+
+
+def test_hooks_sync_refuses_while_a_definition_is_broken(world: Path, capsys: pytest.CaptureFixture) -> None:
+    shared_hooks.write_definition(PUSH)
+    shared_hooks.project_tools(["codex", "agy"])
+    before = (world / ".codex" / "hooks.json").read_text(encoding="utf-8")
+    (shared_hooks.definitions_dir() / "broken.json").write_text("{", encoding="utf-8")
+
+    assert _sync() == 1
+
+    # 壞掉的定義不能讓同步默默把別的 hook 拿掉,而且要說是哪裡壞了
+    assert (world / ".codex" / "hooks.json").read_text(encoding="utf-8") == before
+    shown = capsys.readouterr()
+    assert "修好之前不能同步" in shown.out + shown.err
+
+
+def test_hooks_sync_takes_no_other_arguments() -> None:
+    from ai_config.commands.hooks import run_hooks
+
+    assert run_hooks(["sync", "--everything"]) == 1
