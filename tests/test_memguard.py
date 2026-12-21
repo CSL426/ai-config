@@ -30,6 +30,9 @@ class FakeDocker:
             raise memguard.DockerError(self.error)
         return dict(self.sizes)
 
+    def names(self):
+        return {row.id: row.name for row in self.rows}
+
     def stop(self, container):
         self.stopped.append(container)
         self.rows = [row for row in self.rows if row.id != container]
@@ -480,3 +483,104 @@ def test_heartbeat_file_is_valid_json(tmp_path):
 
     assert json.loads(path.read_text(encoding="utf-8"))["targets"] == ["中文"]
     assert not Path(str(path) + ".tmp").exists()
+
+
+# ── GPU 記憶體(統一記憶體的機器) ─────────────────────────────
+
+FULL_A = "a" * 64
+FULL_B = "b" * 64
+
+
+def fake_proc(tmp_path, cgroups):
+    for pid, text in cgroups.items():
+        folder = tmp_path / str(pid)
+        folder.mkdir()
+        (folder / "cgroup").write_text(text, encoding="utf-8")
+    return str(tmp_path)
+
+
+def smi(output, code=0):
+    def run(argv, **kwargs):
+        assert argv[0] == "nvidia-smi"
+        return subprocess.CompletedProcess(argv, code, stdout=output, stderr="")
+
+    return run
+
+
+def test_gpu_memory_is_summed_per_container_from_the_cgroup(tmp_path):
+    proc = fake_proc(tmp_path, {
+        101: f"0::/system.slice/docker-{FULL_A}.scope\n",
+        102: f"12:memory:/docker/{FULL_A}\n",
+        103: f"0::/system.slice/docker-{FULL_B}.scope\n",
+        104: "0::/user.slice/user-1000.slice/session-3.scope\n",
+    })
+
+    found = memguard.read_gpu_memory(
+        smi("101, 1000\n102, 500\n103, 2000\n104, 4000\n105, 700\n106, [N/A]\n"), proc,
+    )
+
+    # 104 不在容器裡、105 的 /proc 不見了、106 沒有數字:都略過
+    assert found == {FULL_A: 1500 * 1024, FULL_B: 2000 * 1024}
+
+
+@pytest.mark.parametrize("run", [
+    smi("", code=9),
+    lambda argv, **kwargs: (_ for _ in ()).throw(FileNotFoundError()),
+    lambda argv, **kwargs: (_ for _ in ()).throw(subprocess.TimeoutExpired(argv, 15)),
+])
+def test_a_missing_or_failing_nvidia_smi_gives_nothing_not_an_error(tmp_path, run):
+    assert memguard.read_gpu_memory(run, str(tmp_path)) == {}
+
+
+def test_gpu_memory_is_added_by_id_prefix_and_names_a_container_stats_missed():
+    usage = {"aaaaaaaaaaaa": ("trainer", 4 * GIB)}
+    gpu = {FULL_A: 6 * GIB, FULL_B: 9 * GIB}
+    names = {"aaaaaaaaaaaa": "trainer", "bbbbbbbbbbbb": "voice-zh"}
+
+    merged = memguard.add_gpu(usage, gpu, names)
+
+    assert merged == {"aaaaaaaaaaaa": ("trainer", 10 * GIB), "bbbbbbbbbbbb": ("voice-zh", 9 * GIB)}
+
+
+def gpu_guard(gpu_memory, gpu):
+    docker = FakeDocker(
+        [memguard.Row("aaaaaaaaaaaa", "a"), memguard.Row("bbbbbbbbbbbb", "b")],
+        usage={"aaaaaaaaaaaa": ("a", 4 * GIB), "bbbbbbbbbbbb": ("b", 1 * GIB)},
+    )
+    settings = memguard.Settings(threshold_gib=10.0, live=True, consecutive=1, gpu_memory=gpu_memory)
+    guard = memguard.Guard(settings, docker, meminfo=Memory(5), clock=lambda: 1000.0,
+                           log=lambda text: None, gpu=gpu)
+    return guard, docker
+
+
+def test_the_gpu_share_changes_who_is_stopped_first_only_when_enabled():
+    gpu = lambda: {"b" * 64: 20 * GIB}  # noqa: E731
+
+    on, docker_on = gpu_guard(True, gpu)
+    off, docker_off = gpu_guard(False, gpu)
+    on.tick()
+    off.tick()
+
+    assert docker_on.stopped[0] == "bbbbbbbbbbbb"
+    assert docker_off.stopped[0] == "aaaaaaaaaaaa"
+
+
+def test_a_failing_gpu_reader_falls_back_to_docker_stats():
+    def broken():
+        raise OSError("nvidia-smi exploded")
+
+    guard, docker = gpu_guard(True, broken)
+
+    guard.tick()
+
+    assert docker.stopped[0] == "aaaaaaaaaaaa"
+
+
+def test_gpu_memory_setting_is_validated_and_set_from_the_command(systemd):
+    assert memguard.validate(memguard.Settings(gpu_memory="yes"))
+
+    assert command.run_memguard(["enable", "--gpu-memory", "on"]) == 0
+    assert memguard.load()[0].gpu_memory is True
+    assert command.run_memguard(["enable", "--gpu-memory", "off"]) == 0
+    assert memguard.load()[0].gpu_memory is False
+    assert command.run_memguard(["enable", "--gpu-memory", "maybe"]) == 1
