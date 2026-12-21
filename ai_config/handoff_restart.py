@@ -89,9 +89,9 @@ def schedule(thread: str = "") -> str:
         if pane_agents.pane_pid(pane, kind) is None:
             raise RestartError(f"找不到窗格 {pane} 的 Codex 行程;請自己 /new 再接手")
         session = codex_thread.lower()
-    elif kind == pane_agents.AGY and not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+    elif kind == pane_agents.AGY and not _presence_readable(pane, kind):
         raise RestartError(
-            f"沒有 /proc 無法讀取窗格 {pane} 的 Antigravity 即時對話鎖（presence lock），"
+            f"讀不到窗格 {pane} 的 Antigravity 即時對話鎖（presence lock），"
             f"清空後無法確認新對話；請自己 {kind.new_command} 再接手"
         )
     else:
@@ -160,6 +160,14 @@ def report_failure(command: str, message: str, notify: bool = True) -> None:
         pane_driver.notify(message)
 
 
+def _presence_readable(pane: str, kind: pane_agents.Kind) -> bool:
+    """Whether the live conversation of an Antigravity pane can be read: /proc, or on Windows the OS."""
+    if pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+        return True
+    pid = pane_agents.pane_pid(pane, kind)
+    return pid is not None and bool(pane_agents.agy_presence_session(pid))
+
+
 def identity(pane: str, agent: dict, kind: pane_agents.Kind) -> "tuple[str, int | None]":
     """(conversation, pid) the pane holds now; Codex is read with `/status`, which types.
 
@@ -167,9 +175,9 @@ def identity(pane: str, agent: dict, kind: pane_agents.Kind) -> "tuple[str, int 
     herdr's foreground pid + `/status`; Antigravity requires `/proc` for its
     live presence lock.
     """
-    if kind == pane_agents.AGY and not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+    if kind == pane_agents.AGY and not _presence_readable(pane, kind):
         raise RestartError(
-            f"沒有 /proc 無法讀取窗格 {pane} 的 Antigravity 即時對話鎖（presence lock），無法確認新對話"
+            f"讀不到窗格 {pane} 的 Antigravity 即時對話鎖（presence lock），無法確認新對話"
         )
     pid = pane_agents.pane_pid(pane, kind)
     if kind == pane_agents.CODEX:

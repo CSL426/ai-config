@@ -510,9 +510,12 @@ foreground process info plus native executable paths (`QueryFullProcessImageName
 on Windows, `/bin/ps` on macOS). Claude panes can still restart in place when
 herdr confirms the foreground process and a separate shell and
 `~/.claude/sessions/<pid>.json` is readable; Codex (missing
-`CODEX_HOME`/`CODEX_SQLITE_HOME`) and Antigravity (missing live presence lock)
-are skipped with the specific missing reason rather than refusing the whole
-platform.
+`CODEX_HOME`/`CODEX_SQLITE_HOME`) is skipped with the specific missing reason
+rather than refusing the whole platform. An Antigravity pane restarts in place
+when the OS can name the conversation its process holds: on native Windows acg asks
+the Restart Manager which process has each `presence/<id>.lock` open and needs
+exactly one lock held by the pane's foreground process; on macOS nothing can
+be asked, so it is skipped with "presence lock" as the reason.
 
 `{entrypoint} agents rc [status|enable|disable]` controls automatic Remote
 Control for Claude Code inside herdr panes (off by default). The preference is
@@ -639,8 +642,9 @@ the pane name and, for a thread-less Claude pickup, the session name with
 conversation and reports, leaving the thread unclaimed. `claude --resume`
 applies an update but keeps the context, so it never replaces this. It refuses outside herdr, for unsupported agents, when Codex/Antigravity omits
 a thread name, when Codex's own thread id (`CODEX_THREAD_ID`) or foreground
-process cannot be found, when Antigravity runs without `/proc` (macOS and
-native Windows, where its live presence lock cannot be read), and when no
+process cannot be found, when Antigravity's live presence lock cannot be read
+(macOS, or native Windows when the Restart Manager does not name exactly one lock held by
+the pane's process), and when no
 thread is waiting; a Codex pane is confirmed with `/status` to still hold that
 thread before `/new`. When it cannot go on it types nothing
 more and leaves a line in acg's hook log. One restart runs per pane at a time,

@@ -454,3 +454,25 @@ def test_the_detached_half_gives_up_on_background_work_that_never_ends(
     assert hr.run_detached(["w1:p1", "s1", ""]) == 1
     assert tries[-1] - tries[0] <= agents_restart.BACKGROUND_WAIT_LIMIT
     assert logged and "背景工作還沒做完" in logged[0] and "窗格維持原狀" in logged[0]
+
+
+def test_agy_presence_is_readable_without_proc_only_when_the_os_names_a_conversation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: False)
+    monkeypatch.setattr(pane_agents, "pane_pid", lambda pane, kind, **_kw: 4242)
+
+    monkeypatch.setattr(pane_agents, "agy_presence_session", lambda pid, **_kw: "conv-live")
+    assert hr._presence_readable("w1:p3", pane_agents.AGY) is True
+
+    monkeypatch.setattr(pane_agents, "agy_presence_session", lambda pid, **_kw: "")
+    assert hr._presence_readable("w1:p3", pane_agents.AGY) is False
+
+    monkeypatch.setattr(pane_agents, "pane_pid", lambda pane, kind, **_kw: None)
+    assert hr._presence_readable("w1:p3", pane_agents.AGY) is False
+
+
+def test_agy_presence_is_readable_with_proc_without_asking_the_os(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: True)
+
+    assert hr._presence_readable("w1:p3", pane_agents.AGY) is True

@@ -21,6 +21,7 @@ import re
 import shlex
 import shutil
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -330,16 +331,47 @@ def _dev_ino_key(path: Path) -> str:
     return f"{major_fn(st.st_dev):02x}:{minor_fn(st.st_dev):02x}:{st.st_ino}"
 
 
+def _held_presence_session(
+    pid: int, presence_dir: Path, holders: "Callable[[Path], set[int] | None]",
+) -> str:
+    """The conversation whose lock `pid` holds, asked of the OS instead of /proc.
+
+    Anything short of exactly one lock held by exactly this pid gives '': an
+    agent restarted into the wrong conversation is worse than one left alone.
+    """
+    if not presence_dir.is_dir():
+        return ""
+    held = []
+    for lock in sorted(presence_dir.glob("*.lock")):
+        who = holders(lock)
+        if who and pid in who:
+            held.append(lock.stem)
+    return held[0] if len(held) == 1 else ""
+
+
 def agy_presence_session(
     pid: "int | None",
     *,
     proc_root: Path = PROC_ROOT,
     agy_home: "Path | None" = None,
+    holders: "Callable[[Path], set[int] | None] | None" = None,
 ) -> str:
-    """Read an agy process's conversation id from its open `presence/<id>.lock`."""
-    if pid is None or pid <= 0 or not _is_proc_available(proc_root):
+    """Read an agy process's conversation id from its open `presence/<id>.lock`.
+
+    With /proc that is its open fds and flocks. Without it (native Windows) the
+    OS is asked who holds each lock; `holders` replaces that question in tests.
+    """
+    if pid is None or pid <= 0:
         return ""
     presence_dir = (agy_home if agy_home is not None else paths.AGY_HOME) / "presence"
+    if holders is None and not _is_proc_available(proc_root) and proc_root == PROC_ROOT and os.name == "nt":
+        from . import file_holders
+
+        holders = file_holders.holders
+    if holders is not None and not _is_proc_available(proc_root):
+        return _held_presence_session(pid, presence_dir, holders)
+    if not _is_proc_available(proc_root):
+        return ""
     expected_dirs = {os.path.normcase(os.path.normpath(str(presence_dir)))}
     with contextlib.suppress(OSError):
         expected_dirs.add(os.path.normcase(str(presence_dir.resolve())))

@@ -443,11 +443,14 @@ def _fail(pane: str, kind: str, reason: str) -> RestartOutcome:
 def _native_restart_target(pane: str, agent: dict, kind: pane_agents.Kind) -> int:
     if kind == pane_agents.CODEX:
         raise PaneError("讀不到原行程的 CODEX_HOME／CODEX_SQLITE_HOME，無法保留 Codex 帳號與資料庫")
-    if kind == pane_agents.AGY:
-        raise PaneError("讀不到 Antigravity 的即時對話記錄（presence lock），無法安全重開")
     pid = pane_agents.pane_pid(pane, kind)
     if pid is None:
-        raise PaneError("herdr 無法確認窗格裡的 Claude 前景行程，無法安全重開")
+        suffix = "（presence lock 需要它的行程）" if kind == pane_agents.AGY else ""
+        raise PaneError(f"herdr 無法確認窗格裡的 {kind.name} 前景行程{suffix}，無法安全重開")
+    # Antigravity 沒有 session 記錄檔,只有它握著的 presence lock;問不出是哪一段就不重開,
+    # 用 herdr 回報的 id 可能是 /clear 之前的舊對話
+    if kind == pane_agents.AGY and not pane_agents.agy_presence_session(pid):
+        raise PaneError("讀不到 Antigravity 的即時對話記錄（presence lock），無法安全重開")
     info = pane_driver.process_info(pane)
     shell = info.get("shell_pid")
     if type(shell) is not int or shell <= 0 or shell == pid or not info.get("foreground_process_group_id"):
