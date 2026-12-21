@@ -260,6 +260,58 @@ def test_parse_codex_status_session(screen: str, expected: str) -> None:
 # --- Fake /proc: pane_pid, session_id, agy presence lock, Claude record ---
 
 
+def _locks(tmp_path: Path, *stems: str) -> Path:
+    home = tmp_path / "agy"
+    (home / "presence").mkdir(parents=True)
+    for stem in stems:
+        (home / "presence" / f"{stem}.lock").write_text("", encoding="utf-8")
+    return home
+
+
+def test_agy_presence_without_proc_asks_the_os_who_holds_each_lock(tmp_path: Path) -> None:
+    home = _locks(tmp_path, "conv-a", "conv-b", "conv-old")
+    held = {"conv-a": {10, 11}, "conv-b": {4242}, "conv-old": set()}
+
+    found = pane_agents.agy_presence_session(
+        4242, proc_root=tmp_path / "no-proc", agy_home=home,
+        holders=lambda lock: held[lock.stem],
+    )
+
+    assert found == "conv-b"
+
+
+def test_agy_presence_without_proc_gives_nothing_unless_exactly_one_lock_matches(tmp_path: Path) -> None:
+    home = _locks(tmp_path, "conv-a", "conv-b")
+    both = {"conv-a": {4242}, "conv-b": {4242}}
+    nobody = {"conv-a": {1}, "conv-b": {2}}
+
+    def ask(held):
+        return pane_agents.agy_presence_session(
+            4242, proc_root=tmp_path / "no-proc", agy_home=home, holders=lambda lock: held[lock.stem],
+        )
+
+    assert ask(both) == ""
+    assert ask(nobody) == ""
+    # 作業系統答不出來(None)不能當成「沒人握著」也不能當成命中
+    assert pane_agents.agy_presence_session(
+        4242, proc_root=tmp_path / "no-proc", agy_home=home, holders=lambda lock: None,
+    ) == ""
+    assert pane_agents.agy_presence_session(
+        4242, proc_root=tmp_path / "no-proc", agy_home=tmp_path / "missing", holders=lambda lock: {4242},
+    ) == ""
+
+
+def test_agy_presence_prefers_proc_when_it_exists(tmp_path: Path) -> None:
+    home = _locks(tmp_path, "conv-a")
+    proc = tmp_path / "proc"
+    _make_proc(proc, 7, comm="agy", cmdline=["agy"], environ={})
+
+    # /proc 在就走 /proc:這個 pid 沒開任何鎖,就算詢問函式說它握著也不採用
+    assert pane_agents.agy_presence_session(
+        7, proc_root=proc, agy_home=home, holders=lambda lock: {7},
+    ) == ""
+
+
 def test_pane_pid_maps_pane_and_filters_helpers_and_sessions(tmp_path: Path) -> None:
     proc = tmp_path / "proc"
     sock_a = "/run/herdr/default.sock"

@@ -570,6 +570,54 @@ def test_restart_claude_fails_if_forced_rc_does_not_establish_bridge(
     assert "remote-control is active" in outcome.detail
 
 
+def _native_agy(monkeypatch: pytest.MonkeyPatch, lock: str) -> None:
+    """A Windows-like host: no /proc, herdr names the agy process, the OS names its lock."""
+    monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: False)
+    monkeypatch.setattr(pane_agents, "pane_pid", lambda pane, kind, **_kw: 4242)
+    monkeypatch.setattr(
+        pane_agents, "agy_presence_session", lambda pid, **_kw: lock if pid == 4242 else "",
+    )
+    monkeypatch.setattr(
+        agents_restart.pane_driver, "process_info",
+        lambda pane: {"shell_pid": 77, "foreground_process_group_id": 4242},
+    )
+    monkeypatch.setattr(agents_restart, "_identity", lambda pane, agent, kind, pid: lock)
+
+
+def test_native_agy_is_restartable_when_the_os_names_its_conversation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _native_agy(monkeypatch, "conv-live")
+
+    pid = agents_restart._native_restart_target("w1:p3", {"agent": "agy"}, pane_agents.AGY)
+
+    assert pid == 4242
+
+
+def test_native_agy_stays_refused_when_no_conversation_can_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _native_agy(monkeypatch, "")
+
+    with pytest.raises(agents_restart.PaneError, match="presence lock"):
+        agents_restart._native_restart_target("w1:p3", {"agent": "agy"}, pane_agents.AGY)
+
+
+def test_native_agy_without_a_foreground_process_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    _native_agy(monkeypatch, "conv-live")
+    monkeypatch.setattr(pane_agents, "pane_pid", lambda pane, kind, **_kw: None)
+
+    with pytest.raises(agents_restart.PaneError, match="agy 前景行程"):
+        agents_restart._native_restart_target("w1:p3", {"agent": "agy"}, pane_agents.AGY)
+
+
+def test_native_codex_is_still_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: False)
+
+    with pytest.raises(agents_restart.PaneError, match="CODEX_HOME"):
+        agents_restart._native_restart_target("w1:p2", {"agent": "codex"}, pane_agents.CODEX)
+
+
 def test_cli_restart_stale_warns_when_staleness_unknown_without_proc(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
