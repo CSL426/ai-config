@@ -2,7 +2,7 @@
 name: handoffs
 description: 列出這個專案還沒被接手的工作線
 disable-model-invocation: true
-allowed-tools: Bash(acg memory handoff list), Bash(ai-config memory handoff list)
+allowed-tools: Bash(acg memory handoff list:*), Bash(ai-config memory handoff list:*)
 ---
 
 # handoffs:列出還沒被接手的工作線

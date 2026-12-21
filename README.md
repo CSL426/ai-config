@@ -226,6 +226,7 @@ machine.
 | Save the notebook every night | `acg memory autopush enable [hour]` | Every machine; give each a different hour |
 | Update Claude Code, Codex, Antigravity and acg nightly | `acg autoupdate enable` | Every machine; runs in the autopush slot |
 | Start a tool's five-hour usage window at chosen times | `acg keepalive enable [HH:MM ...] [tool]` | **One machine per account**; the window belongs to the account |
+| Stop labelled experiment containers before memory runs out | `acg memguard enable` (dry-run first, then `--live`); label containers `acg.memguard` | Linux hosts that run heavy jobs; settings stay local |
 | Send messages to other live sessions | `acg msg setup`, then start Claude with `claude-msg`; or start any agent in [herdr](https://github.com/herdrdev/herdr) | Linux and Windows; macOS Claude cannot receive yet. Antigravity receives only when it runs in herdr |
 | Record Codex and Antigravity sessions in the journal | `acg memory enable codex` / `agy` | Where you use them |
 | Refuse commit messages that are not `type: description` | `acg hooks enable commit-style` | Optional |
@@ -462,7 +463,7 @@ on every update, so the plugin and the CLI always move together. Without a pin
 the marketplace follows `main`, and a tool can refresh `/acg` ahead of the CLI.
 
 Each subcommand is its own entry (`/acg:status`, `/acg:sync`, `/acg:save`,
-`/acg:share`, `/acg:skills`, `/acg:hooks`, `/acg:memory`, `/acg:keepalive`,
+`/acg:share`, `/acg:skills`, `/acg:hooks`, `/acg:memory`, `/acg:keepalive`, `/acg:memguard`,
 `/acg:autoupdate`, `/acg:repos`, `/acg:msg`, and three for session handoff:
 `/acg:handoff` records where a work thread got to, `/acg:handoffs` lists
 waiting threads, and `/acg:pickup` claims the threads this session left, all
@@ -470,6 +471,13 @@ of them at once, and reads their notes back; Codex lists them as
 `acg:<subcommand>`). Typing `/acg <subcommand>` does the same.
 The journal answers what happened in a project; handoff answers where one thread
 got to, which matters when several sessions work on the same project at once.
+
+[plugin/README.md](plugin/README.md) is the plugin's own page: what it runs,
+what acg reads and writes, and where data goes. The plugin has no hooks or MCP
+servers, and its skills pre-approve only commands that read, plus
+`acg memory handoff` in the handoff skills. Everything else that writes,
+uploads, deletes or restarts a session waits at Claude Code's permission
+prompt. `tests/test_plugin_contract.py` holds that line.
 
 The 14 subcommand entries are user-only (`disable-model-invocation: true` for
 Claude Code and `agents/openai.yaml` `allow_implicit_invocation: false` for

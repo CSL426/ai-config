@@ -3,7 +3,6 @@ name: share
 description: 把一個 Claude 技能分享給 Codex 與 Antigravity
 argument-hint: '<技能名稱> [--to both|codex|agy]'
 disable-model-invocation: true
-allowed-tools: Bash(acg share:*), Bash(ai-config share:*), Bash(acg unshare:*), Bash(ai-config unshare:*)
 ---
 
 # share:把 Claude 技能分享給 Codex 與 Antigravity

@@ -3,7 +3,6 @@ name: hooks
 description: 列出這台的 Claude Code hook,或把一個 Claude Code hook 分享給 Codex 與 Antigravity(共用 hook)
 argument-hint: '[list | share [<編號> --name <名稱> [--to both|codex|agy]] | unshare <名稱>]'
 disable-model-invocation: true
-allowed-tools: Bash(acg hooks:*), Bash(ai-config hooks:*), Bash(acg apply:*), Bash(ai-config apply:*)
 ---
 
 # hooks:本機 hook 與共用 hook
