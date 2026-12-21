@@ -62,7 +62,7 @@ project, status, pull, push, and sync.
 | `share <name> [--to both\\|codex\\|agy]` | copy an existing Claude/plugin skill into shared sources |
 | `unshare <name> [--from both\\|codex\\|agy]` | remove shared sources only; apply updates mirrors |
 | `completion` | print the Bash or PowerShell completion script |
-| `hooks <list\\|enable\\|disable\\|share\\|unshare>` | machine-local hooks, and Claude Code hooks shared with Codex and Antigravity |
+| `hooks <list\\|enable\\|disable\\|share\\|unshare\\|sync [--dry-run]>` | machine-local hooks, and Claude Code hooks shared with Codex and Antigravity; `sync` rewrites only the shared hooks in Codex and Antigravity |
 | `reset` | wipe configs to an empty skeleton; always confirms, and `--yes` does NOT pass it |
 | `--yes` / `-y` | global: answer every [y/N] with yes (push, deploy, skill remove). Not reset. `--force` / `-f` is the older name. |
 
@@ -1078,6 +1078,10 @@ database, and from then on `apply` writes it into every tool: Claude Code's
 Antigravity's `~/.gemini/config/hooks.json`. `hooks unshare <name>` puts it
 back into Claude Code only. The projected copies are acg-owned, so gather
 never takes them back and a removed definition leaves every tool.
+`hooks sync [--dry-run]` rewrites only those projected copies (each Codex
+home's `hooks.json`, Antigravity's hook file) and records Codex's trust: after a
+pull that changed a shared hook, apply's settings, rules and skills do not have
+to ride along. `--dry-run` lists the files it would write.
 
 Write the hook for Claude Code: Codex takes the same format and payload
 (`tool_name` `Bash`, the output in `tool_response`, context back through

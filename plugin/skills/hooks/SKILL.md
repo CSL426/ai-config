@@ -1,7 +1,7 @@
 ---
 name: hooks
 description: 列出這台的 Claude Code hook,或把一個 Claude Code hook 分享給 Codex 與 Antigravity(共用 hook)
-argument-hint: '[list | share [<編號> --name <名稱> [--to both|codex|agy]] | unshare <名稱>]'
+argument-hint: '[list | share [<編號> --name <名稱> [--to both|codex|agy]] | unshare <名稱> | sync [--dry-run]]'
 disable-model-invocation: true
 ---
 
@@ -31,6 +31,13 @@ disable-model-invocation: true
   同一窗格成功回報後暫停 15 秒，畫面空白或查詢失敗可在下一事件重試。
   context 剩餘低於 30% 黃、低於 15% 紅，Codex 五小時或週用量
   超過 70% 黃、超過 90% 紅，取最嚴重的顏色，其餘為綠。這些名稱保留，不能 `unshare`。
+
+## 只同步共用 hook
+
+資料庫裡的共用 hook 改了(例如指令換了路徑),Codex 與 Antigravity 要等下一次 `acg apply` 才會收到,
+而 `apply` 連設定、規則、技能一起套,Codex 的 `config.toml` 若有只在這台的設定會被蓋掉。只想讓兩邊的
+hook 跟上時用 `acg hooks sync`:它只改寫每個 CODEX_HOME 的 `hooks.json` 與 Antigravity 的 hook 檔,
+並記下 Codex 的信任;`--dry-run` 先列出會動哪些檔。會改檔,所以先問使用者,不要自己跑。
 
 ## 分享
 

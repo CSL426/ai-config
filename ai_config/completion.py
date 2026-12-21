@@ -50,7 +50,7 @@ TOOL_COMMANDS = ("init", "apply", "project", "status", "pull", "push", "sync")
 CATEGORY_COMMANDS = ("apply", "init", "status")
 SETUP_OPTIONS = ("--data-dir", "--repo-url", "--remote-name", "--replace-remote")
 DEPLOY_OPTIONS = ("--profile", "--save-as", "--remove")
-HOOKS_COMMANDS = ("list", "enable", "disable", "share", "unshare")
+HOOKS_COMMANDS = ("list", "enable", "disable", "share", "unshare", "sync")
 MEMORY_COMMANDS = (
     "status", "enable", "disable", "adopt", "release", "path", "push",
     "handoff", "autopush", "prune", "rekey",
