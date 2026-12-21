@@ -53,6 +53,8 @@ MAX_INTERVAL = 600
 MAX_CONSECUTIVE = 60
 UNIT_NAME = "acg-memguard"
 
+# cgroup v1 是 /docker/<id>,v2 是 docker-<id>.scope
+_CONTAINER_ID = re.compile(r"docker[-/]([0-9a-f]{64})")
 _SIZE = re.compile(r"^\s*([0-9]*\.?[0-9]+)\s*([A-Za-z]*)\s*$")
 _UNITS = {
     "": 1 / 1024, "b": 1 / 1024,
@@ -74,6 +76,8 @@ class Settings:
     interval: int = DEFAULT_INTERVAL
     consecutive: int = DEFAULT_CONSECUTIVE
     live: bool = False
+    # 統一記憶體的機器(GB10)上,CUDA 佔的記憶體 docker stats 算不到;獨立顯存的機器不能加
+    gpu_memory: bool = False
 
 
 def _state_dir() -> Path:
@@ -108,6 +112,8 @@ def validate(settings: Settings) -> list[str]:
         problems.append(f"consecutive 要是 1 到 {MAX_CONSECUTIVE} 的整數")
     if not isinstance(settings.live, bool):
         problems.append("live 要是 true 或 false")
+    if not isinstance(settings.gpu_memory, bool):
+        problems.append("gpu_memory 要是 true 或 false")
     return problems
 
 
@@ -202,6 +208,7 @@ class Target:
 class Docker(Protocol):
     def labelled(self) -> list[Row]: ...
     def usage(self) -> dict[str, "tuple[str, int]"]: ...
+    def names(self) -> dict[str, str]: ...
     def stop(self, container: str) -> None: ...
 
 
@@ -243,8 +250,71 @@ class DockerCli:
                 usage[fields[0]] = (fields[1], parse_size(fields[2].split("/")[0]))
         return usage
 
+    def names(self) -> dict[str, str]:
+        out = self._run("ps", "--format", "{{.ID}}\t{{.Names}}")
+        found = {}
+        for line in out.splitlines():
+            fields = line.split("\t")
+            if len(fields) == 2 and fields[0]:
+                found[fields[0]] = fields[1]
+        return found
+
     def stop(self, container: str) -> None:
         self._run("stop", "-t", str(STOP_TIMEOUT), container, timeout=STOP_TIMEOUT + 30)
+
+
+def read_gpu_memory(
+    run: Callable = subprocess.run, proc: str = "/proc",
+) -> dict[str, int]:
+    """KiB of GPU memory per container (full id), from nvidia-smi and each process's cgroup.
+
+    Anything that cannot be read leaves that process out; no nvidia-smi at all
+    gives an empty answer, never an error: the watchdog must not stop watching
+    because a driver tool is missing.
+    """
+    try:
+        done = run(
+            ["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, **UTF8, timeout=15, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if done.returncode != 0:
+        return {}
+    totals: dict[str, int] = {}
+    for line in done.stdout.splitlines():
+        pid, _, used = line.partition(",")
+        pid = pid.strip()
+        try:
+            kib = int(float(used) * 1024)
+        except ValueError:
+            continue  # [N/A] 之類
+        if not pid.isdigit():
+            continue
+        try:
+            cgroup = Path(proc, pid, "cgroup").read_text(encoding="utf-8")
+        except OSError:
+            continue
+        found = _CONTAINER_ID.search(cgroup)
+        if found:
+            totals[found[1]] = totals.get(found[1], 0) + kib
+    return totals
+
+
+def add_gpu(
+    usage: dict[str, "tuple[str, int]"], gpu: dict[str, int], names: dict[str, str],
+) -> dict[str, "tuple[str, int]"]:
+    """Add each container's GPU memory to what docker stats measured.
+
+    docker ids are short in `ps` and `stats` and full in a cgroup path, so a full
+    id is matched by prefix. A container docker stats did not list is added by name.
+    """
+    merged = dict(usage)
+    for full, kib in gpu.items():
+        key = next((short for short in (*merged, *names) if full.startswith(short)), full[:12])
+        name, base = merged.get(key, (names.get(key, key), 0))
+        merged[key] = (name, base + kib)
+    return merged
 
 
 def effective_threshold(
@@ -283,6 +353,7 @@ class Guard:
     meminfo: Callable[[], "tuple[int, int]"] = read_meminfo
     clock: Callable[[], float] = time.time
     log: Callable[[str], None] = print
+    gpu: Callable[[], dict[str, int]] = read_gpu_memory
     problems: list = field(default_factory=list)
     strikes: int = 0
     cooldown_until: float = 0.0
@@ -294,6 +365,16 @@ class Guard:
     @property
     def mode(self) -> str:
         return "live" if self.settings.live else "dry-run"
+
+    def sizes(self) -> dict[str, "tuple[str, int]"]:
+        """What each container uses; docker stats, plus the GPU's share on unified memory."""
+        usage = self.docker.usage()
+        if not self.settings.gpu_memory:
+            return usage
+        try:
+            return add_gpu(usage, self.gpu(), self.docker.names())
+        except (DockerError, OSError, ValueError):
+            return usage
 
     def targets(self, machine_kib: int) -> list[Target]:
         found = []
@@ -311,7 +392,7 @@ class Guard:
         if not candidates:
             return []
         try:
-            usage = self.docker.usage()
+            usage = self.sizes()
         except DockerError:
             usage = {}
         return order_candidates(candidates, usage)
@@ -383,7 +464,7 @@ class Guard:
 
     def _note_top(self, avail: int) -> None:
         try:
-            usage = self.docker.usage()
+            usage = self.sizes()
         except DockerError as exc:
             self.notice = [f"MemAvailable {_fmt(avail)} 但列不出容器用量:{exc}"]
             self.log(self.notice[0])

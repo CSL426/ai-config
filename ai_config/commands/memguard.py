@@ -13,7 +13,7 @@ from ..subproc import UTF8
 _USAGE = (
     "Usage: {entry} memguard <status|check|run|disable>\n"
     "       {entry} memguard enable [--threshold-gib N | --threshold-pct P] "
-    "[--interval 秒] [--consecutive N] [--live | --dry-run]"
+    "[--interval 秒] [--consecutive N] [--live | --dry-run] [--gpu-memory on|off]"
 )
 
 
@@ -80,6 +80,12 @@ def _parse_enable(args: list) -> "tuple[dict, str]":
             "--threshold-gib": ("threshold_gib", float), "--threshold-pct": ("threshold_pct", float),
             "--interval": ("interval", int), "--consecutive": ("consecutive", int),
         }
+        if name == "--gpu-memory":
+            raw = inline if equals else next(values, "")
+            if raw not in ("on", "off"):
+                return {}, f"--gpu-memory 要給 on 或 off,收到 {raw!r}"
+            changes["gpu_memory"] = raw == "on"
+            continue
         if name not in kinds:
             return {}, f"不認得 {flag}"
         key, kind = kinds[name]
@@ -190,6 +196,8 @@ def _status() -> int:
     for line in problems:
         log_warn(line)
     log_info(f"模式:{'真的停止' if settings.live else '乾跑(只記錄,不停容器)'};門檻 {_threshold_text(settings)}")
+    if settings.gpu_memory:
+        log_info("排序與通知會把 GPU 記憶體(nvidia-smi)算進容器用量")
     beat = memguard.read_heartbeat()
     if beat is None:
         if installed:
