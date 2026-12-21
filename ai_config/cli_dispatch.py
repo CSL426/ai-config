@@ -385,6 +385,11 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
 
         return run_keepalive(args[1:])
 
+    if cmd == "memguard":
+        from .commands.memguard import run_memguard
+
+        return run_memguard(args[1:])
+
     if cmd == "autoupdate":
         from .commands.autoupdate import run_autoupdate
 

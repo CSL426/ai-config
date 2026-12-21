@@ -37,6 +37,7 @@ tag that `acg --version` prints, for example `CSL426/ai-config#v1.0.184`.
 | `/acg:hooks` | Lists hooks, or shares a Claude Code hook with Codex and Antigravity |
 | `/acg:memory` | Shows the state of shared memory |
 | `/acg:keepalive` | Shows the usage-window schedule (read-only) |
+| `/acg:memguard` | Shows the memory watchdog's state and heartbeat (read-only) |
 | `/acg:autoupdate` | Shows the nightly schedule and last night's result (read-only) |
 | `/acg:repos` | Lists the git repositories this machine syncs each night |
 | `/acg:agents` | Lists agents in herdr panes; restarts or tidies them when you ask |
@@ -92,6 +93,9 @@ that machine:
 - **Repo sync** (`acg repos add`) commits and pushes the repositories you list.
 - **Keepalive** (`acg keepalive enable`) sends a short prompt with each tool, on your
   own account, to start the five-hour usage window at a time you choose.
+- **Memory watchdog** (`acg memguard enable`, Linux) runs a user service that stops docker
+  containers you labelled `acg.memguard` when free memory stays low. It starts in dry-run
+  and never touches an unlabelled container.
 
 `acg update` also installs or updates this plugin for Claude Code, Codex and
 Antigravity. Set `AI_CONFIG_NO_PLUGIN=1` to stop that.

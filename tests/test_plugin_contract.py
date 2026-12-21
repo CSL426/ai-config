@@ -23,6 +23,9 @@ READ_ONLY = (
     "memory autopush status",
     "memory handoff list:*",
     "keepalive status",
+    "memguard status",
+    # 只列出現在會停誰,不停任何容器
+    "memguard check",
     "autoupdate status",
     "autoupdate tidy status",
     "autoupdate restart-sessions status",

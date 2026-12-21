@@ -40,6 +40,7 @@ project, status, pull, push, and sync.
 | `deploy --remove [dir]` | take back everything deploy put into that project |
 | `list` | managed tools, file counts, backup snapshot count |
 | `keepalive <status\\|enable [HH:MM ...]\\|disable\\|send> [tool]` | anchor this machine's usage window for claude, codex or agy; off by default, settings stay local |
+| `memguard <status\\|check\\|run\\|disable>` / `memguard enable [--threshold-gib N \\| --threshold-pct P] [--interval S] [--consecutive N] [--live \\| --dry-run]` | Linux only: a systemd user service that stops containers labelled `acg.memguard` when free memory stays low; unlabelled containers are never touched; starts in dry-run; settings stay local |
 | `autoupdate <status\\|enable [hour]\\|disable\\|run\\|restart-sessions [status\\|enable\\|disable]\\|reload-plugins [status\\|enable\\|disable]>` | update acg, Claude Code, Codex, Antigravity and herdr nightly, before the memory push; off by default; `restart-sessions` optionally runs `agents restart --stale` afterwards, and `reload-plugins` refreshes idle panes when an acg plugin version changes |
 | `agents list \\| restart (<pane> \\| --stale) [--dry-run]` | list local herdr panes running claude/codex/agy with versions and staleness, or safely restart idle panes in place while preserving sessions; a Claude pane whose background work is still running is waited on (its /exit question is cancelled with Esc, never answered, so the work keeps running) up to 30m, then skipped |
 | `agents reload-plugins [--dry-run] [--wait]` | refresh idle empty-box herdr panes after an acg plugin update (`/reload-plugins` for Claude; in-place restart for Codex/agy); busy/draft panes are waited on up to 30m, then Claude gets `/reload-plugins` and Codex/agy an `acg msg` herdr notice |
@@ -912,6 +913,32 @@ Codex archives spawned subagents with their parent, so tidy skips a parent
 when one of its descendants is in use or has a persistent working directory.
 Archiving requires Codex 0.174 or later. Recover a thread with
 `codex unarchive <id>` using the original Codex home and SQLite settings.
+
+### Memory watchdog
+
+A memory-heavy job (training, evaluation) can fill a machine, and on a
+unified-memory host that stops the whole machine, not only the job.
+`{entrypoint} memguard enable` installs one systemd user service
+(Linux only; check `loginctl show-user $USER -p Linger` so it survives a
+reboot) that samples `MemAvailable` every few seconds and, once it has stayed
+below the machine's threshold for `--consecutive` samples, stops the
+containers that carry the label `acg.memguard`, the highest threshold first
+and then the biggest user, one at a time until memory recovers. It never
+restarts anything. A container without that label is never touched, production
+services included: give an experiment container the label (`--label acg.memguard=<name>`
+or `labels:` in compose) and nothing else.
+`--label acg.memguard.min-gib=<n>` on a container raises its own threshold so it
+is stopped earlier; it cannot go below the machine's. The default threshold is
+12% of total memory and at least 2 GiB; `--threshold-gib` or `--threshold-pct`
+change it. `enable` starts in dry-run, which only logs who it would stop; read
+`memguard.log` in the state directory, then switch with `memguard enable --live`.
+`memguard check` samples once and prints who would be stopped, without stopping
+anyone; `status` reports the heartbeat. With no labelled container and memory
+very low it stops nothing and logs the biggest containers instead.
+The heartbeat file `memguard.heartbeat` in the state directory is rewritten every
+sample (keys: `ts`, `avail_kib`, `threshold_kib`, `mode`, `targets`, `docker`,
+`notice`, `last_action`); it is fresh while `ts` is under three intervals old.
+Settings, heartbeat and log stay on this machine.
 
 ### Anchoring the usage window
 

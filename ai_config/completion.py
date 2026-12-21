@@ -22,6 +22,7 @@ COMMANDS = (
     "msg",
     "agents",
     "autoupdate",
+    "memguard",
     "apps",
     "repos",
     "gui",
