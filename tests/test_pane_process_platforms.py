@@ -116,9 +116,10 @@ def test_native_restart_checks_session_record_and_codex_environment_before_exit(
     assert fake.typed_lines() == []
 
 
-def test_native_agy_handoff_refuses_before_scheduling(fake, monkeypatch):
+def test_native_agy_handoff_refuses_before_scheduling_when_no_conversation_can_be_read(fake, monkeypatch):
     monkeypatch.setenv("HERDR_PANE_ID", PANE)
     fake.add(PANE, kind="agy", session="conv", real="conv")
+    monkeypatch.setattr(pane_agents, "agy_presence_session", lambda pid, **_kw: "")
     spawn = Mock()
     monkeypatch.setattr(handoff_restart.pane_driver, "spawn_detached", spawn)
     monkeypatch.setattr(handoff_restart, "_require_pending", lambda thread: None)
@@ -127,6 +128,20 @@ def test_native_agy_handoff_refuses_before_scheduling(fake, monkeypatch):
 
     spawn.assert_not_called()
     assert fake.typed_lines() == []
+
+
+def test_native_agy_handoff_schedules_when_the_os_names_its_conversation(fake, monkeypatch):
+    monkeypatch.setenv("HERDR_PANE_ID", PANE)
+    fake.add(PANE, kind="agy", session="conv", real="conv")
+    monkeypatch.setattr(pane_agents, "agy_presence_session", lambda pid, **_kw: "conv")
+    spawn = Mock(return_value=PANE)
+    monkeypatch.setattr(handoff_restart.pane_driver, "spawn_detached", spawn)
+    monkeypatch.setattr(handoff_restart, "_require_pending", lambda thread: None)
+
+    handoff_restart.schedule("thread")
+
+    spawn.assert_called_once()
+    assert spawn.call_args.args[0][2] == "conv"
 
 
 def test_windows_claude_old_exe_and_version_named_process_match(monkeypatch):
