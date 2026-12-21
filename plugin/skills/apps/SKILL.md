@@ -2,7 +2,7 @@
 name: apps
 description: 讓跑不了 acg 的 app(Muse)也用同一套規則、技能和共用記憶:寫導覽到 memory/APPS.md、印出要貼進 app 的指示。使用者說「讓 Muse 也有我們的記憶」「手機上的 app 也要套用」時使用。
 disable-model-invocation: true
-allowed-tools: Bash(acg apps status), Bash(ai-config apps status), Bash(acg apps setup muse), Bash(ai-config apps setup muse), Bash(acg apps instructions muse), Bash(ai-config apps instructions muse)
+allowed-tools: Bash(acg apps status), Bash(ai-config apps status), Bash(acg apps instructions muse), Bash(ai-config apps instructions muse)
 ---
 
 # apps:給跑不了 acg 的 app 同一套記憶

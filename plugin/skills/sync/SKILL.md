@@ -3,7 +3,6 @@ name: sync
 description: 把資料庫的更新拉下來,然後顯示差異
 argument-hint: '[claude|codex|agy|all]'
 disable-model-invocation: true
-allowed-tools: Bash(acg pull:*), Bash(ai-config pull:*)
 ---
 
 # sync:把資料庫的更新拉下來
