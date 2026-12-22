@@ -120,9 +120,11 @@ def bash_completion() -> str:
                 COMPREPLY=( $(compgen -W '{memory_commands}' -- "$current") )
             elif [[ "${{COMP_WORDS[2]}}" == handoff ]]; then
                 if (( COMP_CWORD == 3 )); then
-                    COMPREPLY=( $(compgen -W 'list write claim done remind' -- "$current") )
+                    COMPREPLY=( $(compgen -W 'list write restart name claim done remind' -- "$current") )
                 elif (( COMP_CWORD == 4 )) && [[ "${{COMP_WORDS[3]}}" == remind ]]; then
                     COMPREPLY=( $(compgen -W 'status enable disable' -- "$current") )
+                elif [[ "${{COMP_WORDS[3]}}" == restart ]]; then
+                    COMPREPLY=( $(compgen -W '--model --effort' -- "$current") )
                 fi
             fi
             ;;
@@ -130,7 +132,7 @@ def bash_completion() -> str:
             if (( COMP_CWORD == 2 )); then
                 COMPREPLY=( $(compgen -W 'list restart reload-plugins rc tidy' -- "$current") )
             elif [[ "${{COMP_WORDS[2]}}" == restart ]]; then
-                COMPREPLY=( $(compgen -W '--stale --dry-run' -- "$current") )
+                COMPREPLY=( $(compgen -W '--stale --handoff --model --effort --dry-run' -- "$current") )
             elif [[ "${{COMP_WORDS[2]}}" == reload-plugins ]]; then
                 COMPREPLY=( $(compgen -W '--dry-run --wait' -- "$current") )
             elif (( COMP_CWORD == 3 )) && [[ "${{COMP_WORDS[2]}}" == rc ]]; then
@@ -266,10 +268,13 @@ def powershell_completion() -> str:
                 $position = $arguments.Count
                 if ($wordToComplete) {{ $position -= 1 }}
                 if ($position -eq 2) {{
-                    $candidates = @('list', 'write', 'claim', 'done', 'remind')
+                    $candidates = @('list', 'write', 'restart', 'name', 'claim', 'done', 'remind')
                 }}
                 elseif ($position -eq 3 -and $arguments[2] -eq 'remind') {{
                     $candidates = @('status', 'enable', 'disable')
+                }}
+                elseif ($position -ge 3 -and $arguments[2] -eq 'restart') {{
+                    $candidates = @('--model', '--effort')
                 }}
                 else {{ $candidates = @() }}
             }}
@@ -285,7 +290,7 @@ def powershell_completion() -> str:
                 $candidates = @('list', 'restart', 'reload-plugins', 'rc', 'tidy')
             }}
             elseif ($arguments[1] -eq 'restart') {{
-                $candidates = @('--stale', '--dry-run')
+                $candidates = @('--stale', '--handoff', '--model', '--effort', '--dry-run')
             }}
             elseif ($arguments[1] -eq 'reload-plugins') {{
                 $candidates = @('--dry-run', '--wait')

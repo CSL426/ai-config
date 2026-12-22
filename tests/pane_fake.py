@@ -77,6 +77,7 @@ class FakeHerdr:
         self.panes: dict[str, Pane] = {}
         self.typed: list[tuple[str, str]] = []      # (pane, text) per send-text
         self.keys: list[tuple[str, str]] = []       # (pane, key) per send-keys
+        self.redrawn: list[int] = []                # pids told their window changed
         self.submitted: list[tuple[str, str]] = []  # (pane, line) per Enter
         self.argv: list[list[str]] = []
         self.down = False                           # herdr unreachable
@@ -401,6 +402,7 @@ def install(monkeypatch, clock: "Clock | None" = None) -> FakeHerdr:
         ),
     )
     monkeypatch.setattr(processes, "pid_alive", fake.alive)
+    monkeypatch.setattr(processes, "signal_window_change", fake.redrawn.append)
     monkeypatch.setattr(processes, "_windows_process_parents", fake.windows_parents)
     monkeypatch.setattr(
         pane_agents, "codex_env",

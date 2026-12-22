@@ -505,13 +505,12 @@ def restart_pane(
     if pid is None:
         return RestartOutcome(pane, kind.name, "skipped", f"找不到窗格裡的 {kind.name} 行程;不重開")
 
-    from . import messaging
-
-    shown = pane_driver.text("pane", "read", "--source", "visible", "--format", "ansi", pane)
-    if not shown.strip():
-        return RestartOutcome(pane, kind.name, "skipped", "讀不到窗格畫面，無法確認輸入框空白")
-    if messaging._input_state(shown, kind.name) != "empty":
-        return RestartOutcome(pane, kind.name, "skipped", "輸入框有草稿或找不到輸入框")
+    try:
+        blocked = pane_driver.box_problem(*pane_driver.read_box(pane, kind.name, redraw=not dry_run))
+    except PaneError as exc:
+        return RestartOutcome(pane, kind.name, "skipped", str(exc))
+    if blocked:
+        return RestartOutcome(pane, kind.name, "skipped", blocked)
 
     if dry_run:
         if kind == pane_agents.CODEX:

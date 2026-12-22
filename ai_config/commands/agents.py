@@ -10,6 +10,7 @@ from ..paths import ENTRYPOINT
 
 USAGE = (
     "Usage: {entry} agents list | restart (<窗格> | --stale) [--dry-run]\n"
+    "       {entry} agents restart <窗格>... --handoff [--model <id>] [--effort <level>] [--dry-run]\n"
     "       {entry} agents reload-plugins [--dry-run] [--wait]\n"
     "       {entry} agents rc [status|enable|disable]\n"
     "       {entry} agents spawn <claude|codex|agy> [--name <任務>] [--cwd <目錄>]"
@@ -88,6 +89,29 @@ def _usage() -> str:
     return USAGE.format(entry=ENTRYPOINT)
 
 
+def _run_restart_handoff(args: list[str]) -> int:
+    from .. import handoff_restart
+
+    usage_text = _usage()
+    if any(token in HELP_FLAGS for token in args):
+        log_info(usage_text)
+        return 0
+    try:
+        rest, setup = handoff_restart.take_setup(args)
+    except handoff_restart.RestartError as exc:
+        log_error(str(exc))
+        return 1
+    targets = [token for token in rest if token not in ("--dry-run", "--handoff")]
+    if not targets or any(token.startswith("-") for token in targets):
+        log_error(usage_text)
+        return 1
+    failed = False
+    for outcome in handoff_restart.restart_others(targets, setup, dry_run="--dry-run" in rest):
+        _print_outcome(outcome)
+        failed = failed or outcome.status == "failed"
+    return 1 if failed else 0
+
+
 def _run_restart(args: list[str]) -> int:
     usage_text = _usage()
     if not args or args[0] in HELP_FLAGS:
@@ -97,6 +121,8 @@ def _run_restart(args: list[str]) -> int:
         log_error(usage_text)
         return 1
 
+    if "--handoff" in args:
+        return _run_restart_handoff(args)
     stale_only = False
     dry_run = False
     targets: list[str] = []

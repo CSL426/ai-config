@@ -1,5 +1,7 @@
 """acg hooks: this machine's own hooks, and the ones shared with Codex and Antigravity."""
 
+from pathlib import Path
+
 from ..console import log_error, log_header, log_info, log_success, log_warn
 from ..paths import ENTRYPOINT
 
@@ -136,7 +138,12 @@ def _sync(*, dry_run: bool) -> int:
         changed = shared_hooks.project_tools(["codex", "agy"])
     for path in changed:
         log_success(f"shared hooks → {tilde(path)}")
-    log_info("只動了 hook 檔;設定、規則、技能沒有碰。Codex 用 /hooks 檢查信任")
+    log_info("只動了 hook 檔;設定、規則、技能沒有碰")
+    from ..remember_hosts import codex_review_lines
+
+    changed_homes = {path.parent for path in map(Path, changed)}
+    for line in codex_review_lines(home for home in shared_hooks.codex_homes() if home in changed_homes):
+        log_warn(line)
     return 0
 
 

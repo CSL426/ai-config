@@ -284,7 +284,7 @@ def test_handoff_restart_never_adopts_an_unknown_codex_thread(
 ) -> None:
     # 排程時沒有 thread id;等這一輪結束時窗格已經換成別段對話
     fake.add("w1:p2", kind="codex", real=TB)
-    monkeypatch.setattr(handoff_restart, "_require_pending", lambda thread: None)
+    monkeypatch.setattr(handoff_restart, "_require_pending", lambda *a: None)
 
     handoff_restart.run_detached(["w1:p2", "__codex_status__", "my-thread"])
 
@@ -296,7 +296,7 @@ def test_handoff_schedule_refuses_a_codex_pane_without_its_thread_id(
 ) -> None:
     fake.add("w1:p2", kind="codex", real=TA)
     monkeypatch.setenv("HERDR_PANE_ID", "w1:p2")
-    monkeypatch.setattr(handoff_restart, "_require_pending", lambda thread: None)
+    monkeypatch.setattr(handoff_restart, "_require_pending", lambda *a: None)
     monkeypatch.setattr(
         subprocess, "Popen", lambda *a, **k: pytest.fail("must not start the background half"),
     )
@@ -414,7 +414,7 @@ def test_the_status_probe_sends_no_keys_when_status_never_opens(fake: pane_fake.
 def test_handoff_waits_out_a_new_picker_that_renders_late(
     fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(handoff_restart, "_require_pending", lambda thread: None)
+    monkeypatch.setattr(handoff_restart, "_require_pending", lambda *a: None)
     pane = fake.add("w1:p2", kind="codex", real=TA)
     picker = (
         "  Where should the new conversation run?\n"
@@ -560,7 +560,7 @@ def test_codex_handoff_and_rename_are_not_scheduled_without_proc(
     monkeypatch.setattr(pane_agents, "resolve_codex_pane", lambda thread, fallback_pane="": "w1:p2")
     monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: False)
     monkeypatch.setattr(pane_agents, "pane_pid", lambda *a, **k: None)
-    monkeypatch.setattr(handoff_restart, "_require_pending", lambda thread: None)
+    monkeypatch.setattr(handoff_restart, "_require_pending", lambda *a: None)
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("must not schedule"))
 
     with pytest.raises(pane_driver.PaneError):
@@ -608,7 +608,7 @@ def test_switch_account_accepts_a_resumed_codex_that_reports_done(
 
 def _stale(monkeypatch: pytest.MonkeyPatch, value: "bool | None") -> None:
     monkeypatch.setattr(pane_agents, "pane_stale", lambda kind, pid, **_kw: value)
-    monkeypatch.setattr(handoff_restart, "_require_pending", lambda thread: None)
+    monkeypatch.setattr(handoff_restart, "_require_pending", lambda *a: None)
     from ai_config import rc_autostart
 
     monkeypatch.setattr(rc_autostart, "enabled", lambda: False)

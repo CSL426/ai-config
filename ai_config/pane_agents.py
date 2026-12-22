@@ -700,12 +700,23 @@ def _read_cmdline(entry: Path) -> list[str]:
     return parts
 
 
-def _read_ppid(entry: Path) -> int:
+def _read_stat(entry: Path) -> list[str]:
+    """/proc/<pid>/stat from the state field on: state, ppid, pgrp, session, tty, tpgid, …"""
     try:
-        fields = (entry / "stat").read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()
-        return int(fields[1]) if len(fields) > 1 else 0
-    except (OSError, ValueError, IndexError):
+        return (entry / "stat").read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()
+    except (OSError, IndexError):
+        return []
+
+
+def _stat_number(fields: list[str], index: int) -> int:
+    try:
+        return int(fields[index])
+    except (ValueError, IndexError):
         return 0
+
+
+def _read_ppid(entry: Path) -> int:
+    return _stat_number(_read_stat(entry), 1)
 
 
 def _matches_proc_kind(entry: Path, kind: Kind) -> "tuple[bool, bool]":
@@ -742,6 +753,13 @@ def _matches_proc_kind(entry: Path, kind: Kind) -> "tuple[bool, bool]":
 # codex exec(別名 e)。/proc 那邊的比對不排除它們:session_notices 要找的正是最近的那一層
 _CLAUDE_PRINT = re.compile(r"-[A-Za-z]*p[A-Za-z]*|--print(?:=.*)?")
 _ONE_SHOT_SUBCOMMANDS = {"codex": frozenset({"exec", "e"})}
+
+
+def _is_one_shot(argv: list[str], kind: Kind) -> bool:
+    """`claude -p` or `codex exec`: nobody can type into it, whatever pane it inherited."""
+    if kind == CLAUDE:
+        return any(_CLAUDE_PRINT.fullmatch(arg) for arg in argv[1:])
+    return len(argv) > 1 and argv[1] in _ONE_SHOT_SUBCOMMANDS.get(kind.name, frozenset())
 
 
 def _herdr_process_matches(row: dict, kind: Kind) -> bool:
@@ -812,7 +830,9 @@ def pane_pid(
 
     Matches processes whose `/proc/<pid>/environ` carries `HERDR_PANE_ID=<pane>`
     (and `HERDR_SOCKET_PATH` when known) and whose process identity matches
-    `kind`. Without `/proc`, require an unambiguous agent in herdr's foreground job.
+    `kind`. Background jobs an agent started inherit both variables, so one-shot
+    runs are left out and the process that owns the terminal wins. Without
+    `/proc`, require an unambiguous agent in herdr's foreground job.
     """
     resolved_kind = get_kind(kind)
     if not pane or resolved_kind is None:
@@ -840,7 +860,7 @@ def pane_pid(
         if not entry.name.isdigit():
             continue
         matched, is_direct = _matches_proc_kind(entry, resolved_kind)
-        if not matched:
+        if not matched or _is_one_shot(_read_cmdline(entry), resolved_kind):
             continue
         pid = int(entry.name)
         env = process_environ(pid, proc_root=proc_root)
@@ -859,8 +879,10 @@ def pane_pid(
 
     candidate_pids = {pid for pid, _, _ in candidates}
 
-    def rank(item: tuple[int, bool, Path]) -> tuple[int, int, int, int]:
+    def rank(item: tuple[int, bool, Path]) -> tuple[int, int, int, int, int]:
         pid, is_direct, entry = item
+        stat = _read_stat(entry)
+        owns_terminal = int(_stat_number(stat, 2) == _stat_number(stat, 5) > 0)
         has_artifact = int(
             (resolved_kind == CLAUDE and bool(claude_session_record(pid, claude_home=claude_home)))
             or (
@@ -868,8 +890,9 @@ def pane_pid(
                 and bool(agy_presence_session(pid, proc_root=proc_root, agy_home=agy_home))
             )
         )
-        is_root = 1 if _read_ppid(entry) not in candidate_pids else 0
-        return (1 if is_direct else 0, has_artifact, is_root, -pid)
+        is_root = 1 if _stat_number(stat, 1) not in candidate_pids else 0
+        # 平手時選先啟動的。不能比 pid:編號用完會從頭來,後開的反而比較小(2026-12-22)
+        return (owns_terminal, 1 if is_direct else 0, has_artifact, is_root, -_stat_number(stat, 19))
 
     candidates.sort(key=rank, reverse=True)
     return candidates[0][0]

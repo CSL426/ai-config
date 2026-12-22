@@ -101,6 +101,18 @@ acg memory handoff restart "<名稱>"
 Claude Code 若 session 已有名稱可省略線名（`acg memory handoff restart`）；Codex 與 Antigravity 必須指定工作線名稱（Antigravity 在沒有 `/proc` 的 macOS／原生 Windows 上讀不到即時 presence lock，排程時會直接拒絕並請使用者自行 `/clear`）。它會在這一輪結束後
 自己送清空指令（Claude／Antigravity 用 `/clear`，Codex 用 `/new`；窗格跑的是舊版時改成結束舊程式、用新版開全新的對話。`claude --resume` 只換程式不清 context，不能拿來代替清空），等新對話開啟後再接手（Claude 打 `/acg:pickup`，Codex／Antigravity 送出 `acg memory handoff claim "<名稱>"` 的指示）；接手的那一輪照 pickup 的規則先跟使用者確認接手點才動工。
 告訴使用者這一輪結束後會自動清空並接手；輸入框有他打到一半的字就不會動作。
+
+使用者要「交接後換模型」「清空後改用 X」「effort 調成 high」時（只支援 Claude Code），順序是先寫交接、再清空、
+再換，**不要先換模型**：換了模型就用不到原本的 prompt cache，要重讀整段長對話才寫得出交接。加在同一個指令後面：
+
+```
+acg memory handoff restart "<名稱>" --model <模型 id> --effort <low|medium|high|xhigh|max>
+```
+
+兩個都可省略其一。acg 會在空對話裡先送 `/model` 再送 `/effort`，從對話紀錄確認 Claude 接受了才接手；有一個沒生效就停在
+空對話、不接手並回報，交接還在。告訴使用者：Claude 會把這兩個值記成之後新對話的預設值（`max` 除外）。
+要一次對多個窗格做，見 `../agents/SKILL.md` 的「清空多個窗格並換模型」。
+
 不要執行 restart 的情況：使用者要把這條線交給**別的** session 或別台機器(清空後這格會把線搶回來);
 context 快滿是你自己判斷要交接、使用者沒開口;`write` 失敗或被拒(例如線已經被接走)。
 這些情況寫完交接告訴使用者，由他決定什麼時候清空；在 herdr 窗格裡若他之後忘了先清空就直接認領，`claim` 偵測到是這段對話寫的線時也會自動排好清空再接手。

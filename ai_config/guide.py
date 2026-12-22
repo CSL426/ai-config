@@ -43,6 +43,7 @@ project, status, pull, push, and sync.
 | `memguard <status\\|check\\|run\\|disable>` / `memguard enable [--threshold-gib N \\| --threshold-pct P] [--interval S] [--consecutive N] [--live \\| --dry-run] [--gpu-memory on\\|off]` | Linux only: a systemd user service that stops containers labelled `acg.memguard` when free memory stays low; unlabelled containers are never touched; starts in dry-run; settings stay local |
 | `autoupdate <status\\|enable [hour]\\|disable\\|run\\|restart-sessions [status\\|enable\\|disable]\\|reload-plugins [status\\|enable\\|disable]>` | update acg, Claude Code, Codex, Antigravity and herdr nightly, before the memory push; off by default; `restart-sessions` optionally runs `agents restart --stale` afterwards, and `reload-plugins` refreshes idle panes when an acg plugin version changes |
 | `agents list \\| restart (<pane> \\| --stale) [--dry-run]` | list local herdr panes running claude/codex/agy with versions and staleness, or safely restart idle panes in place while preserving sessions; a Claude pane whose background work is still running is waited on (its /exit question is cancelled with Esc, never answered, so the work keeps running) up to 30m, then skipped |
+| `agents restart <pane>... --handoff [--model <id>] [--effort <level>] [--dry-run]` | idle Claude panes that already wrote a handoff: clear, switch model then effort, pick the thread up; panes that are not ready are skipped with the reason |
 | `agents reload-plugins [--dry-run] [--wait]` | refresh idle empty-box herdr panes after an acg plugin update (`/reload-plugins` for Claude; in-place restart for Codex/agy); busy/draft panes are waited on up to 30m, then Claude gets `/reload-plugins` and Codex/agy an `acg msg` herdr notice |
 | `agents rc [status\\|enable\\|disable]` | auto-enable Claude Remote Control inside herdr panes (default off; synced via `claude/remote-control.json` as `remote_control: always`) |
 | `apps [status\\|setup <app>\\|instructions <app>]` | give an app that cannot run acg (`muse`) the same rules, skills and notebook: writes `memory/APPS.md` for it to read through its GitHub access, and prints the line to paste into the app; the guide travels with the next memory push |
@@ -482,7 +483,9 @@ Blocked panes and the caller's own pane are always skipped.
 `{entrypoint} agents restart <pane> | --stale [--dry-run]` restarts idle panes
 in place while keeping the same conversation. Each target must stay `idle`
 for two consecutive checks and have an empty input box (working, blocked, and
-draft-holding panes are skipped and listed). acg types `/exit`, waits until
+draft-holding panes are skipped and listed, quoting the draft's first line). An
+Antigravity pane is redrawn once before its box counts as holding a
+draft, because its own log lines can land there. acg types `/exit`, waits until
 the shell returns, then types the per-kind resume command (`claude -r <id>`
 plus `--rc` when the old session record carried `bridgeSessionId` or when
 `agents rc` is enabled; Codex
@@ -632,7 +635,19 @@ and its input box holds no draft, types `/clear` (or `/new` for Codex), waits
 for a new session id (herdr `agent_session`, Codex `/status` + `Escape`, or
 Antigravity's presence lock), checks the box again, then types `/acg:pickup`
 for Claude or a plain `acg memory handoff claim` instruction for Codex and
-Antigravity (thread name required for Codex and Antigravity). When the pane
+Antigravity (thread name required for Codex and Antigravity).
+To change model or effort (Claude only), add `--model <id>` and/or
+`--effort <low|medium|high|xhigh|max>`: they are typed as `/model` and then
+`/effort` in the empty conversation, before the pickup. Never switch the model
+before the handoff is written: another model cannot reuse the prompt cache and
+re-reads the whole conversation. Claude's own answer is read back from the
+transcript; when it refuses either value, acg stops with the conversation
+empty and the thread unclaimed, and reports. Claude also saves both as the
+default for new sessions (`max` stays with the session). To do this for other panes, ask each to write its
+handoff, then run `{entrypoint} agents restart <pane>... --handoff`; it skips
+panes that are busy, hold a draft, run background work, left no handoff, or
+did anything after writing it (a new turn, or more tool calls other than
+`acg msg` replies), and checks this again right before clearing. When the pane
 runs an older binary than the one installed (Linux, where `/proc` shows it),
 `/clear` would keep the old program, so it exits the agent instead, starts a
 fresh conversation on the new binary (Claude with `--rc` when Remote Control

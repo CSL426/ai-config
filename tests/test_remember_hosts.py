@@ -86,6 +86,33 @@ def fake_snapshot_git(homes: Path, monkeypatch: pytest.MonkeyPatch):
     return source, calls
 
 
+
+def _asks_for_review(lines: list[str]) -> bool:
+    return any(line.startswith(hosts.CODEX_REVIEW_HINT) for line in lines)
+
+
+@pytest.fixture(autouse=True)
+def unapproved(monkeypatch: pytest.MonkeyPatch) -> dict:
+    """What Codex says about its hooks; the real one would start a codex process per test."""
+    from ai_config import codex_hook_trust
+
+    answer: dict = {"hooks": ["sessionStart:remember"]}
+    monkeypatch.setattr(codex_hook_trust, "unapproved", lambda home: answer["hooks"])
+    return answer
+
+
+@pytest.mark.parametrize(("hooks", "expected"), [
+    ([], []),
+    (["sessionStart:bash x"], ["（.codex-a 還沒核准：sessionStart:bash x）"]),
+    (None, ["（.codex-a：問不到目前的核准狀態）"]),
+])
+def test_only_hooks_codex_really_waits_on_are_brought_up(unapproved: dict, hooks, expected: list) -> None:
+    # 2026-12-22:每次更新都叫人去 /hooks 核准,打開卻什麼都沒有
+    unapproved["hooks"] = hooks
+    lines = hosts.codex_review_lines([Path("/x/.codex-a")])
+    assert lines == [hosts.CODEX_REVIEW_HINT + tail for tail in expected]
+
+
 @pytest.fixture
 def fake_codex(homes: Path, monkeypatch: pytest.MonkeyPatch):
     calls = []
@@ -169,7 +196,7 @@ def test_codex_install_adds_marketplace_once_and_says_trust(
     assert market["source_type"] == "local"
     assert git[-1][-1] == remember_snapshot.COMMIT
     assert any("/hooks" in line for line in lines)
-    assert hosts.install_codex() == [hosts.CODEX_REVIEW_HINT]
+    assert _asks_for_review(hosts.install_codex())
     assert hosts.install_codex(installed_only=True) == []
     assert len(git) == 3 and len(fake_codex) == 2
 
@@ -179,7 +206,7 @@ def test_codex_install_adds_marketplace_once_and_says_trust(
 
     (source / "hook.sh").write_text("#!/bin/bash\n# Updated\n", encoding="utf-8")
     monkeypatch.setattr(remember_snapshot, "COMMIT", "2" * 40)
-    assert hosts.CODEX_REVIEW_HINT in hosts.install_codex(installed_only=True)
+    assert _asks_for_review(hosts.install_codex(installed_only=True))
     assert len(git) == 9 and len(fake_codex) == 5
     assert (cache / "hook.sh").read_text(encoding="utf-8") == "#!/bin/bash\n# Updated\n"
 
@@ -208,7 +235,7 @@ def test_codex_migrates_shared_plugin_and_config_once(
 
     lines = hosts.install_codex(installed_only=True)
 
-    assert hosts.CODEX_REVIEW_HINT in lines
+    assert _asks_for_review(lines)
     assert {call[0] for call in fake_codex} == {home}
     assert [args[0] for _, args in fake_codex].count("add") == 1
     assert len(fake_codex) == 3
@@ -237,7 +264,7 @@ def test_codex_refresh_removes_a_competing_cached_version(
     _codex_cache(homes, "0.48.0")
     fake_codex.clear()
 
-    assert hosts.CODEX_REVIEW_HINT in hosts.install_codex(installed_only=True)
+    assert _asks_for_review(hosts.install_codex(installed_only=True))
     assert fake_codex == [(homes / ".codex", ("add", "remember@remember-dev"))]
     cache = hosts.codex_plugin_dir()
     assert cache and cache.name == "0.47.0"
@@ -536,7 +563,7 @@ def test_codex_multi_home_install_and_state_agree(
 
     assert hosts.state("codex").installed is False
     lines = hosts.install_codex()
-    assert hosts.CODEX_REVIEW_HINT in lines
+    assert _asks_for_review(lines)
 
     after = hosts.state("codex")
     assert after.installed is True
