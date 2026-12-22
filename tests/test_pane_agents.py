@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -783,3 +784,48 @@ def test_codex_rollout_cwd_and_verify_codex_session_cwd(tmp_path: Path) -> None:
         codex_home=lookup_home,
     )
     assert ok_missing is False and rcwd_m == "" and pcwd_m == str(proj_a)
+
+
+# --- Background jobs that inherited the pane -------------------------------
+
+PANE_ENV = {"HERDR_PANE_ID": "w4:p1", "HERDR_SOCKET_PATH": "/s"}
+
+
+def _running(proc: Path, pid: int, argv: list[str], *, ppid: int, started: int, foreground: bool) -> None:
+    entry = _make_proc(proc, pid, comm=argv[0], cmdline=argv, environ=PANE_ENV)
+    fields = ["S", str(ppid), str(pid), str(pid), "34816", str(pid if foreground else -1), *["0"] * 13, str(started)]
+    (entry / "stat").write_text(f"{pid} ({argv[0]}) {' '.join(fields)}\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(("background", "foreground"), [
+    (["claude", "-p", "--model", "haiku"], True),      # remember 外掛清空後整理日誌
+    (["claude", "-p", "--model", "haiku"], False),     # 讀不到終端機資訊也不能選它
+    (["claude", "--resume", "x"], True),               # 看起來像互動的背景行程
+])
+def test_a_background_claude_with_a_recycled_pid_is_not_the_pane(
+    tmp_path: Path, background: list[str], foreground: bool,
+) -> None:
+    # 2026-12-22:pid 用完從頭編,清空時背景的 claude 編號比窗格的小,被當成窗格換了行程而沒有接手
+    proc, home = tmp_path / "proc", tmp_path / "home"
+    (home / "sessions").mkdir(parents=True)
+    _running(proc, 3826799, ["claude", "--rc"], ppid=7161, started=100, foreground=foreground)
+    _running(proc, 938901, background, ppid=1, started=900, foreground=False)
+    for pid in (3826799, 938901):
+        (home / "sessions" / f"{pid}.json").write_text('{"sessionId": "s"}', encoding="utf-8")
+
+    def found() -> "int | None":
+        return pane_agents.pane_pid(
+            "w4:p1", pane_agents.CLAUDE, socket_path="/s", proc_root=proc, claude_home=home,
+        )
+
+    assert found() == 3826799
+    shutil.rmtree(proc / "3826799")
+    if "-p" in background:
+        assert found() is None
+
+
+def test_between_equals_the_one_started_first_is_the_pane(tmp_path: Path) -> None:
+    proc = tmp_path / "proc"
+    _running(proc, 4100000, ["codex"], ppid=7161, started=100, foreground=False)
+    _running(proc, 1200, ["codex"], ppid=1, started=900, foreground=False)
+    assert pane_agents.pane_pid("w4:p1", pane_agents.CODEX, socket_path="/s", proc_root=proc) == 4100000
