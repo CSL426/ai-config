@@ -38,7 +38,7 @@ from pathlib import Path
 
 from . import pane_agents, processes, transcripts
 from .locking import exclusive_lock
-from .subproc import UTF8
+from .subproc import UTF8, background, no_window
 
 ENTER_DELAY = pane_agents.ENTER_DELAY
 QUIET_POLLS = pane_agents.QUIET_POLLS
@@ -136,13 +136,10 @@ def run(
     """Run one herdr command: (exit code, stdout, stderr); code -1 when it never answered."""
     hook = _hook.get()
     binary = hook[0] if hook else shutil.which("herdr")
-    flags = 0
     if hook:
         timeout = min(timeout, 5.0, hook[1] - time.monotonic())
         if timeout <= 0:
             return -1, "", "hook deadline exceeded"
-        if sys.platform == "win32":
-            flags = subprocess.CREATE_NO_WINDOW
     if binary is None:
         return -1, "", "herdr not found"
     target = ["--machine", machine] if machine else []
@@ -151,7 +148,8 @@ def run(
         done = subprocess.run(
             [binary, *target, *args], capture_output=True, text=True, **UTF8,
             # 遠端機器走 SSH:要問密碼或主機金鑰時不能卡在終端機上
-            stdin=subprocess.DEVNULL, env=env, timeout=timeout, check=False, creationflags=flags,
+            stdin=subprocess.DEVNULL, env=env, timeout=timeout, check=False,
+            creationflags=no_window(),
         )
     except subprocess.TimeoutExpired:
         return -1, "", "timeout"
@@ -849,12 +847,8 @@ def spawn_detached(args: list[str], pane: str) -> str:
         cwd = str(Path(__file__).resolve().parent.parent)
     kwargs: dict = {
         "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
-        "stdin": subprocess.DEVNULL, "cwd": cwd, "env": environment,
+        "stdin": subprocess.DEVNULL, "cwd": cwd, "env": environment, **background(),
     }
-    if sys.platform == "win32":
-        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS
-    else:
-        kwargs["start_new_session"] = True
     try:
         subprocess.Popen(command, **kwargs)
     except OSError as exc:

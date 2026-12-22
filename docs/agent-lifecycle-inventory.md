@@ -36,7 +36,7 @@ The deciding gate is `pane_agents._is_proc_available`: `False` when `os.name == 
 | `--rc` already on cmdline check | `/proc/<pid>/cmdline` | always False | always False | `rc_autostart.py:76-84` [code] |
 | `session_naming._alive` | `os.kill(pid,0)` | `os.kill` | always True | `session_naming.py:43-52` [code] |
 | `processes.parent_pid` (handoff author fallback when `CLAUDE_CODE_SESSION_ID` unset) | `/proc/<pid>/stat` | `None` | Toolhelp snapshot | `processes.py:33-41`; used by `handoff.py:71-91` [code] |
-| Detached worker spawn | `start_new_session` | same | `DETACHED_PROCESS` | `pane_driver.py:664-688` [code] |
+| Detached worker spawn | `start_new_session` | same | `CREATE_NO_WINDOW` | `subproc.background`, used by `pane_driver.spawn_detached` [code] |
 | Codex helper shell prep (unset wrapper, export CODEX_HOME) | runs | runs | skipped | `agent_helpers.py:151-175`, `352` [code] |
 | `WINDOWS_MODE` | — | — | — | only `paths.py:49` and `memory_hooks.py:98` (journal entry repair, not lifecycle) [code] |
 | `NATIVE_WINDOWS` | — | — | shell choice for statusLine/reminder | `handoff_reminder.py:432-455` [code] |
