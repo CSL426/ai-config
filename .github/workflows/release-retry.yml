@@ -1,0 +1,37 @@
+name: Release retry
+
+# GitHub 有時分配不到 macOS arm64 機器,job 等 15 分鐘後一步都沒跑就被取消。
+# 發佈流程會先發 Linux 和 Windows;這裡隔 10 分鐘再排一次,排到就把 macOS 檔案補上。
+# 真的跑過而失敗的 job 不會重跑(判斷在 scripts/release_publish.py)。
+
+on:
+  workflow_run:
+    workflows: ["Standalone Release"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry:
+    # 這個 workflow 的 push 只有 tag,也就是正式發版;PR 的組建不重試
+    if: >-
+      github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.conclusion != 'success'
+      && github.event.workflow_run.run_attempt < 10
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Give GitHub time to free a machine
+        run: sleep 600
+
+      - name: Rerun the jobs that never got a machine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: python3 scripts/release_publish.py --repo "$GITHUB_REPOSITORY" --run-id "$RUN_ID" retry

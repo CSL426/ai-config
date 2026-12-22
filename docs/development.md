@@ -25,7 +25,9 @@ dist/ai-config help
 PyInstaller is not a cross-compiler. `.github/workflows/standalone-release.yml`
 builds Linux x86-64, Windows x86-64, macOS Intel, and macOS arm64 assets on
 native runners. A `v*` tag publishes the binaries and SHA-256 files as a GitHub
-Release; manual workflow runs retain them as CI artifacts without publishing.
+Release. When GitHub has no macOS machine to give, Linux and Windows are
+published first and `release-retry.yml` adds the macOS files later; a macOS job
+that ran and failed still blocks the release. Manual workflow runs retain them as CI artifacts without publishing.
 
 The full test suite uses temporary homes and configuration repositories. Tests
 must not depend on the developer's nested `data/` checkout.

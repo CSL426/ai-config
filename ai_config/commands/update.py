@@ -8,6 +8,7 @@ truth for install logic.
 import contextlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -150,8 +151,20 @@ def set_update_channel(value: str) -> bool:
     return synced
 
 
+def _has_macos_build(release: dict) -> bool:
+    """False on a Mac while a release still waits for its macOS files; they can come hours later."""
+    if sys.platform != "darwin":
+        return True
+    machine = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
+    assets = release.get("assets")
+    return isinstance(assets, list) and any(
+        isinstance(asset, dict) and asset.get("name") == f"ai-config-macos-{machine}.tar.gz"
+        for asset in assets
+    )
+
+
 def _newest_tag_from_api(timeout: int) -> object:
-    """The highest version among recent releases, prereleases included."""
+    """The highest version among recent releases this machine can install, prereleases included."""
     request = Request(
         f"https://api.github.com/repos/{_repository()}/releases?per_page=30",
         headers={
@@ -164,6 +177,7 @@ def _newest_tag_from_api(timeout: int) -> object:
     tags: list[str] = [
         release["tag_name"] for release in document if isinstance(release, dict)
         and not release.get("draft") and isinstance(release.get("tag_name"), str)
+        and _has_macos_build(release)
     ] if isinstance(document, list) else []
     keyed = [(key, tag) for tag in tags if (key := _version_key(tag.removeprefix("v")))]
     return max(keyed)[1] if keyed else None
