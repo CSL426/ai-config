@@ -206,6 +206,27 @@ def test_the_release_job_runs_without_macos_but_not_without_the_others() -> None
     assert "macos" not in release["if"]
 
 
+def test_a_release_without_macos_asks_for_the_retry_itself() -> None:
+    """2026-12-22: the schedule alone ran 6 to 19 hours late, so v1.0.191 waited for its macOS files."""
+    jobs = _workflow("standalone-release.yml")["jobs"]
+    ask = jobs["ask-for-macos"]
+    # 相依於 macOS 的 job:gh run rerun --failed 才會連它一起重跑,接力才不會斷
+    assert set(ask["needs"]) == {"release", "test-macos", "build-macos"}
+    assert "always()" in ask["if"]
+    assert "github.event_name == 'push'" in ask["if"]
+    assert "needs.release.result == 'success'" in ask["if"]
+    assert ask["permissions"] == {"actions": "write"}
+    command = ask["steps"][0]["run"]
+    assert "gh workflow run release-retry.yml" in command
+    assert "-f after_release=true" in command
+    assert "|| echo" in command
+    retry = _workflow("release-retry.yml")
+    assert retry[True]["workflow_dispatch"]["inputs"]["after_release"]["type"] == "boolean"
+    [wait] = [step for step in retry["jobs"]["retry"]["steps"] if "sleep" in step.get("run", "")]
+    assert wait["if"] == "inputs.after_release"
+    assert not any(ask["name"].startswith(prefix) for prefix in (rp.MACOS_TESTS, *rp.MACOS_BUILDS))
+
+
 def test_job_names_match_what_the_publisher_looks_for() -> None:
     jobs = _workflow("standalone-release.yml")["jobs"]
     names = [f"Test / {name}" for name in jobs["test-macos"]["strategy"]["matrix"]["os"]]
