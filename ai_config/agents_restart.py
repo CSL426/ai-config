@@ -506,7 +506,7 @@ def restart_pane(
         return RestartOutcome(pane, kind.name, "skipped", f"找不到窗格裡的 {kind.name} 行程;不重開")
 
     try:
-        blocked = pane_driver.box_problem(*pane_driver.read_box(pane, kind.name))
+        blocked = pane_driver.box_problem(*pane_driver.read_box(pane, kind.name, redraw=not dry_run))
     except PaneError as exc:
         return RestartOutcome(pane, kind.name, "skipped", str(exc))
     if blocked:

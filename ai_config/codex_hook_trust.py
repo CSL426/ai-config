@@ -37,6 +37,10 @@ _HERDR_ACTIONS = {
 }
 
 
+# 只是提醒用的查詢:問不到就算了,不能拖垮 acg update
+_ASK_LIMIT = 20.0
+
+
 class _AppServer:
     """One bounded stdio connection, independent of the user's running daemon."""
 
@@ -367,8 +371,11 @@ def _scratch(account: str) -> Iterator[Path]:
 
 
 @contextmanager
-def _server(home: Path) -> "Iterator[tuple[_AppServer, Path]]":
-    """A private app-server for this account, initialized; its stderr joins any error as a note."""
+def _server(home: Path, limit: "float | None" = None) -> "Iterator[tuple[_AppServer, Path]]":
+    """A private app-server for this account, initialized; its stderr joins any error as a note.
+
+    `limit` caps the whole exchange for callers that would rather go without an answer.
+    """
     binary = codex_binary()
     if not binary:
         raise RuntimeError("找不到 codex")
@@ -385,8 +392,11 @@ def _server(home: Path) -> "Iterator[tuple[_AppServer, Path]]":
                 )
             rpc = _AppServer(child)
             try:
+                if limit is not None:
+                    rpc.deadline = time.monotonic() + limit
                 rpc.call("initialize", {"clientInfo": {"name": "acg", "version": "1"}})
-                rpc.deadline = time.monotonic() + _TIMEOUT
+                if limit is None:
+                    rpc.deadline = time.monotonic() + _TIMEOUT
                 rpc.send({"method": "initialized"})
                 yield rpc, cwd
             finally:
@@ -415,7 +425,7 @@ def approve(hooks_path: Path, hooks_bytes: bytes, selected: list[Candidate],
 def unapproved(home: Path) -> "list[str] | None":
     """The enabled hooks Codex will not run until someone approves them; None when it cannot say."""
     try:
-        with _server(home.absolute()) as (rpc, cwd):
+        with _server(home.absolute(), _ASK_LIMIT) as (rpc, cwd):
             rows = _inventory(rpc, cwd)
     except _SERVER_ERRORS:
         return None

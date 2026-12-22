@@ -86,7 +86,7 @@ def _handoff(rest: list[str]) -> int:
                 f"{f'換成{setup},' if setup else ''}接著 {pickup}"
             )
             if setup:
-                log_info("模型或 effort 沒有生效就停在空對話,不接手;Claude 會把它們記成新對話的預設值")
+                log_info("模型或 effort 沒有生效就停在空對話,不接手;Claude 會把它們記成新對話的預設值(max 除外)")
             log_info("輸入框有字、或這一輪 30 分鐘內沒停下,就不會動作")
             return 0
         if action == "name" and len(args) == 1:

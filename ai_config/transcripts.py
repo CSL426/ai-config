@@ -41,8 +41,14 @@ _SESSION_ID = re.compile(
 # 轉到背景之後只會再寫幾行帳務紀錄:標記一定在檔尾附近,不必讀完整份對話
 _TAIL_BYTES = 256 * 1024
 _COMMAND_NAME = re.compile(r"<command-name>(.*?)</command-name>", re.DOTALL)
+_COMMAND_MESSAGE = re.compile(r"<command-message>.*?</command-message>", re.DOTALL)
+_COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
 _COMMAND_OUTPUT = re.compile(r"<local-command-std(?:out|err)>(.*?)</local-command-std(?:out|err)>", re.DOTALL)
-_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+# 寫交接的那一輪常會接著回報給老大,那不是新的進度
+_REPORTS = tuple(
+    f"{name} {verb} " for name in ("acg", "ai-config") for verb in ("msg", "memory handoff")
+)
 
 
 def _claude_home() -> Path:
@@ -168,41 +174,85 @@ def _text(record: dict) -> str:
     return content if isinstance(content, str) else ""
 
 
-def command_results(session: str, command: str) -> list[str]:
-    """What Claude answered each time `command` (such as "/model") ran in this conversation.
+def command_results(session: str, command: str) -> list[tuple[str, str]]:
+    """(arguments, answer) each time `command` (such as "/model") ran in this conversation.
 
-    A slash command and its output are two consecutive records, written as
-    soon as it ran, so this tells a refused value from an accepted one
-    without depending on the screen or on anyone's status line.
+    Claude writes the command and its output as soon as it ran, so this tells
+    a refused value from an accepted one without depending on the screen or
+    on anyone's status line. An output only belongs to the command directly
+    before it: anything else said in between ends the wait for it.
     """
-    found: list[str] = []
-    waiting = False
+    found: list[tuple[str, str]] = []
+    waiting: str | None = None
     for record in _records(session):
+        if record.get("type") == "assistant":
+            waiting = None
         if record.get("type") not in ("user", "system"):
             continue
-        text = _text(record)
-        if name := _COMMAND_NAME.search(text):
-            waiting = name.group(1).strip() == command
-        elif waiting and (output := _COMMAND_OUTPUT.search(text)):
-            found.append(_ANSI.sub("", output.group(1)).strip())
-            waiting = False
+        text = _text(record).strip()
+        if name := _COMMAND_NAME.match(text) or _COMMAND_NAME.match(_COMMAND_MESSAGE.sub("", text).strip()):
+            args = _COMMAND_ARGS.search(text)
+            waiting = (args.group(1).strip() if args else "") if name.group(1).strip() == command else None
+            text = text[text.rfind("</command-"):].partition(">")[2].strip()
+        if output := _COMMAND_OUTPUT.match(text):
+            answer = _ANSI.sub("", output.group(1)).strip()
+            # 沒有訊息的輸出不是答案,真正的那一筆可能還在後面
+            if waiting is not None and answer:
+                found.append((waiting, answer))
+                waiting = None
+        elif text and not name and not record.get("isMeta"):
+            waiting = None
     return found
 
 
-def last_prompt_at(session: str) -> "datetime | None":
-    """When someone last wrote to this conversation; slash commands and tool results do not count."""
-    latest = None
+def _is_report(block: dict) -> bool:
+    """A tool call that only reports or files the handoff itself, not more work."""
+    command = (block.get("input") or {}).get("command") if isinstance(block.get("input"), dict) else None
+    return block.get("name") == "Bash" and isinstance(command, str) and command.lstrip().startswith(_REPORTS)
+
+
+def moved_on_since(session: str, moment: datetime) -> "bool | None":
+    """Whether this conversation did anything after `moment`; None when its transcript says nothing.
+
+    Anything counts that a handoff written at `moment` cannot know about: a
+    new turn whoever started it (typed text, a picture, a skill, another
+    session, a finished background task), a message slipped into the running
+    turn, or more tool calls in the turn that wrote the handoff. Closing
+    words, `acg msg` replies and local commands such as /model do not.
+    """
+    seen = False
+    opened = False
     for record in _records(session):
-        if record.get("type") != "user" or record.get("isMeta") or record.get("isSidechain"):
-            continue
-        text = _text(record).lstrip()
-        if not text or text.startswith(("<command-name>", "<command-message>", "<local-command-")):
-            continue
-        with contextlib.suppress(TypeError, ValueError):
+        try:
             at = datetime.fromisoformat(str(record.get("timestamp")))
-            if at.tzinfo is not None and (latest is None or at > latest):
-                latest = at
-    return latest
+        except ValueError:
+            continue
+        if at.tzinfo is None or record.get("isSidechain"):
+            continue
+        seen = True
+        if at <= moment:
+            continue
+        kind = record.get("type")
+        message = record.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        blocks = [block for block in content if isinstance(block, dict)] if isinstance(content, list) else []
+        if kind == "attachment":
+            attachment = record.get("attachment")
+            if isinstance(attachment, dict) and attachment.get("type") == "queued_command":
+                return True
+        elif kind == "assistant":
+            if opened or any(block.get("type") == "tool_use" and not _is_report(block) for block in blocks):
+                return True
+        elif kind == "user" and not (blocks and all(block.get("type") == "tool_result" for block in blocks)):
+            text = _text(record).lstrip()
+            if not record.get("isMeta") and not text.startswith(("<command-", "<local-command-")):
+                return True
+            origin = record.get("origin")
+            if isinstance(origin, dict) and origin.get("kind") == "peer":
+                return True
+            # /model 這類本機指令不會有回答;skill 會:等看到回答才算新的一輪
+            opened = True
+    return False if seen else None
 
 
 def settle_left(value: str, now: "float | None" = None) -> float:

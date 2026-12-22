@@ -143,7 +143,7 @@ def codex_review_lines(homes: Iterable[Path]) -> list[str]:
     from .codex_hook_trust import unapproved
 
     lines = []
-    for home in homes:
+    for home in dict.fromkeys(homes):
         waiting = unapproved(home)
         if waiting is None:
             lines.append(f"{CODEX_REVIEW_HINT}（{home.name}：問不到目前的核准狀態）")
@@ -543,9 +543,7 @@ def _install_codex(*, installed_only: bool) -> list[str]:
             return [
                 f"Codex Remember 已安裝 {snapshot.version} 快照（{labels}）", *codex_review_lines(changed),
             ]
-        if not installed_only and any(not codex_trusted(config) for config in configs.values()):
-            return codex_review_lines(config_homes[home] for home in configs)
-        return []
+        return [] if installed_only else codex_review_lines(configs)
 
 
 def remove_codex() -> list[str]:

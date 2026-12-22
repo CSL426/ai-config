@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from datetime import datetime
 from types import SimpleNamespace
 
 import pane_fake
@@ -1014,7 +1015,7 @@ def _lines(fake: pane_fake.FakeHerdr, pane: str) -> list[str]:
 
 
 def test_several_panes_are_cleared_switched_and_picked_up(fake: pane_fake.FakeHerdr, notes: list) -> None:
-    outcomes = hr.restart_others(["w1:p2", "w1:p3", "w1:p2"], OPUS)
+    outcomes = list(hr.restart_others(["w1:p2", "w1:p3", "w1:p2"], OPUS))
     assert [(o.pane, o.status) for o in outcomes] == [("w1:p2", "restarted"), ("w1:p3", "restarted")]
     for pane, thread in (("w1:p2", "甲線"), ("w1:p3", "乙線")):
         assert _lines(fake, pane) == [
@@ -1024,7 +1025,7 @@ def test_several_panes_are_cleared_switched_and_picked_up(fake: pane_fake.FakeHe
 
 
 def test_a_dry_run_types_nothing(fake: pane_fake.FakeHerdr, notes: list) -> None:
-    [outcome] = hr.restart_others(["w1:p2"], OPUS, dry_run=True)
+    [outcome] = list(hr.restart_others(["w1:p2"], OPUS, dry_run=True))
     assert outcome.status == "dry_run"
     assert "甲線" in outcome.detail
     assert "claude-opus-5-6" in outcome.detail
@@ -1033,7 +1034,8 @@ def test_a_dry_run_types_nothing(fake: pane_fake.FakeHerdr, notes: list) -> None
 
 @pytest.mark.parametrize(("case", "reason"), [
     ("busy", "正在忙"), ("draft", "輸入框有草稿「打到一半」"), ("no handoff", "沒有寫交接"),
-    ("claimed", "沒有寫交接"), ("newer words", "還有新的訊息"), ("no transcript", "讀不到對話紀錄"),
+    ("claimed", "沒有寫交接"), ("newer words", "還有新的進度"), ("no transcript", "讀不到時間或對話紀錄"),
+    ("bad time", "讀不到時間或對話紀錄"), ("no zone", "讀不到時間或對話紀錄"),
     ("background", "背景工作"), ("codex", "只支援 Claude"), ("self", "目前所在的窗格"),
     ("scheduled", "已經排了一次"), ("gone", "沒有 agent"),
 ])
@@ -1056,6 +1058,10 @@ def test_a_pane_that_is_not_ready_is_skipped_and_the_rest_go_on(
         claude.prompt(A, "對了,再加一項", AFTER)
     elif case == "no transcript":
         (claude.home / "projects" / "-work" / f"{A}.jsonl").unlink()
+    elif case == "bad time":
+        notes[0].updated = ""
+    elif case == "no zone":
+        notes[0].updated = "2026-12-22T01:05:00"
     elif case == "background":
         monkeypatch.setattr(pane_driver, "background_shells_shown", lambda where: where == "w1:p2")
     elif case == "codex":
@@ -1066,7 +1072,7 @@ def test_a_pane_that_is_not_ready_is_skipped_and_the_rest_go_on(
         pane_driver.claim_schedule("w1:p2")
     elif case == "gone":
         pane.kind = None
-    first, second = hr.restart_others(["w1:p2", "w1:p3"], hr.KEEP)
+    first, second = list(hr.restart_others(["w1:p2", "w1:p3"], hr.KEEP))
     assert first.status == "skipped"
     assert reason in first.detail
     assert _lines(fake, "w1:p2") == []
@@ -1087,23 +1093,79 @@ def test_a_pane_cleared_but_not_picked_up_is_a_failure_not_a_skip(
         return False
 
     fake.on_submit = submit
-    [outcome] = hr.restart_others(["w1:p2"], hr.KEEP)
+    [outcome] = list(hr.restart_others(["w1:p2"], hr.KEEP))
     assert outcome.status == "failed"
     assert "已清空但沒有接手" in outcome.detail
 
 
+def _named(claude: Claude, session: str, name: str) -> None:
+    _record(claude.home, 4242, sessionId=session, name=name)
+
+
 def test_a_conversation_that_left_several_threads_picks_them_all_up(
-    fake: pane_fake.FakeHerdr, notes: list,
+    fake: pane_fake.FakeHerdr, notes: list, claude: Claude, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(pane_agents, "claude_session_record", READ_RECORD)
     notes.append(_note(A, "丙線"))
-    [outcome] = hr.restart_others(["w1:p2"], hr.KEEP)
+    _named(claude, A, "lead")
+    [outcome] = list(hr.restart_others(["w1:p2"], hr.KEEP))
     assert outcome.status == "restarted"
     assert "甲線、丙線" in outcome.detail
     assert _lines(fake, "w1:p2") == ["/clear", "/acg:pickup"]
 
-    notes.append(_note(B, "丁線", session_name=""))
-    [outcome] = hr.restart_others(["w1:p3"], hr.KEEP)
+
+@pytest.mark.parametrize("name", ["改過名了", ""])
+def test_several_threads_are_not_picked_up_by_a_name_that_is_gone(
+    fake: pane_fake.FakeHerdr, notes: list, claude: Claude, monkeypatch: pytest.MonkeyPatch, name: str,
+) -> None:
+    # 不帶線名的接手用 session 名稱認線:改過名會接不到,甚至接到別人的
+    monkeypatch.setattr(pane_agents, "claude_session_record", READ_RECORD)
+    notes.append(_note(A, "丙線"))
+    _named(claude, A, name)
+    [outcome] = list(hr.restart_others(["w1:p2"], hr.KEEP))
     assert outcome.status == "skipped"
+    assert _lines(fake, "w1:p2") == []
+
+
+@pytest.mark.parametrize("change", ["new turn", "still working", "claimed and rewritten"])
+def test_a_pane_that_moved_on_between_the_check_and_the_clear_is_left_alone(
+    fake: pane_fake.FakeHerdr, notes: list, claude: Claude, monkeypatch: pytest.MonkeyPatch, change: str,
+) -> None:
+    ready = hr._ready
+
+    def then_changes(pane: str, *, redraw: bool) -> tuple:
+        found = ready(pane, redraw=redraw)
+        if change == "new turn":
+            claude.prompt(A, "對了", AFTER)
+        elif change == "still working":
+            fake.panes[pane].status = "working"
+        else:
+            notes[0].author = "someone-else"
+        return found
+
+    monkeypatch.setattr(hr, "_ready", then_changes)
+    started = fake.clock.now
+    [outcome] = list(hr.restart_others(["w1:p2"], hr.KEEP))
+    assert outcome.status == "skipped"
+    assert _lines(fake, "w1:p2") == []
+    assert fake.clock.now - started < 60
+    assert _owed_files() == []
+
+
+def test_an_unexpected_error_in_one_pane_does_not_stop_the_others(
+    fake: pane_fake.FakeHerdr, notes: list, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ready = hr._ready
+
+    def broken(pane: str, *, redraw: bool) -> tuple:
+        if pane == "w1:p2":
+            raise ZeroDivisionError("boom")
+        return ready(pane, redraw=redraw)
+
+    monkeypatch.setattr(hr, "_ready", broken)
+    first, second = list(hr.restart_others(["w1:p2", "w1:p3"], hr.KEEP))
+    assert (first.status, second.status) == ("failed", "restarted")
+    assert "boom" in first.detail
 
 
 def test_the_command_line_reaches_several_panes(
@@ -1114,27 +1176,98 @@ def test_the_command_line_reaches_several_panes(
     assert agents.run_agents(["restart", "w1:p2", "w1:p3", "--handoff", "--effort", "high", "--dry-run"]) == 0
     assert fake.typed == []
     for bad in (["--handoff"], ["w1:p2", "--handoff", "--stale"], ["w1:p2", "--handoff", "--effort", "huge"],
-                ["w1:p2", "w1:p3"], ["w1:p2", "--model", "opus"]):
+                ["w1:p2", "w1:p3"], ["w1:p2", "--model", "opus"],
+                # 漏打 --model 的值:不能把下一個窗格當成模型,更不能清空第一格
+                ["w1:p2", "--model", "--handoff", "w1:p3"], ["w1:p2", "--handoff", "--model", "w1:p3"]):
         assert agents.run_agents(["restart", *bad]) == 1
     assert fake.typed == []
     assert agents.run_agents(["restart", "w1:p2", "--handoff", "--help"]) == 0
     capsys.readouterr()
 
 
-def test_slash_commands_and_tool_results_are_not_newer_words(claude: Claude) -> None:
-    claude.prompt(A, "請交接", BEFORE)
-    claude.prompt(A, "<command-name>/model</command-name>", AFTER)
-    claude.prompt(A, "<local-command-stdout>x</local-command-stdout>", AFTER)
-    claude.write(
-        A,
-        {"type": "user", "timestamp": AFTER, "isMeta": True, "message": {"content": "caveat"}},
-        {"type": "user", "timestamp": AFTER, "message": {"content": [{"type": "tool_result", "content": "ok"}]}},
-        {"type": "assistant", "timestamp": AFTER, "message": {"content": [{"type": "text", "text": "done"}]}},
-    )
-    latest = transcripts.last_prompt_at(A)
-    assert latest is not None
-    assert latest.isoformat() == "2026-12-22T01:00:00+00:00"
-    claude.write(A, {"type": "user", "timestamp": AFTER, "message": {"content": [{"type": "text", "text": "再加"}]}})
-    latest = transcripts.last_prompt_at(A)
-    assert latest is not None
-    assert latest.isoformat() == "2026-12-22T01:05:09+00:00"
+def _said(kind: str, content, **fields) -> dict:
+    return {"type": kind, "timestamp": AFTER, "message": {"role": kind, "content": content}, **fields}
+
+
+def _tool(command: str) -> dict:
+    return _said("assistant", [{"type": "tool_use", "name": "Bash", "input": {"command": command}}])
+
+
+ANSWER = _said("assistant", [{"type": "text", "text": "好了"}])
+RESULT = _said("user", [{"type": "tool_result", "content": "ok"}])
+LOCAL = [
+    _said("user", "<local-command-caveat>x</local-command-caveat>", isMeta=True),
+    _said("user", "<command-name>/model</command-name>"),
+    _said("user", "<local-command-stdout>Set model to x</local-command-stdout>"),
+]
+# 紀錄的樣子取自真實對話(2.1.355)
+SKILL = [
+    _said("user", "<command-message>commit</command-message>\n<command-name>/commit</command-name>"),
+    _said("user", [{"type": "text", "text": "Base directory for this skill: x"}], isMeta=True),
+]
+
+
+@pytest.mark.parametrize(("after", "moved"), [
+    ([], False),
+    ([RESULT, ANSWER], False),                                      # 寫交接那一輪的收尾
+    ([_tool("acg msg send w1:p1 '寫好了'"), RESULT, ANSWER], False),
+    ([_tool("acg memory handoff write '丙線' x"), RESULT, ANSWER], False),
+    (LOCAL, False),
+    ([_said("user", "再加一項")], True),
+    ([_said("user", [{"type": "image", "source": {}}])], True),
+    ([*SKILL, ANSWER], True),
+    ([_said("user", "<cross-session-message>", isMeta=True, origin={"kind": "peer"})], True),
+    ([_said("user", "<task-notification>", origin={"kind": "task-notification"})], True),
+    ([{"type": "attachment", "timestamp": AFTER, "attachment": {"type": "queued_command", "prompt": "x"}}], True),
+    ([_tool("git commit -m x"), RESULT, ANSWER], True),             # 同一輪寫完又繼續做
+    ([_said("assistant", [{"type": "tool_use", "name": "Edit", "input": {}}])], True),
+])
+def test_what_makes_a_handoff_out_of_date(claude: Claude, after: list, moved: bool) -> None:
+    moment = datetime.fromisoformat(WRITTEN)
+    assert transcripts.moved_on_since(A, moment) is None
+    claude.write(A, {**_said("user", "請交接"), "timestamp": BEFORE}, *after)
+    assert transcripts.moved_on_since(A, moment) is moved
+
+
+def test_a_conversation_that_only_ran_skills_can_be_cleared(
+    fake: pane_fake.FakeHerdr, notes: list, claude: Claude,
+) -> None:
+    (claude.home / "projects" / "-work" / f"{A}.jsonl").unlink()
+    claude.write(A, *({**record, "timestamp": BEFORE} for record in SKILL))
+    # 交接的時間只到秒,同一秒內的收尾不算新進度
+    claude.write(A, {**_tool("acg memory handoff write x y"), "timestamp": "2026-12-22T01:05:00.250Z"})
+    [outcome] = list(hr.restart_others(["w1:p2"], hr.KEEP))
+    assert outcome.status == "restarted"
+
+
+def _command(value: str, *outputs: str) -> list[dict]:
+    name = f"<command-name>/model</command-name>\n<command-args>{value}</command-args>"
+    return [_said("user", name), *(
+        {"type": "system", "content": f"<local-command-stdout>{text}</local-command-stdout>"} for text in outputs
+    )]
+
+
+@pytest.mark.parametrize(("records", "expected"), [
+    (_command("a", "Set model to a"), [("a", "Set model to a")]),
+    (_command("a", "", "Set model to a"), [("a", "Set model to a")]),
+    (_command("a", "\x1b[38:5:10mSet model to a\x1b[0m"), [("a", "Set model to a")]),
+    ([*_command("bad"), *_command("b", "Set model to b")], [("b", "Set model to b")]),
+    # 沒有結果的指令,不能認領之後別人引用的文字
+    ([*_command("bad"), _said("user", "他說 <local-command-stdout>Set model to x</local-command-stdout>")], []),
+    ([*_command("bad"), ANSWER, *_command("", "Set model to x")[1:]], []),
+    ([_said("user", "<command-name>/model</command-name><command-args>a</command-args>"
+            "<local-command-stdout>Set model to a</local-command-stdout>")], [("a", "Set model to a")]),
+])
+def test_an_answer_belongs_to_the_command_right_before_it(claude: Claude, records: list, expected: list) -> None:
+    claude.write(A, *records)
+    assert transcripts.command_results(A, "/model") == expected
+
+
+def test_settings_that_bypass_the_command_line_are_checked_too(
+    fake: pane_fake.FakeHerdr, in_pane: list, waiting,
+) -> None:
+    fake.add("w1:p1", kind="claude", real="s1", session="s1")
+    with pytest.raises(hr.RestartError):
+        hr.schedule("線", hr.Setup("opus\n/exit"))
+    assert hr.run_detached(["w1:p1", "s1", "線", "opus\n/exit", ""]) == 1
+    assert fake.typed == in_pane == []

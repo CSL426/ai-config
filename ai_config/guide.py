@@ -643,10 +643,11 @@ before the handoff is written: another model cannot reuse the prompt cache and
 re-reads the whole conversation. Claude's own answer is read back from the
 transcript; when it refuses either value, acg stops with the conversation
 empty and the thread unclaimed, and reports. Claude also saves both as the
-default for new sessions. To do this for other panes, ask each to write its
+default for new sessions (`max` stays with the session). To do this for other panes, ask each to write its
 handoff, then run `{entrypoint} agents restart <pane>... --handoff`; it skips
 panes that are busy, hold a draft, run background work, left no handoff, or
-received a message after writing it. When the pane
+did anything after writing it (a new turn, or more tool calls other than
+`acg msg` replies), and checks this again right before clearing. When the pane
 runs an older binary than the one installed (Linux, where `/proc` shows it),
 `/clear` would keep the old program, so it exits the agent instead, starts a
 fresh conversation on the new binary (Claude with `--rc` when Remote Control

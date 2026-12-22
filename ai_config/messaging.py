@@ -1128,10 +1128,16 @@ def _input_state(screen: str, tool: str = "claude") -> str:
 def draft_text(screen: str, tool: str = "claude", limit: int = 60) -> str:
     """The first line of what sits in the input box, shortened, so a person can tell whose it is."""
     markers = _PROMPT_MARKERS.get(tool, _ALL_MARKERS)
-    for line in reversed(_strip_ansi(screen, drop_dim=True, drop_muted=True).splitlines()):
-        text = line.strip()
-        if text.startswith(markers) and (rest := text[1:].strip()):
-            return rest if len(rest) <= limit else rest[:limit] + "…"
+    lines = [line.strip() for line in _strip_ansi(screen, drop_dim=True, drop_muted=True).splitlines()]
+    start = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith(markers)), None)
+    if start is None:
+        return ""
+    # 草稿的第一行可能是空的;框線之後就不是輸入框了
+    for text in (lines[start][1:].strip(), *lines[start + 1:]):
+        if _BOX_RULE.match(text):
+            break
+        if text:
+            return text if len(text) <= limit else text[:limit] + "…"
     return ""
 
 

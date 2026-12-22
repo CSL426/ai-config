@@ -328,6 +328,23 @@ def test_a_real_agy_draft_survives_the_redraw_and_is_shown(fake: pane_fake.FakeH
     assert fake.typed_lines() == []
 
 
+def test_looking_only_or_a_busy_agy_is_never_redrawn(fake: pane_fake.FakeHerdr) -> None:
+    pane = _agy_with_log_line(fake)
+    assert pane_driver.read_box("w1:p9", "agy", redraw=False)[0] == "draft"
+    pane.status = "working"
+    with pytest.raises(pane_driver.PaneNotReady):
+        pane_driver.type_into_agent("w1:p9", "agy", "", "hi", allow_working=True)
+    assert fake.keys == fake.redrawn == fake.typed == []
+
+
+def test_the_quoted_draft_comes_from_the_box_not_the_conversation(fake: pane_fake.FakeHerdr) -> None:
+    pane = fake.add("w1:p9", kind="agy", real="c1", session="c1")
+    pane.screen_override = lambda _pane: (
+        f"> 對話裡的引用\n{pane_fake.RULE}\n> \n第二行才有字\n{pane_fake.RULE}\n  model\n"
+    )
+    assert pane_driver.read_box("w1:p9", "agy") == ("draft", "第二行才有字")
+
+
 @pytest.mark.parametrize("kind", ["claude", "codex"])
 def test_only_agy_gets_a_redraw_key(fake: pane_fake.FakeHerdr, kind: str) -> None:
     fake.add("w1:p9", kind=kind, real="c1", session="c1", draft="x" * 80)

@@ -1,7 +1,7 @@
 ---
 name: agents
 description: 管理本機 herdr 窗格裡的 Claude、Codex、Antigravity：列出版本與狀態、工具更新後安全重開舊版窗格、招小弟派工、封存拋棄式 Codex 對話，或在 Codex 額度用完時切換帳號
-argument-hint: '[list | restart <窗格> | restart --stale [--dry-run] | reload-plugins [--dry-run] [--wait] | rc [status|enable|disable] | spawn | send | close | switch-account | prune-merged [--repo <dir>] [--yes] | tidy [--dry-run | --yes]]'
+argument-hint: '[list | restart <窗格> | restart --stale [--dry-run] | restart <窗格>... --handoff [--model <id>] [--effort <level>] [--dry-run] | reload-plugins [--dry-run] [--wait] | rc [status|enable|disable] | spawn | send | close | switch-account | prune-merged [--repo <dir>] [--yes] | tidy [--dry-run | --yes]]'
 disable-model-invocation: true
 allowed-tools: Bash(acg agents list), Bash(ai-config agents list), Bash(acg agents rc status), Bash(ai-config agents rc status), Bash(acg agents tidy --dry-run), Bash(ai-config agents tidy --dry-run)
 ---
@@ -58,7 +58,7 @@ acg agents restart <窗格> <窗格> ... --handoff --model <模型 id> --effort 
 ```
 
 每格依序是清空、`/model`、`/effort`、接手，前一步確認了才做下一步。下列窗格會略過並說明原因，不會等：忙碌、輸入框有草稿、
-還有背景工作、這段對話沒寫交接、交接之後又收到新訊息、不是 Claude、目前所在的窗格（那格用 `acg memory handoff restart`）。
+還有背景工作、這段對話沒寫交接、交接之後又有新進度（新訊息、skill，或同一輪繼續用工具；`acg msg` 回報不算）、不是 Claude、目前所在的窗格（那格用 `acg memory handoff restart`）。
 模型或 effort 沒生效的那格停在空對話、交接保留，會列為失敗；把原因告訴使用者。
 
 ## 重新載入閒置窗格的 plugin

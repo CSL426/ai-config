@@ -390,7 +390,8 @@ def _same(left: str, right: str, kind: str) -> bool:
 
 def _check_agent(
     pane: str, kind: str, session: str, pid: "int | None", allow_working: bool, machine: str,
-) -> None:
+) -> str:
+    """The agent's status once everything about it was as expected."""
     record = agent(pane, machine=machine)
     if record is None:
         raise PaneError(f"窗格 {pane} 裡沒有 agent(可能已回到 shell);沒有打字")
@@ -407,17 +408,18 @@ def _check_agent(
     if pid is not None and (resolved is None or pane_agents.pane_pid(pane, resolved) != pid):
         raise PaneError(f"窗格 {pane} 裡已經換了一個行程;沒有打字")
     if not session:
-        return
+        return status
     if resolved is None:
         raise PaneError(f"不認得 {kind},無法確認窗格 {pane} 的對話;沒有打字")
     if resolved == pane_agents.CODEX:
         # Codex 的對話只能靠 /status 確認:呼叫端探測過,這裡守住是同一個行程
         if pid is None:
             raise PaneError(f"沒有行程可以比對,無法確認窗格 {pane} 的 Codex 對話;沒有打字")
-        return
+        return status
     now = current_session(pane, record, resolved, pid)
     if not now or not _same(now, session, kind):
         raise PaneError(f"窗格 {pane} 裡已經不是預期的那段對話;沒有打字")
+    return status
 
 
 # agy 的可捲動面板(額度、用量):開著時打字與 Enter 都進不了輸入框，底部寫著 esc Close
@@ -432,11 +434,14 @@ def _agy_panel_open(pane: str, machine: str = "") -> bool:
     return _panel_in(screen(pane, machine=machine))
 
 
-def read_box(pane: str, kind: str, machine: str = "", shown: str = "") -> "tuple[str, str]":
+def read_box(
+    pane: str, kind: str, machine: str = "", shown: str = "", *, redraw: bool = True,
+) -> "tuple[str, str]":
     """(state, draft): the input box as 'empty', 'draft', 'no_prompt', or 'unreadable'.
 
     An idle agy prints its own log lines over its input box, which read as a
     draft or hide the box, so agy is redrawn once before either counts.
+    `redraw=False` only looks: a dry run, or an agent that is not idle.
     """
     from . import messaging
 
@@ -444,7 +449,7 @@ def read_box(pane: str, kind: str, machine: str = "", shown: str = "") -> "tuple
     if not shown.strip():
         return "unreadable", ""
     state = messaging._input_state(shown, kind)
-    if kind == "agy" and state != "empty" and not _panel_in(shown):
+    if redraw and kind == "agy" and state != "empty" and not _panel_in(shown):
         _redraw_agy(pane, machine)
         time.sleep(STATUS_DELAY)
         shown = screen(pane, machine=machine)
@@ -459,7 +464,8 @@ def _redraw_agy(pane: str, machine: str) -> None:
     Windows Ctrl+L does. Another machine can only be reached with keys.
     """
     if sys.platform == "win32" or machine:
-        press(pane, "ctrl+l", machine=machine)
+        with pane_lock(pane, machine=machine):
+            press(pane, "ctrl+l", machine=machine)
         return
     pid = pane_agents.pane_pid(pane, pane_agents.AGY)
     if pid is not None:
@@ -477,7 +483,7 @@ def box_problem(state: str, draft: str) -> str:
     return "找不到輸入框（可能在選單或確認畫面）"
 
 
-def _check_box(pane: str, kind: str, machine: str) -> None:
+def _check_box(pane: str, kind: str, machine: str, *, idle: bool = True) -> None:
     shown = screen(pane, machine=machine)
     if kind == "agy" and _panel_in(shown):
         # 關 agy 的面板只按一次 Escape,而且只在真的看到面板時:沒有面板時 agy 的 Escape
@@ -485,7 +491,7 @@ def _check_box(pane: str, kind: str, machine: str) -> None:
         press(pane, "Escape", machine=machine)
         time.sleep(STATUS_DELAY)
         shown = ""
-    state, draft = read_box(pane, kind, machine, shown)
+    state, draft = read_box(pane, kind, machine, shown, redraw=idle)
     if state == "draft":
         seen = f"「{draft}」" if draft else ""
         raise PaneNotReady(f"窗格 {pane} 的輸入框裡有還沒送出的草稿{seen};沒有打字,免得黏在草稿後面")
@@ -533,8 +539,8 @@ def type_into_agent(
     """
     name = _kind(kind)
     with pane_lock(pane, machine=machine):
-        _check_agent(pane, name, session, pid, allow_working, machine)
-        _check_box(pane, name, machine)
+        status = _check_agent(pane, name, session, pid, allow_working, machine)
+        _check_box(pane, name, machine, idle=status in STOPPED)
         _send(pane, line, machine)
 
 

@@ -101,14 +101,15 @@ def _run_restart_handoff(args: list[str]) -> int:
     except handoff_restart.RestartError as exc:
         log_error(str(exc))
         return 1
-    targets = [token for token in rest if token != "--dry-run"]
+    targets = [token for token in rest if token not in ("--dry-run", "--handoff")]
     if not targets or any(token.startswith("-") for token in targets):
         log_error(usage_text)
         return 1
-    outcomes = handoff_restart.restart_others(targets, setup, dry_run="--dry-run" in rest)
-    for outcome in outcomes:
+    failed = False
+    for outcome in handoff_restart.restart_others(targets, setup, dry_run="--dry-run" in rest):
         _print_outcome(outcome)
-    return 1 if any(outcome.status == "failed" for outcome in outcomes) else 0
+        failed = failed or outcome.status == "failed"
+    return 1 if failed else 0
 
 
 def _run_restart(args: list[str]) -> int:
@@ -121,7 +122,7 @@ def _run_restart(args: list[str]) -> int:
         return 1
 
     if "--handoff" in args:
-        return _run_restart_handoff([token for token in args if token != "--handoff"])
+        return _run_restart_handoff(args)
     stale_only = False
     dry_run = False
     targets: list[str] = []

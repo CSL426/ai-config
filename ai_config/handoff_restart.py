@@ -17,7 +17,7 @@ import re
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -41,12 +41,19 @@ OWED_KEEP = 7 * 86400.0
 _STOPPED = pane_driver.STOPPED
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# 漏打 --model 的值時,下一個窗格編號不能被當成模型名稱
+_PANE_ID = re.compile(r"w[0-9A-Za-z]+:[pt][0-9A-Za-z]+")
 _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,99}")
 # 空對話裡的 /model、/effort 幾乎立刻有結果;等更久只會是跳出了選單
 SETTING_LIMIT = 30.0
 
 # 交接、改名、重開共用 pane_driver 的錯誤:呼叫端一個 except 就接得住所有拒絕
 RestartError = pane_driver.PaneError
+
+
+class Unfinished(RestartError):
+    """The pane was already cleared (or its agent told to leave) when this went wrong."""
+
 
 
 @dataclass(frozen=True)
@@ -70,7 +77,7 @@ class Setup:
 
     def problem(self) -> str:
         """Why these values cannot be typed; '' when they can. Whether the model exists only Claude knows."""
-        if self.model and not _MODEL.fullmatch(self.model):
+        if self.model and (not _MODEL.fullmatch(self.model) or _PANE_ID.fullmatch(self.model)):
             return f"模型名稱不對:{self.model}"
         if self.effort and self.effort not in EFFORTS:
             return f"effort 只能是 {'、'.join(EFFORTS)},不是 {self.effort}"
@@ -138,6 +145,8 @@ def pickup_command(
 
 def schedule(thread: str = "", setup: Setup = KEEP) -> str:
     """Start the detached half for this session's herdr pane; returns the pane."""
+    if problem := setup.problem():
+        raise RestartError(problem)
     codex_thread = pane_agents.codex_env_session()
     pane = pane_driver.self_pane()
     if not pane:
@@ -199,8 +208,9 @@ def _require_pending(thread: str, author: str = "") -> None:
     """
     from . import handoff as hand
 
-    if not thread and author:
-        if not left_by(author):
+    if author:
+        # 同名的線可能已經被接走、又由別人重寫:只認這段對話自己寫的
+        if not any(note.thread == thread or not thread for note in left_by(author)):
             raise RestartError("這段對話沒有待接的交接;沒有清空")
         return
     if not thread:
@@ -320,10 +330,13 @@ def _pickup_owed(pane: str, thread: str, author: str = "") -> Iterator[_Owed]:
             # 打字前就被拒絕,對話原封不動。herdr 沒回應則可能已經送到,要留著
             owed.forget()
         else:
-            owed.save(reason=" ".join(str(exc).split())[:300] or type(exc).__name__)
+            message = str(exc) or type(exc).__name__
             if isinstance(exc, pane_driver.PaneNotReady):
-                # 「還沒準備好」對呼叫端代表什麼都沒動;已經清空了就不能再這樣說
-                raise RestartError(f"窗格 {pane} 已清空但沒有接手:{exc}") from exc
+                # 「還沒準備好」本來代表什麼都沒動
+                message = f"窗格 {pane} 已清空但沒有接手:{message}"
+            owed.save(reason=" ".join(message.split())[:300])
+            if isinstance(exc, RestartError):
+                raise Unfinished(message) from exc
         raise
     owed.save(typed=True)
 
@@ -458,9 +471,10 @@ def _switch(pane: str, session: str, pid: "int | None", command: str, value: str
     pane_driver.type_into_agent(pane, pane_agents.CLAUDE, session, f"{command} {value}", pid=pid)
     deadline = time.monotonic() + SETTING_LIMIT
     while True:
-        results = transcripts.command_results(session, command)
-        if len(results) > before:
-            answer = " ".join(results[-1].split())
+        results = transcripts.command_results(session, command)[before:]
+        answers = [answer for args, answer in results if args == value]
+        if answers:
+            answer = " ".join(answers[-1].split())
             if answer.startswith(accepted):
                 return
             raise RestartError(f"{command} {value} 沒有生效:{answer[:200] or '沒有訊息'}")
@@ -491,7 +505,8 @@ def _apply_setup(pane: str, session: str, pid: "int | None", setup: Setup) -> No
 def restart(
     pane: str, session: str, thread: str, setup: Setup = KEEP, *, author: str = "",
 ) -> None:
-    agent = _wait_stopped(pane, TURN_LIMIT)
+    # 別的窗格不等:等它忙完,就表示它有了交接裡沒有的進度
+    agent = _idle_now(pane) if author else _wait_stopped(pane, TURN_LIMIT)
     kind = pane_agents.get_kind(str(agent.get("agent") or ""))
     if kind is None:
         raise RestartError(f"窗格 {pane} 裡已經不是支援的 agent;沒有清空")
@@ -509,6 +524,8 @@ def restart(
             raise RestartError(f"窗格 {pane} 裡已經不是寫交接的那段對話;沒有清空")
         # 等的這段時間裡,這條線可能已經被別的 session 接走
         _require_pending(thread, author)
+        if author:
+            _require_latest(pane, author)
         name = _relaunch_name(kind, pid, thread)
         recorded = str(pane_agents.claude_session_record(pid).get("sessionId") or "")
         with _pickup_owed(pane, thread, author) as owed:
@@ -579,10 +596,11 @@ def _relaunch(
     try:
         pane_driver.exit_agent(pane, kind, session, pid)
     except pane_driver.ExitNotConfirmed as exc:
+        # /exit 已經打進去了,它之後還是可能離開:這條線要繼續追蹤
+        owed.save(cleared=True)
         # 舊程式可能晚一點才結束:等到它離開就接回原本的對話,不留一個空 shell
         if not pane_driver.wait_for_shell(pane, pid):
             raise RestartError(f"{exc};沒有換版,窗格維持原狀") from exc
-        owed.save(cleared=True)
         outcome = _put_back(pane, kind, session, bridge, back, pid, terminal, rc)
         raise RestartError(f"窗格 {pane} 換新版重開失敗({exc});{outcome}") from exc
     owed.save(cleared=True)
@@ -666,6 +684,8 @@ def run_detached(args: list[str]) -> int:
     if len(args) not in (3, 5) or not args[0] or not args[1]:
         return 1
     pane, session, thread, model, effort = [*args, "", ""][:5]
+    if Setup(model, effort).problem():
+        return 1
     try:
         _restart_after_background(pane, session, thread, Setup(model, effort))
     except RestartError as exc:
@@ -684,74 +704,100 @@ def run_detached(args: list[str]) -> int:
 
 def restart_others(
     panes: list[str], setup: Setup, *, dry_run: bool = False,
-) -> "list[RestartOutcome]":
-    """Clear and pick up again in each of these panes, one after another.
+) -> "Iterator[RestartOutcome]":
+    """Clear and pick up again in each of these panes, one after another, reporting each as it ends.
 
     Meant for a lead switching several Claude panes at once: whatever is not
-    plainly ready (busy, a draft, no handoff, newer words than the handoff)
+    plainly ready (busy, a draft, no handoff, newer work than the handoff)
     is skipped with the reason, never waited for.
     """
     from .agents_restart import RestartOutcome
 
-    outcomes = []
     for pane in dict.fromkeys(panes):
         try:
-            session, thread, label = _ready(pane)
-        except RestartError as exc:
-            outcomes.append(RestartOutcome(pane, "", "skipped", str(exc)))
-            continue
-        then = f",換成{setup}" if setup else ""
-        if dry_run:
-            outcomes.append(RestartOutcome(pane, "claude", "dry_run", f"將清空{then},再接手「{label}」"))
-            continue
-        try:
-            pane_driver.claim_schedule(pane)
-        except RestartError as exc:
-            outcomes.append(RestartOutcome(pane, "claude", "skipped", str(exc)))
-            continue
-        try:
-            restart(pane, session, thread, setup, author=session)
-        except pane_driver.PaneNotReady as exc:
-            outcomes.append(RestartOutcome(pane, "claude", "skipped", str(exc)))
-        except RestartError as exc:
+            detail = _restart_other(pane, setup, dry_run)
+        except (Unfinished, pane_driver.HerdrUnavailable) as exc:
             report_failure("agents-restart-handoff", str(exc))
-            outcomes.append(RestartOutcome(pane, "claude", "failed", str(exc)))
+            yield RestartOutcome(pane, "claude", "failed", str(exc))
+        except RestartError as exc:
+            yield RestartOutcome(pane, "", "skipped", str(exc))
+        except Exception as exc:  # noqa: BLE001  # 一格出錯不能讓後面的不做、前面的結果看不到
+            report_failure("agents-restart-handoff", f"窗格 {pane}:{type(exc).__name__}: {exc}")
+            yield RestartOutcome(pane, "claude", "failed", f"未預期的錯誤({type(exc).__name__}: {exc})")
         else:
-            outcomes.append(RestartOutcome(pane, "claude", "restarted", f"已清空{then},並送出接手「{label}」"))
-        finally:
-            pane_driver.release_schedule(pane)
-    return outcomes
+            yield RestartOutcome(pane, "claude", "dry_run" if dry_run else "restarted", detail)
 
 
-def _ready(pane: str) -> tuple[str, str, str]:
-    """(conversation, thread to pick up, label) of a pane that can be cleared now; raises why not."""
+def _restart_other(pane: str, setup: Setup, dry_run: bool) -> str:
+    session, thread, label = _ready(pane, redraw=not dry_run)
+    then = f",換成{setup}" if setup else ""
+    if dry_run:
+        return f"將清空{then},再接手「{label}」"
+    pane_driver.claim_schedule(pane)
+    try:
+        restart(pane, session, thread, setup, author=session)
+    finally:
+        pane_driver.release_schedule(pane)
+    return f"已清空{then},並送出接手「{label}」"
+
+
+def _idle_now(pane: str) -> dict:
     from .agents_restart import _check_quiet_idle
 
-    if pane == pane_driver.self_pane():
-        raise RestartError("這是目前所在的窗格;請改用 acg memory handoff restart")
     agent, reason = _check_quiet_idle(pane, wait_for_idle=False)
     if agent is None:
         raise RestartError(reason)
+    return agent
+
+
+def _ready(pane: str, *, redraw: bool) -> tuple[str, str, str]:
+    """(conversation, thread to pick up, label) of a pane that can be cleared now; raises why not."""
+    if pane == pane_driver.self_pane():
+        raise RestartError("這是目前所在的窗格;請改用 acg memory handoff restart")
+    agent = _idle_now(pane)
     kind = pane_agents.get_kind(str(agent.get("agent") or ""))
     if kind is None or kind != pane_agents.CLAUDE:
         raise RestartError(f"只支援 Claude 窗格,這格是 {agent.get('agent') or '未知'}")
-    if blocked := pane_driver.box_problem(*pane_driver.read_box(pane, kind.name)):
+    if blocked := pane_driver.box_problem(*pane_driver.read_box(pane, kind.name, redraw=redraw)):
         raise RestartError(blocked)
-    if pane_driver.background_shells_shown(pane):
-        raise RestartError("還有背景工作在跑")
     session = _session(agent, pane)
     if not session:
         raise RestartError("讀不到這格現在是哪一段對話")
+    notes = _require_latest(pane, session)
+    label = "、".join(note.thread for note in notes)
+    return session, notes[0].thread if len(notes) == 1 else "", label
+
+
+def _require_latest(pane: str, session: str) -> "list[Handoff]":
+    """The handoffs this conversation left, once nothing in it is newer than any of them."""
+    if pane_driver.background_shells_shown(pane):
+        raise RestartError("還有背景工作在跑")
     notes = left_by(session)
     if not notes:
         raise RestartError("這段對話沒有寫交接;先請它交接")
-    written = max(note.updated for note in notes)
-    latest = transcripts.last_prompt_at(session)
-    if latest is None:
-        raise RestartError("讀不到對話紀錄,無法確認交接是不是最新的")
-    if latest > datetime.fromisoformat(written):
-        raise RestartError(f"交接寫好之後({written})這段對話還有新的訊息;請它更新交接再試")
-    if len(notes) > 1 and not (len({note.session_name for note in notes}) == 1 and notes[0].session_name):
-        raise RestartError("這段對話留了多條線但沒有共同的 session 名稱;請到那格自己接手")
-    label = "、".join(note.thread for note in notes)
-    return session, notes[0].thread if len(notes) == 1 else "", label
+    for note in notes:
+        try:
+            # 交接的時間只記到秒,實際寫入最晚在那一秒的尾巴
+            written = datetime.fromisoformat(note.updated) + timedelta(seconds=1)
+            moved = transcripts.moved_on_since(session, written)
+        except (TypeError, ValueError):
+            moved = None
+        if moved is None:
+            raise RestartError(f"無法確認交接「{note.thread}」是不是最新的(讀不到時間或對話紀錄)")
+        if moved:
+            raise RestartError(
+                f"交接「{note.thread}」寫好之後({note.updated})這段對話還有新的進度;請它更新交接再試"
+            )
+    if len(notes) > 1 and {note.session_name for note in notes} != {_session_name(session) or None}:
+        # 不帶線名的接手是用 session 名稱認線的:改過名就接不回來,還可能接到別人的
+        raise RestartError("這段對話留了多條線,但線上記的 session 名稱跟現在不同;請到那格自己接手")
+    return notes
+
+
+def _session_name(session: str) -> str:
+    """What the running Claude that holds this conversation is called now."""
+    for path in (paths.CLAUDE_HOME / "sessions").glob("*.json"):
+        record = pane_agents.claude_session_record(int(path.stem)) if path.stem.isdigit() else {}
+        if str(record.get("sessionId") or "").lower() == session.lower():
+            return str(record.get("name") or "").strip()
+    return ""
