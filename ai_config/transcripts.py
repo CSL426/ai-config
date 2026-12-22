@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 
 from .safety import is_reparse_point
+from .subproc import background
 
 ARCHIVE_DIR_NAME = "archived-sessions"
 SETTLE_SECONDS = 60
@@ -231,11 +232,8 @@ def retire_later(value: str, current: str) -> bool:
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
         "stdin": subprocess.DEVNULL,
+        **background(),
     }
-    if sys.platform == "win32":
-        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS
-    else:
-        kwargs["start_new_session"] = True
     try:
         subprocess.Popen(command, **kwargs)
     except OSError:

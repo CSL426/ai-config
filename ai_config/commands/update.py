@@ -37,7 +37,7 @@ from ..paths import (
     scheduled_command,
     standalone_install_path,
 )
-from ..subproc import UTF8
+from ..subproc import UTF8, background
 from ..version import current_version
 
 _DEFAULT_REPOSITORY = "CSL426/ai-config"
@@ -765,13 +765,8 @@ def _spawn_update_check() -> None:
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
         "stdin": subprocess.DEVNULL,
+        **background(),
     }
-    if NATIVE_WINDOWS:
-        kwargs["creationflags"] = (
-            subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS  # pyright: ignore[reportAttributeAccessIssue]  # Windows-only API
-        )
-    else:
-        kwargs["start_new_session"] = True
     with contextlib.suppress(OSError):
         subprocess.Popen(command, **kwargs)
 
