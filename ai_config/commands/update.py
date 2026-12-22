@@ -157,10 +157,12 @@ def _has_macos_build(release: dict) -> bool:
         return True
     machine = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
     assets = release.get("assets")
-    return isinstance(assets, list) and any(
-        isinstance(asset, dict) and asset.get("name") == f"ai-config-macos-{machine}.tar.gz"
-        for asset in assets
-    )
+    names = {
+        asset.get("name") for asset in (assets if isinstance(assets, list) else [])
+        if isinstance(asset, dict)
+    }
+    archive = f"ai-config-macos-{machine}.tar.gz"
+    return {archive, f"{archive}.sha256"} <= names
 
 
 def _newest_tag_from_api(timeout: int) -> object:
@@ -180,7 +182,10 @@ def _newest_tag_from_api(timeout: int) -> object:
         and _has_macos_build(release)
     ] if isinstance(document, list) else []
     keyed = [(key, tag) for tag in tags if (key := _version_key(tag.removeprefix("v")))]
-    return max(keyed)[1] if keyed else None
+    if not keyed:
+        # 當成問不到:呼叫端會退回穩定版
+        raise ValueError("no recent release has files for this machine")
+    return max(keyed)[1]
 
 
 def _latest_tag_from_redirect(timeout: int) -> str:

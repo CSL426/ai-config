@@ -985,16 +985,30 @@ def test_a_mac_skips_a_release_still_waiting_for_its_macos_files(
     def release(tag: str, *assets: str) -> dict:
         return {"tag_name": tag, "draft": False, "assets": [{"name": name} for name in assets]}
 
+    def files(machine: str) -> list[str]:
+        return [f"ai-config-macos-{machine}.tar.gz", f"ai-config-macos-{machine}.tar.gz.sha256"]
+
     reply = json.dumps([
         release("v1.0.12", "ai-config-linux-x86_64.tar.gz"),
-        release("v1.0.11", "ai-config-macos-x86_64.tar.gz", "ai-config-macos-arm64.tar.gz.sha256"),
-        release("v1.0.10", "ai-config-macos-x86_64.tar.gz", "ai-config-macos-arm64.tar.gz"),
+        release("v1.0.11", *files("x86_64"), "ai-config-macos-arm64.tar.gz"),
+        release("v1.0.10", *files("x86_64"), *files("arm64")),
     ]).encode()
     update.set_update_channel("preview")
     monkeypatch.setattr(update.sys, "platform", system)
     monkeypatch.setattr(update.platform, "machine", lambda: machine)
     _fake_github(monkeypatch, _FakeResponse(reply))
     assert update._latest_release_version() == expected
+
+
+def test_a_mac_with_no_installable_preview_falls_back_to_stable(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ai_config.commands import update
+
+    update.set_update_channel("preview")
+    monkeypatch.setattr(update.sys, "platform", "darwin")
+    monkeypatch.setattr(update.time, "sleep", lambda seconds: None)
+    bare = b'[{"tag_name": "v1.0.12", "draft": false, "assets": []}]'
+    _fake_github(monkeypatch, _FakeResponse(bare), _FakeResponse(bare), _FakeResponse(url=_PAGE_URL))
+    assert update._latest_release_version() == "1.0.9"
 
 
 def test_preview_falls_back_to_stable_when_the_list_is_unreachable(

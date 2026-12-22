@@ -56,7 +56,7 @@ jobs:
         run: python -m pytest tests/
 
       - name: Run static checks
-        run: ruff check ai_config tests
+        run: ruff check ai_config tests scripts
 
       # 型別檢查只看 Linux:Windows 專用 API 已逐行標註,換平台結果相同
       - name: Type check

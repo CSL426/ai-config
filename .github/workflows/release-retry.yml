@@ -1,37 +1,35 @@
 name: Release retry
 
-# GitHub 有時分配不到 macOS arm64 機器,job 等 15 分鐘後一步都沒跑就被取消。
-# 發佈流程會先發 Linux 和 Windows;這裡隔 10 分鐘再排一次,排到就把 macOS 檔案補上。
-# 真的跑過而失敗的 job 不會重跑(判斷在 scripts/release_publish.py)。
+# GitHub 有時分配不到 macOS 機器,job 等 15 分鐘後一步都沒跑就被取消。發佈流程會先發
+# Linux 和 Windows;這裡定時看最近的發版,只差機器的就重排,排到便把 macOS 檔案補上。
+# 真的失敗、或有人手動取消的都不重跑(判斷在 scripts/release_publish.py)。
+#
+# 用排程而不是 workflow_run:GITHUB_TOKEN 觸發的重跑不保證再觸發下一輪,而且鏈結最多三層。
 
 on:
-  workflow_run:
-    workflows: ["Standalone Release"]
-    types: [completed]
+  schedule:
+    - cron: "13,43 * * * *"
+  workflow_dispatch:
 
 permissions: {}
 
+concurrency:
+  group: release-retry
+  cancel-in-progress: false
+
 jobs:
   retry:
-    # 這個 workflow 的 push 只有 tag,也就是正式發版;PR 的組建不重試
-    if: >-
-      github.event.workflow_run.event == 'push'
-      && github.event.workflow_run.conclusion != 'success'
-      && github.event.workflow_run.run_attempt < 10
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     permissions:
       actions: write
+      checks: read
       contents: read
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Give GitHub time to free a machine
-        run: sleep 600
-
       - name: Rerun the jobs that never got a machine
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-        run: python3 scripts/release_publish.py --repo "$GITHUB_REPOSITORY" --run-id "$RUN_ID" retry
+        run: python3 scripts/release_publish.py --repo "$GITHUB_REPOSITORY" retry
