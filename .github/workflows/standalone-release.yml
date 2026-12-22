@@ -473,3 +473,26 @@ jobs:
           python3 source/scripts/release_publish.py
           --repo "$GITHUB_REPOSITORY" publish --run-id "$GITHUB_RUN_ID"
           --tag "$RELEASE_TAG" --commit "$GITHUB_SHA" --assets release-assets
+
+  # macOS 還缺就叫起補檔流程;它重跑本次發版時,這個 job 也會跟著重跑,還缺就再叫一次。
+  # GITHUB_TOKEN 觸發的事件只有 workflow_dispatch 這類會真的開始新的流程
+  ask-for-macos:
+    name: Ask for a macOS retry
+    if: >-
+      always() && github.event_name == 'push' && needs.release.result == 'success'
+      && (needs.test-macos.result != 'success' || needs.build-macos.result != 'success')
+    needs: [release, test-macos, build-macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start the retry workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        # 叫不起來就等排程;這個 job 失敗會讓整次發版看起來是真的失敗,反而不再重試
+        run: >-
+          gh workflow run release-retry.yml --repo "$GITHUB_REPOSITORY"
+          --ref "$DEFAULT_BRANCH" -f after_release=true
+          || echo "::warning::could not start the retry; the schedule will pick it up"
