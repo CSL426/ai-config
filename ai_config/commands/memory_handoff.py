@@ -22,7 +22,8 @@ def _handoff(rest: list[str]) -> int:
 
     action = rest[0] if rest else "list"
     args = rest[1:]
-    if action in HELP_FLAGS:
+    # 只看第一個參數:write 的內文可以提到 --help。remind 有自己的用法說明
+    if action in HELP_FLAGS or (action != "remind" and args and args[0] in HELP_FLAGS):
         log_info(_HANDOFF_USAGE)
         return 0
     try:
@@ -86,7 +87,7 @@ def _handoff(rest: list[str]) -> int:
 
             name = valid(args[0])
             if not name:
-                log_error("名稱要簡短(40 字以內)、不能有換行,也不能以空白或斜線開頭")
+                log_error("名稱要簡短(40 字以內)、不能有換行,也不能以空白、斜線或 - 開頭")
                 return 1
             try:
                 pane = schedule(name)

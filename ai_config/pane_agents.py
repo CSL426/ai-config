@@ -304,6 +304,28 @@ def claude_session_record(
     return data if isinstance(data, dict) else {}
 
 
+def is_background_session(session: str, *, claude_home: "Path | None" = None) -> bool:
+    """Whether a running Claude background session holds this conversation right now.
+
+    Its record swaps the id on /clear, so an id herdr still reports from
+    before a switch no longer matches any record.
+    """
+    from . import processes
+
+    root = claude_home if claude_home is not None else paths.CLAUDE_HOME
+    for path in (root / "sessions").glob("*.json"):
+        if not path.stem.isdigit():
+            continue
+        record = claude_session_record(int(path.stem), claude_home=claude_home)
+        held = record.get("sessionId")
+        if (
+            record.get("kind") == "bg" and isinstance(held, str)
+            and held.lower() == session.lower() and processes.pid_alive(int(path.stem))
+        ):
+            return True
+    return False
+
+
 def _flock_locks_for_pid(pid: int, proc_root: Path) -> set[str]:
     """Device:inode keys (hex major:minor:ino) held via FLOCK by `pid` from /proc/locks."""
     try:

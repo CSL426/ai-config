@@ -904,6 +904,9 @@ def _reload_claude_pane(pane: str, *, dry_run: bool = False) -> RestartOutcome:
             if pane_agents._is_proc_available(pane_agents.PROC_ROOT) and pid is None:
                 return RestartOutcome(pane, kind.name, "skipped", f"找不到窗格裡的 {kind.name} 行程;不送出")
             session = pane_driver.current_session(pane, locked_agent, kind, pid)
+            if not session:
+                # 空字串會被當成「不用比對對話」
+                return RestartOutcome(pane, kind.name, "skipped", "讀不到窗格現在是哪一段對話；不送出")
             pane_driver.type_into_agent(pane, kind, session, _CLAUDE_RELOAD_COMMAND, pid=pid)
             settled, err = pane_driver.wait_settled(pane, kind, RELOAD_TIMEOUT)
     except pane_driver.HerdrUnavailable as exc:
