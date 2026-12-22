@@ -304,6 +304,46 @@ def test_take_accept_leaves_the_other_arguments() -> None:
     assert take_accept(["apply"]) == (["apply"], None)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows runs into the real thing in test_python_migration")
+def test_a_link_windows_cannot_follow_hides_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Windows 把先建連結、後有目標的目錄連結存成檔案連結,stat 會拒絕存取
+    write(tmp_path / "plugins/a/data/run.py", "print(1)\n")
+    write(tmp_path / "plugins/z/late.py", "print(2)\n")
+    link = tmp_path / "plugins/link"
+    link.symlink_to("a/data", target_is_directory=True)
+    is_file = Path.is_file
+
+    def refuse(path: Path) -> bool:
+        if path == link:
+            raise PermissionError(13, "Access is denied", str(path))
+        return is_file(path)
+
+    monkeypatch.setattr(Path, "is_file", refuse)
+    monkeypatch.setattr(os, "walk", lambda root, onerror: iter([
+        (str(root / "plugins"), [], ["link"]),
+        (str(root / "plugins/a/data"), [], ["run.py"]),
+        (str(root / "plugins/z"), [], ["late.py"]),
+    ]))
+
+    found = [relative.as_posix() for _, relative in apply_consent._files(tmp_path)]
+
+    assert found == ["plugins/a/data/run.py", "plugins/z/late.py"]
+
+
+def test_a_folder_that_cannot_be_read_stops_the_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def scandir(path):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+    with pytest.raises(PermissionError):
+        list(apply_consent._files(tmp_path))
+
+
 def test_an_unreadable_settings_file_is_not_waved_through(cli) -> None:
     write(cli.repo / "claude/mcp.json", '{"mcpServers": ')
     result = cli("apply", "claude")

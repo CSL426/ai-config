@@ -14,7 +14,6 @@ import hashlib
 import json
 import os
 import re
-import sys
 import tomllib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -22,6 +21,7 @@ from pathlib import Path
 
 from . import herdr, paths
 from .categories import includes
+from .cli import _stdin_can_answer
 from .console import BOLD, NC, confirm, log_error, log_info, log_success, log_warn
 from .localsettings import parse_settings, read_settings
 from .safety import SECRET_PATTERN
@@ -118,15 +118,31 @@ def _is_script(path: Path, content: bytes) -> bool:
     return not path.suffix and os.name == "posix" and bool(path.stat().st_mode & 0o111)
 
 
+def _is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except PermissionError:
+        # Windows 會把先建好、後來才有目標的目錄連結記成檔案連結,stat 一律拒絕。
+        # 連結只能指向同一棵樹裡面,目錄的內容會在它自己的位置列出來
+        if path.is_symlink() and (path.parent / os.readlink(path)).is_dir():
+            return False
+        raise
+
+
 def _files(root: Path) -> "Iterator[tuple[Path, Path]]":
+    def fail(error: OSError) -> None:
+        raise error
+
+    # rglob 遇到讀不了的項目會默默跳過同一層剩下的目錄,清單就會少列;os.walk 讀不了就停下來
     if root.is_dir():
-        for path in sorted(root.rglob("*")):
-            if path.is_file():
+        found = [Path(folder, name) for folder, _, names in os.walk(root, onerror=fail) for name in names]
+        for path in sorted(found):
+            if _is_file(path):
                 yield path, path.relative_to(root)
 
 
 def _live_bytes(path: Path) -> "bytes | None":
-    return path.read_bytes() if path.is_file() else None
+    return path.read_bytes() if _is_file(path) else None
 
 
 def _group(relative: Path) -> str:
@@ -668,7 +684,7 @@ def agree(items: list[Item], *, accept: "str | None" = None) -> bool:
             log_success(f"{ACCEPT_FLAG} {expected} 與這份清單相符,開始套用")
             return True
         log_error(f"{ACCEPT_FLAG} {_shown(accept)} 不是這份清單的代碼,內容可能在你看過之後變了")
-    if sys.stdin is not None and sys.stdin.isatty():
+    if _stdin_can_answer():
         if confirm("要裝上這些嗎?(y/N) ", forceable=False):
             return True
         log_info("沒有套用,什麼都沒有改")
