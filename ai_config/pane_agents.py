@@ -831,7 +831,8 @@ def pane_pid(
     Matches processes whose `/proc/<pid>/environ` carries `HERDR_PANE_ID=<pane>`
     (and `HERDR_SOCKET_PATH` when known) and whose process identity matches
     `kind`. Background jobs an agent started inherit both variables, so one-shot
-    runs are left out and the process that owns the terminal wins. Without `/proc`, require an unambiguous agent in herdr's foreground job.
+    runs are left out and the process that owns the terminal wins. Without
+    `/proc`, require an unambiguous agent in herdr's foreground job.
     """
     resolved_kind = get_kind(kind)
     if not pane or resolved_kind is None:
