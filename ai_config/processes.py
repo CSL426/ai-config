@@ -43,7 +43,26 @@ def shell_has_no_windows_children(pid: int) -> bool:
     if sys.platform != "win32":
         return True
     parents = _windows_process_parents()
-    return parents is not None and pid in parents and pid not in parents.values()
+    if parents is None or pid not in parents:
+        return False
+    children = [child for child, parent in parents.items() if parent == pid]
+    if not children:
+        return True
+    # Git for Windows 的 bin\bash.exe 只是啟動器:真正的 shell 是它底下永遠存在的
+    # usr\bin\bash.exe。只認這個固定形狀,其他子行程仍代表有程式在跑
+    if len(children) != 1 or children[0] in parents.values():
+        return False
+    return _is_git_bash_shell(executable_path(pid), executable_path(children[0]))
+
+
+def _is_git_bash_shell(launcher: str, child: str) -> bool:
+    if not launcher or not child:
+        return False
+    launcher_path = Path(launcher.replace("\\", "/"))
+    if launcher_path.name.lower() != "bash.exe" or launcher_path.parent.name.lower() != "bin":
+        return False
+    expected = launcher_path.parent.parent / "usr" / "bin" / "bash.exe"
+    return str(Path(child.replace("\\", "/"))).lower() == str(expected).lower()
 
 
 def pid_alive(pid: int) -> bool:

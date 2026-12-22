@@ -647,7 +647,14 @@ process cannot be found, when Antigravity's live presence lock cannot be read
 the pane's process), and when no
 thread is waiting; a Codex pane is confirmed with `/status` to still hold that
 thread before `/new`. When it cannot go on it types nothing
-more and leaves a line in acg's hook log. One restart runs per pane at a time,
+more, leaves a line in acg's hook log and asks herdr for a notification (which
+herdr reports as shown even when its pop-ups are off, `[ui.toast] delivery`,
+the default); a pane whose thread is still unclaimed ten minutes later, or whose clear or pickup
+failed, is also announced at every session start for a week or until that
+thread is claimed. A Claude pane whose conversation was sent to the background
+is followed through herdr's session id, confirmed against the background
+session's own record, because the pane's record stays at the old one.
+One restart runs per pane at a time,
 the thread is checked again right before clearing, and each command waits
 1.2 s before `Enter` after re-reading that the pane holds the expected
 conversation. It is for continuing in the same pane: a

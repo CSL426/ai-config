@@ -1,12 +1,16 @@
 """Clearing and picking up again after a handoff, typed in through herdr."""
 
+import json
 import subprocess
+from types import SimpleNamespace
 
 import pane_fake
 import pytest
 
 from ai_config import handoff_restart as hr
-from ai_config import pane_agents, pane_driver
+from ai_config import pane_agents, pane_driver, paths, processes, transcripts
+
+READ_RECORD = pane_agents.claude_session_record   # fake 會換掉它
 
 OLD = "019a0000-0000-7000-8000-000000000001"
 
@@ -291,6 +295,380 @@ def test_a_failed_detached_restart_is_logged_and_shown(
     assert hr.run_detached(["w1:p1", "s1", ""]) == 1
     assert logged == [(hr.COMMAND, "輸入框有字")]
     assert [pane_fake.BINARY, "notification", "show", "acg", "--body", "輸入框有字"] in fake.argv
+
+
+def test_an_unexpected_error_in_the_detached_half_is_reported_too(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import shared_hooks
+
+    def boom(pane, session, thread):
+        raise PermissionError("sessions/123.json")
+
+    logged: list = []
+    monkeypatch.setattr(hr, "restart", boom)
+    monkeypatch.setattr(shared_hooks, "_log", lambda name, message: logged.append(message))
+    pane_driver.claim_schedule("w1:p1")
+    assert hr.run_detached(["w1:p1", "s1", ""]) == 1
+    assert len(logged) == 1
+    assert "w1:p1" in logged[0]
+    assert "PermissionError: sessions/123.json" in logged[0]
+    assert any(argv[1:3] == ["notification", "show"] for argv in fake.argv)
+    assert not pane_driver._schedule_path("w1:p1").exists()
+
+
+@pytest.mark.parametrize("flag", ["--help", "-h"])
+@pytest.mark.parametrize("action", ["list", "write", "restart", "name", "claim", "done"])
+def test_asking_a_handoff_subcommand_for_help_never_runs_it(
+    action: str, flag: str, fake: pane_fake.FakeHerdr, in_pane: list,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+) -> None:
+    # 2026-12-22:`restart --help` 去找叫 --help 的線,`name --help` 真的排了改名
+    from ai_config import handoff
+    from ai_config.commands import memory_handoff
+
+    fake.add("w1:p1", kind="claude", real="s1", session="s1")
+    for name in ("write", "claim", "done", "_load_or_fail"):
+        monkeypatch.setattr(handoff, name, lambda *a, **k: pytest.fail("ran the subcommand"))
+    assert memory_handoff._handoff([action, flag]) == 0
+    assert "Usage:" in "".join(capsys.readouterr())
+    assert in_pane == []
+
+
+def test_a_handoff_body_may_mention_help(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ai_config import handoff
+    from ai_config.commands import memory_handoff
+
+    class Written(Exception):
+        pass
+
+    def write(thread, body, force=False):
+        assert (thread, body) == ("線", "--help 要印用法")
+        raise Written
+
+    monkeypatch.setattr(handoff, "write", write)
+    with pytest.raises(Written):
+        memory_handoff._handoff(["write", "線", "--help", "要印用法"])
+
+
+def test_a_session_name_cannot_look_like_an_option() -> None:
+    from ai_config import session_naming
+
+    assert session_naming.valid("--help") == ""
+    assert session_naming.valid("-x") == ""
+    assert session_naming.valid("acg-1") == "acg-1"
+
+
+HANDED_OVER = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
+IN_BACKGROUND = "22222222-2222-4222-8222-222222222222"
+
+
+def _transcript(home, session: str, *types: str) -> None:
+    folder = home / "projects" / "-work"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{session}.jsonl").write_text(
+        "".join(json.dumps({"type": kind}) + "\n" for kind in types), encoding="utf-8",
+    )
+
+
+def _record(home, pid: int, **fields: object) -> None:
+    folder = home / "sessions"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{pid}.json").write_text(json.dumps(fields), encoding="utf-8")
+
+
+WORKER = 900001
+
+
+@pytest.fixture
+def background_pane(
+    fake: pane_fake.FakeHerdr, waiting, monkeypatch: pytest.MonkeyPatch, tmp_path,
+) -> pane_fake.Pane:
+    """Seen on Windows 2026-12-22: the pane's process only displays a background session."""
+    home = tmp_path / "claude"
+    monkeypatch.setattr(paths, "CLAUDE_HOME", home)
+    monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: False)
+    monkeypatch.setattr(pane_agents, "claude_session_record", READ_RECORD)
+    monkeypatch.setattr(
+        processes, "pid_alive",
+        lambda pid: pid not in fake.dead if pid == WORKER else fake.alive(pid),
+    )
+    _transcript(home, HANDED_OVER, "user", "assistant", "continued-in", "cost-state")
+    pane = fake.add("w2:p2", kind="claude", real=IN_BACKGROUND, session=IN_BACKGROUND)
+    _record(home, pane.pid, kind="interactive", sessionId=HANDED_OVER)
+    _record(home, WORKER, kind="bg", sessionId=IN_BACKGROUND)
+
+    def submit(target: pane_fake.Pane, line: str) -> bool:
+        pane_fake.default_submit(fake, target, line)
+        _record(home, WORKER, kind="bg", sessionId=target.real)
+        return True
+
+    fake.on_submit = submit
+    return pane
+
+
+def _seen(fake: pane_fake.FakeHerdr, pane: pane_fake.Pane) -> str:
+    return hr._session(fake._agent_record(pane), pane.id)
+
+
+def test_a_pane_showing_a_background_session_is_cleared_and_picked_up(
+    fake: pane_fake.FakeHerdr, background_pane: pane_fake.Pane,
+) -> None:
+    assert _seen(fake, background_pane) == IN_BACKGROUND
+    hr.restart("w2:p2", IN_BACKGROUND, "")
+    assert fake.typed_lines() == ["/clear", "/acg:pickup"]
+
+
+@pytest.mark.parametrize("reported", [HANDED_OVER, HANDED_OVER.upper(), ""])
+def test_a_background_pane_herdr_cannot_place_counts_as_unread(
+    reported: str, fake: pane_fake.FakeHerdr, background_pane: pane_fake.Pane,
+) -> None:
+    background_pane.session = reported
+    assert _seen(fake, background_pane) == ""
+
+
+def test_a_background_pane_that_moved_on_behind_herdr_is_not_cleared(
+    fake: pane_fake.FakeHerdr, background_pane: pane_fake.Pane, tmp_path,
+) -> None:
+    # herdr 還報排程時那段,背景 session 其實已經換到別段:不能清掉別段
+    background_pane.real = OLD
+    _record(tmp_path / "claude", WORKER, kind="bg", sessionId=OLD)
+    with pytest.raises(hr.RestartError, match="沒有清空"):
+        hr.restart("w2:p2", IN_BACKGROUND, "")
+    assert fake.typed_lines() == []
+
+
+def test_a_dead_background_session_does_not_vouch_for_herdr(
+    fake: pane_fake.FakeHerdr, background_pane: pane_fake.Pane,
+) -> None:
+    fake.dead.add(WORKER)
+    assert _seen(fake, background_pane) == ""
+
+
+def test_falling_back_to_the_handed_over_id_is_not_a_new_conversation(
+    fake: pane_fake.FakeHerdr, background_pane: pane_fake.Pane, tmp_path,
+) -> None:
+    def submit(target: pane_fake.Pane, line: str) -> bool:
+        _transcript(tmp_path / "claude", HANDED_OVER)   # /clear 沒生效,標記又剛好讀不到
+        return True
+
+    fake.on_submit = submit
+    with pytest.raises(hr.RestartError, match="沒有換新"):
+        hr.restart("w2:p2", IN_BACKGROUND, "")
+    assert fake.typed_lines() == ["/clear"]
+
+
+def test_a_conversation_resumed_after_going_to_the_background_is_itself_again(
+    fake: pane_fake.FakeHerdr, background_pane: pane_fake.Pane, tmp_path,
+) -> None:
+    _transcript(tmp_path / "claude", HANDED_OVER, "continued-in", "user", "assistant", "cost-state")
+    assert _seen(fake, background_pane) == HANDED_OVER
+
+
+def test_the_background_marker_is_found_behind_long_or_broken_lines(
+    background_pane: pane_fake.Pane, tmp_path,
+) -> None:
+    path = tmp_path / "claude" / "projects" / "-work" / f"{HANDED_OVER}.jsonl"
+    long_line = json.dumps({"type": "cost-state", "x": "x" * 300_000})
+    path.write_text(
+        '{"type": "user"}\n{"type": "continued-in"}\n' + long_line + "\n" + "[" * 5000 + '\n{"type": "us',
+        encoding="utf-8",
+    )
+    assert transcripts.continued_elsewhere(HANDED_OVER) is True
+
+
+def test_a_malformed_session_id_is_not_an_identity(
+    fake: pane_fake.FakeHerdr, background_pane: pane_fake.Pane, tmp_path,
+) -> None:
+    _record(tmp_path / "claude", background_pane.pid, sessionId=[1])
+    background_pane.session = ""
+    assert _seen(fake, background_pane) == ""
+
+
+def test_plugins_are_not_reloaded_in_a_conversation_nobody_can_name(
+    fake: pane_fake.FakeHerdr, background_pane: pane_fake.Pane,
+) -> None:
+    from ai_config import agents_restart
+
+    background_pane.session = HANDED_OVER
+    outcome = agents_restart._reload_claude_pane("w2:p2")
+    assert outcome.status == "skipped"
+    assert "哪一段對話" in outcome.detail
+    assert fake.typed_lines() == []
+
+
+def test_a_background_pane_is_never_relaunched(
+    background_pane: pane_fake.Pane, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: True)
+    monkeypatch.setattr(pane_agents, "pane_stale", lambda *a, **k: True)
+    assert hr._relaunch_name(pane_agents.CLAUDE, background_pane.pid, "") is None
+    assert hr._relaunch_name(pane_agents.CLAUDE, background_pane.pid, "一條線") is None
+
+
+@pytest.fixture
+def left_thread(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    from ai_config import handoff
+
+    note = SimpleNamespace(
+        project="P", thread="一條線", state=handoff.OPEN, updated="2026-12-22T01:00:00Z",
+    )
+    monkeypatch.setattr(handoff, "own_threads", lambda: [note])
+    monkeypatch.setattr(handoff, "load_all", lambda project="": [note])
+    return note
+
+
+@pytest.fixture
+def wall(monkeypatch: pytest.MonkeyPatch) -> list:
+    now = [1_000_000.0]
+    monkeypatch.setattr(hr.time, "time", lambda: now[0])
+    return now
+
+
+def _announced(capsys: pytest.CaptureFixture, event: str = "SessionStart") -> str:
+    from ai_config import memory_hooks
+
+    capsys.readouterr()
+    memory_hooks._announce_missed_pickups({"hook_event_name": event})
+    return capsys.readouterr().out
+
+
+def _owed_files() -> list:
+    return sorted(hr._owed_dir().glob("*"))
+
+
+def test_a_cleared_pane_without_a_pickup_is_announced_until_the_thread_is_taken(
+    fake: pane_fake.FakeHerdr, waiting, left_thread, capsys: pytest.CaptureFixture,
+) -> None:
+    from ai_config import handoff
+
+    fake.add("w1:p1", kind="claude", real="s1", session="s1")
+    fake.on_submit = lambda pane, line: line == "/clear"
+    assert hr.run_detached(["w1:p1", "s1", ""]) == 1
+
+    assert _announced(capsys, "UserPromptSubmit") == ""
+    for _ in range(2):
+        out = _announced(capsys)
+        assert "w1:p1" in out
+        assert "一條線" in out
+        assert "對話沒有換新" in out
+
+    left_thread.state = handoff.DONE
+    assert _announced(capsys) == ""
+    assert _owed_files() == []
+
+
+def test_a_detached_half_killed_right_after_the_clear_is_announced_once_overdue(
+    fake: pane_fake.FakeHerdr, waiting, left_thread, wall: list,
+) -> None:
+    def submit(pane: pane_fake.Pane, line: str) -> bool:
+        pane_fake.default_submit(fake, pane, line)
+        raise SystemExit   # 行程在這裡被結束
+
+    fake.add("w1:p1", kind="claude", real="s1", session="s1")
+    fake.on_submit = submit
+    with pytest.raises(SystemExit):
+        hr.restart("w1:p1", "s1", "")
+
+    assert hr.missed_pickups() == []
+    wall[0] += hr.OWED_GRACE + 1
+    assert hr.missed_pickups() == [("w1:p1", [left_thread.thread], "背景程序沒做完就結束了")]
+
+
+def test_a_typed_pickup_settles_only_when_the_thread_is_claimed(
+    fake: pane_fake.FakeHerdr, waiting, left_thread, wall: list,
+) -> None:
+    from ai_config import handoff
+
+    fake.add("w1:p1", kind="claude", real="s1", session="s1")
+    hr.restart("w1:p1", "s1", "")
+    assert hr.missed_pickups() == []
+    wall[0] += hr.OWED_GRACE + 1
+    assert hr.missed_pickups() == [("w1:p1", [left_thread.thread], "已送出接手指令,但沒有接走")]
+    left_thread.state = handoff.DONE
+    assert hr.missed_pickups() == []
+    assert _owed_files() == []
+
+
+def test_a_same_named_handoff_written_later_is_not_the_missed_one(
+    fake: pane_fake.FakeHerdr, waiting, left_thread, wall: list,
+) -> None:
+    fake.add("w1:p1", kind="claude", real="s1", session="s1")
+    hr.restart("w1:p1", "s1", "")
+    wall[0] += hr.OWED_GRACE + 1
+    left_thread.updated = "2026-12-22T09:00:00Z"
+    assert hr.missed_pickups() == []
+
+
+def test_a_refusal_before_typing_owes_nothing(fake: pane_fake.FakeHerdr, waiting, left_thread) -> None:
+    fake.add("w1:p1", kind="claude", real="s1", session="s1", draft="還沒打完")
+    with pytest.raises(hr.RestartError, match="草稿"):
+        hr.restart("w1:p1", "s1", "")
+    assert _owed_files() == []
+
+
+def test_another_clear_in_the_pane_or_an_unreadable_note_keeps_the_notice(
+    left_thread, wall: list, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_config import handoff
+
+    with pytest.raises(hr.RestartError), hr._pickup_owed("w1:p1", "") as owed:
+        owed.save(cleared=True)
+        raise hr.RestartError("沒有換新")
+    other = SimpleNamespace(project="P", thread="另一條", state=handoff.DONE, updated="x")
+    monkeypatch.setattr(handoff, "own_threads", lambda: [other])
+    with hr._pickup_owed("w1:p1", ""):
+        pass
+    expected = [("w1:p1", [left_thread.thread], "沒有換新")]
+    monkeypatch.setattr(handoff, "load_all", lambda project="": [left_thread, other])
+    assert hr.missed_pickups() == expected
+    monkeypatch.setattr(handoff, "load_all", lambda project="": [])
+    assert hr.missed_pickups() == []
+    monkeypatch.setattr(handoff, "load_all", lambda project="": [left_thread])
+    assert hr.missed_pickups() == expected
+
+
+def test_panes_clearing_at_the_same_time_keep_their_own_records(left_thread) -> None:
+    with (
+        pytest.raises(hr.RestartError),
+        hr._pickup_owed("w1:p1", "") as first, hr._pickup_owed("w1:p2", "") as second,
+    ):
+        first.save(cleared=True)
+        second.save(cleared=True)
+        raise hr.RestartError("沒有換新")
+    assert [pane for pane, *_ in hr.missed_pickups()] == ["w1:p1", "w1:p2"]
+
+
+@pytest.mark.parametrize("content", [
+    "", "[]", "[" * 5000, '{"pane": "w1:p1", "at": 1, "threads": 1}',
+    '{"pane": "w1:p1", "at": 1, "threads": [[{}, "t", "u"]]}', '{"pane": 1, "at": 1, "threads": []}',
+])
+def test_a_damaged_record_never_stops_the_session_start_hook(
+    content: str, left_thread, capsys: pytest.CaptureFixture,
+) -> None:
+    hr._owed_dir().mkdir(parents=True)
+    (hr._owed_dir() / "1-w1_p1.json").write_text(content, encoding="utf-8")
+    assert _announced(capsys) == ""
+    assert _owed_files() == []
+
+
+def test_an_unwritable_record_never_hides_the_real_error(
+    left_thread, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(hr.os, "replace", lambda *a: (_ for _ in ()).throw(PermissionError("busy")))
+    with pytest.raises(hr.RestartError, match="orig"), hr._pickup_owed("w1:p1", "") as owed:
+        owed.save(cleared=True)
+        raise hr.RestartError("orig \ud800")
+
+
+def test_a_notification_herdr_refuses_leaves_a_trace(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ai_config import shared_hooks
+
+    logged: list = []
+    monkeypatch.setattr(shared_hooks, "_log", lambda name, message: logged.append((name, message)))
+    monkeypatch.setattr(pane_driver, "run", lambda *a, **k: (2, "", "unrecognized subcommand"))
+    pane_driver.notify("x")
+    assert logged == [("herdr-notification", "通知沒有送出:unrecognized subcommand")]
 
 
 def test_a_missing_herdr_does_not_break_the_failure_report(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -36,7 +36,7 @@ from collections.abc import Iterator
 from contextvars import ContextVar
 from pathlib import Path
 
-from . import pane_agents, processes
+from . import pane_agents, processes, transcripts
 from .locking import exclusive_lock
 from .subproc import UTF8
 
@@ -372,7 +372,15 @@ def current_session(pane: str, record: dict, kind: pane_agents.Kind, pid: "int |
     if kind == pane_agents.CLAUDE and not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
         value = pane_agents.claude_session_record(pid).get("sessionId")
         if isinstance(value, str) and value.strip():
-            return value.strip()
+            value = value.strip()
+            if not transcripts.continued_elsewhere(value):
+                return value
+            # 對話轉成背景 session 後,窗格的行程只負責顯示,它的紀錄停在轉走前的 id
+            # (2026-12-22)。改看 herdr,但它可能過期:背景 session 自己的紀錄也要是同一段才算
+            live = pane_agents.herdr_session_id(record)
+            if live.lower() == value.lower() or not pane_agents.is_background_session(live):
+                return ""
+            return live
     return pane_agents.session_id(record, pid)
 
 
@@ -857,4 +865,8 @@ def spawn_detached(args: list[str], pane: str) -> str:
 
 def notify(message: str) -> None:
     """herdr's notification, when this herdr has it; never fails the caller."""
-    run("notification", "show", "acg", "--body", message, timeout=10.0)
+    code, out, err = run("notification", "show", "acg", "--body", message, timeout=10.0)
+    if code != 0:
+        from .shared_hooks import _log
+
+        _log("herdr-notification", f"通知沒有送出:{error_text(err or out) or code}")

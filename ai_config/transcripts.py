@@ -34,6 +34,10 @@ _SESSION_ID = re.compile(
 )
 
 
+# 轉到背景之後只會再寫幾行帳務紀錄:標記一定在檔尾附近,不必讀完整份對話
+_TAIL_BYTES = 256 * 1024
+
+
 def _claude_home() -> Path:
     from .paths import CLAUDE_HOME
 
@@ -88,6 +92,47 @@ def _projects() -> "Path | None":
 def _transcripts(session: str) -> list[Path]:
     projects = _projects()
     return sorted(projects.glob(f"*/{session}.jsonl")) if projects else []
+
+
+def continued_elsewhere(value: str) -> bool:
+    """Whether this conversation was sent to the background and goes on under another id.
+
+    Claude then appends a `continued-in` record, and only bookkeeping after
+    it. A user or assistant record after the marker means the conversation
+    was resumed here since, so it is this one again.
+    """
+    session = _session(value)
+    for path in _transcripts(session) if session else []:
+        # 檔尾只有很長的帳務紀錄時兩種都看不到:改讀整份,不要猜
+        for window in (_TAIL_BYTES, 0):
+            verdict = _last_turn_moved(path, window)
+            if verdict is not None:
+                break
+        if verdict:
+            return True
+    return False
+
+
+def _last_turn_moved(path: Path, window: int) -> "bool | None":
+    """True for a trailing `continued-in`, False for a later turn, None when neither shows."""
+    try:
+        with path.open("rb") as handle:
+            size = handle.seek(0, 2)
+            handle.seek(max(0, size - window) if window else 0)
+            lines = handle.read().splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        kind = record.get("type") if isinstance(record, dict) else None
+        if kind == "continued-in":
+            return True
+        if kind in ("user", "assistant"):
+            return False
+    return None
 
 
 def settle_left(value: str, now: "float | None" = None) -> float:

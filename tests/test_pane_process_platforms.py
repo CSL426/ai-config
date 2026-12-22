@@ -161,6 +161,7 @@ def test_windows_claude_old_exe_and_version_named_process_match(monkeypatch):
 
 def test_shell_has_no_windows_children_checks_snapshot(monkeypatch):
     monkeypatch.setattr(processes, "sys", SimpleNamespace(platform="win32"), raising=False)
+    monkeypatch.setattr(processes, "executable_path", lambda pid: "")
     monkeypatch.setattr(processes, "_windows_process_parents", lambda: {50: 20})
     assert processes.shell_has_no_windows_children(50) is True
 
@@ -171,6 +172,38 @@ def test_shell_has_no_windows_children_checks_snapshot(monkeypatch):
     assert processes.shell_has_no_windows_children(50) is False
 
     monkeypatch.setattr(processes, "_windows_process_parents", lambda: None)
+    assert processes.shell_has_no_windows_children(50) is False
+
+
+def test_shell_has_no_windows_children_accepts_git_bash_launcher_shape(monkeypatch):
+    # Windows 實測 2026-12-21:herdr 的 shell_pid 是 Git\bin\bash.exe 啟動器,底下永遠有一個
+    # usr\bin\bash.exe 才是真的 shell;agy 退出後這個形狀不該被當成還有程式在跑
+    paths = {
+        50: r"C:\Program Files\Git\bin\bash.exe",
+        60: r"C:\Program Files\Git\usr\bin\bash.exe",
+        70: r"C:\Program Files\Git\usr\bin\agy.exe",
+    }
+    monkeypatch.setattr(processes, "sys", SimpleNamespace(platform="win32"), raising=False)
+    monkeypatch.setattr(processes, "executable_path", lambda pid: paths.get(pid, ""))
+
+    monkeypatch.setattr(processes, "_windows_process_parents", lambda: {50: 20, 60: 50})
+    assert processes.shell_has_no_windows_children(50) is True
+
+    # 真 shell 底下還有程式(agy 還在跑)
+    monkeypatch.setattr(processes, "_windows_process_parents", lambda: {50: 20, 60: 50, 80: 60})
+    assert processes.shell_has_no_windows_children(50) is False
+
+    # 唯一的子行程不是同一份 Git 的 usr\bin\bash.exe
+    monkeypatch.setattr(processes, "_windows_process_parents", lambda: {50: 20, 70: 50})
+    assert processes.shell_has_no_windows_children(50) is False
+
+    # 啟動器底下除了 shell 還有別的程式
+    monkeypatch.setattr(processes, "_windows_process_parents", lambda: {50: 20, 60: 50, 70: 50})
+    assert processes.shell_has_no_windows_children(50) is False
+
+    # 讀不到路徑就不猜
+    monkeypatch.setattr(processes, "executable_path", lambda pid: "")
+    monkeypatch.setattr(processes, "_windows_process_parents", lambda: {50: 20, 60: 50})
     assert processes.shell_has_no_windows_children(50) is False
 
 

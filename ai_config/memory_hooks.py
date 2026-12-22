@@ -347,6 +347,24 @@ def _announce_failed_agent_restarts(value: dict) -> None:
     )
 
 
+def _announce_missed_pickups(value: dict) -> None:
+    """A pane cleared for a handoff but never picked up looks like a fresh, idle one."""
+    if value.get("hook_event_name") != "SessionStart":
+        return
+    from .handoff_restart import missed_pickups
+
+    missed = missed_pickups()
+    if not missed:
+        return
+    summary = ";".join(
+        f"窗格 {pane} 的「{'、'.join(threads)}」:{reason}" for pane, threads, reason in missed[:3]
+    )
+    print(
+        f"acg:有 {len(missed)} 個窗格沒有完成「清空後接手」({summary})。"
+        "交接都還在。請告訴使用者到該窗格執行 /acg:pickup <線名>;接走後這則提醒就不會再出現。"
+    )
+
+
 def _announce_stale_agent(value: dict) -> None:
     """Tell a session in a herdr pane that its own Claude is not the installed one.
 
@@ -384,6 +402,7 @@ SESSION_NOTICES = (
     _announce_conflict_copies,
     _announce_failed_autoupdate,
     _announce_failed_agent_restarts,
+    _announce_missed_pickups,
     _announce_failed_repos,
     _announce_reset_credits,
 )

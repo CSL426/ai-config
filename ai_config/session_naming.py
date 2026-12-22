@@ -22,7 +22,7 @@ NUDGE_WHEN_FIRST = 1
 NUDGE_WHEN_OTHERS = 10
 MAX_NAME = 40
 HERDR_NAME_MAX = 32
-_NAME = re.compile(r"^[^\s/\\\x00-\x1f][^\x00-\x1f]*$")
+_NAME = re.compile(r"^[^\s/\\\x00-\x1f-][^\x00-\x1f]*$")
 
 
 def _records() -> list:

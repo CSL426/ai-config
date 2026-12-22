@@ -11,9 +11,14 @@ different conversation.
 """
 
 import contextlib
+import json
+import os
+import re
 import time
+from collections.abc import Iterator
+from pathlib import Path
 
-from . import pane_agents, pane_driver, paths
+from . import pane_agents, pane_driver, paths, transcripts
 
 COMMAND = "__handoff-restart"
 CLEAR = "/clear"
@@ -23,6 +28,9 @@ POLL_SECONDS = 2.0
 QUIET_POLLS = pane_agents.QUIET_POLLS
 TURN_LIMIT = 1800.0
 STEP_LIMIT = 120.0
+# 換新、換版重開加上接手本身都算進去;超過還沒接走,就是中途停了
+OWED_GRACE = 600.0
+OWED_KEEP = 7 * 86400.0
 _STOPPED = pane_driver.STOPPED
 
 # 交接、改名、重開共用 pane_driver 的錯誤:呼叫端一個 except 就接得住所有拒絕
@@ -160,6 +168,126 @@ def report_failure(command: str, message: str, notify: bool = True) -> None:
         pane_driver.notify(message)
 
 
+# ─── cleared, pickup still owed ───────────────────────────────
+
+
+def _owed_dir() -> Path:
+    from .autoupdate import state_dir
+
+    return state_dir() / "pickup-owed"
+
+
+class _Owed:
+    """One clear-and-pickup on disk, from before the clear until its threads are claimed.
+
+    Written up front because a killed process reports nothing, and one file
+    per run so panes working at the same time never rewrite each other's.
+    Typing the pickup does not settle it; only the handoff itself does.
+    """
+
+    def __init__(self, pane: str, thread: str) -> None:
+        self.path = _owed_dir() / f"{time.time_ns()}-{re.sub(r'[^A-Za-z0-9]', '_', pane)}.json"
+        self.entry = {
+            "pane": pane, "at": time.time(), "threads": _waiting_threads(thread),
+            "cleared": False, "typed": False, "reason": "",
+        }
+        self.save()
+
+    def save(self, **changes: "bool | str") -> None:
+        self.entry.update(changes)
+        if not self.entry["threads"]:
+            return
+        # 提醒只是輔助:寫不進去不能擋住接手本身,也不能蓋掉真正的錯誤
+        with contextlib.suppress(OSError, ValueError):
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(self.entry), encoding="utf-8")
+            os.replace(temporary, self.path)
+
+    def forget(self) -> None:
+        with contextlib.suppress(OSError):
+            self.path.unlink(missing_ok=True)
+
+
+def _waiting_threads(thread: str) -> list[list[str]]:
+    """[project, thread, updated] of what the pickup will claim."""
+    from . import handoff as hand
+
+    try:
+        notes = [hand._load_or_fail(thread)] if thread else hand.own_threads()
+    except (OSError, ValueError):
+        return []
+    return [[note.project, note.thread, note.updated] for note in notes]
+
+
+@contextlib.contextmanager
+def _pickup_owed(pane: str, thread: str) -> Iterator[_Owed]:
+    owed = _Owed(pane, thread)
+    try:
+        yield owed
+    except Exception as exc:
+        if not owed.entry["cleared"] and not isinstance(exc, pane_driver.HerdrUnavailable):
+            # 打字前就被拒絕,對話原封不動。herdr 沒回應則可能已經送到,要留著
+            owed.forget()
+        else:
+            owed.save(reason=" ".join(str(exc).split())[:300] or type(exc).__name__)
+        raise
+    owed.save(typed=True)
+
+
+def _read_owed(path: Path) -> "dict | None":
+    try:
+        entry = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(entry, dict) or not isinstance(entry.get("threads"), list):
+        return None
+    if not isinstance(entry.get("pane"), str) or not isinstance(entry.get("at"), (int, float)):
+        return None
+    if not all(
+        isinstance(item, list) and len(item) == 3 and all(isinstance(part, str) for part in item)
+        for item in entry["threads"]
+    ):
+        return None
+    return entry
+
+
+def missed_pickups() -> list[tuple[str, list[str], str]]:
+    """(pane, threads, reason) for clears whose handoff nobody has claimed since."""
+    from . import handoff as hand
+
+    paths_ = sorted(_owed_dir().glob("*.json"))
+    if not paths_:
+        return []
+    notes = {(note.project, note.thread): note for note in hand.load_all()}
+    missed: dict[tuple[str, tuple[str, ...]], str] = {}
+    for path in paths_:
+        entry = _read_owed(path)
+        if entry is None or time.time() - entry["at"] > OWED_KEEP:
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+            continue
+        waiting, settled = [], 0
+        for project, thread, updated in entry["threads"]:
+            note = notes.get((project, thread))
+            # 沒讀到筆記不等於接走了:先不提醒,也不刪
+            if note is not None and (note.state == hand.DONE or note.updated != updated):
+                settled += 1
+            elif note is not None:
+                waiting.append(thread)
+        if settled == len(entry["threads"]):
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+            continue
+        reason = str(entry.get("reason") or "")
+        if not waiting or (not reason and time.time() - entry["at"] < OWED_GRACE):
+            continue
+        missed[(entry["pane"], tuple(waiting))] = reason or (
+            "已送出接手指令,但沒有接走" if entry.get("typed") else "背景程序沒做完就結束了"
+        )
+    return [(pane, list(threads), reason) for (pane, threads), reason in missed.items()]
+
+
 def _presence_readable(pane: str, kind: pane_agents.Kind) -> bool:
     """Whether the live conversation of an Antigravity pane can be read: /proc, or on Windows the OS."""
     if pane_agents._is_proc_available(pane_agents.PROC_ROOT):
@@ -191,8 +319,14 @@ def _same(left: str, right: str, kind: pane_agents.Kind) -> bool:
     return pane_driver._same(left, right, kind.name)
 
 
-def _fresh_session(pane: str, kind: pane_agents.Kind, old: str, pid: "int | None") -> str:
+def _fresh_session(
+    pane: str, kind: pane_agents.Kind, old: str, pid: "int | None", recorded: str = "",
+) -> str:
     """Wait until the pane holds a conversation other than `old`; returns it.
+
+    `recorded` is what the pane's process had on record before the clear. For
+    a conversation in the background that is an older id than `old`, and
+    falling back to it is not a new conversation either.
 
     A Codex pane may still be drawing the `/new` worktree picker, or herdr may
     not answer for a moment: those are retried until the deadline. A pane
@@ -218,7 +352,7 @@ def _fresh_session(pane: str, kind: pane_agents.Kind, old: str, pid: "int | None
             # herdr 一時沒回答、選單還在畫、/status 還沒開:都不算換新,等下一輪
             now = ""
         # 讀失敗(空字串)不算換新:不然清空指令沒生效也會接著打 pickup
-        if now and not _same(now, old, kind):
+        if now and not _same(now, old, kind) and now != recorded:
             return now
         if time.monotonic() > deadline:
             raise RestartError(f"窗格 {pane} 打了 {kind.new_command} 但對話沒有換新;沒有接著 pickup")
@@ -243,18 +377,21 @@ def restart(pane: str, session: str, thread: str) -> None:
         # 等的這段時間裡,這條線可能已經被別的 session 接走
         _require_pending(thread)
         name = _relaunch_name(kind, pid, thread)
-        if name is not None and pid is not None:
-            # 窗格跑的是舊版:/clear 只換對話、不換程式。結束它,用新版開全新的對話再接手
-            _relaunch(pane, kind, agent, session, pid, thread, name)
-            return
-        pane_driver.type_into_agent(pane, kind, session, kind.new_command, pid=pid)
-        if kind == pane_agents.CODEX:
-            # Codex 0.174+ 在 Git repo 裡打 /new 會先跳出 worktree 選擇畫面,等它畫出來
-            time.sleep(pane_driver.STATUS_DELAY)
-        fresh = _fresh_session(pane, kind, session, pid)
-        _wait_stopped(pane, STEP_LIMIT)
-        # 清空後使用者可能馬上開始打字:草稿會跟 pickup 黏成同一則送出,type_into_agent 會拒絕
-        pane_driver.type_into_agent(pane, kind, fresh, pickup, pid=pid)
+        recorded = str(pane_agents.claude_session_record(pid).get("sessionId") or "")
+        with _pickup_owed(pane, thread) as owed:
+            if name is not None and pid is not None:
+                # 窗格跑的是舊版:/clear 只換對話、不換程式。結束它,用新版開全新的對話再接手
+                _relaunch(pane, kind, agent, session, pid, thread, name, owed)
+                return
+            pane_driver.type_into_agent(pane, kind, session, kind.new_command, pid=pid)
+            owed.save(cleared=True)
+            if kind == pane_agents.CODEX:
+                # Codex 0.174+ 在 Git repo 裡打 /new 會先跳出 worktree 選擇畫面,等它畫出來
+                time.sleep(pane_driver.STATUS_DELAY)
+            fresh = _fresh_session(pane, kind, session, pid, recorded)
+            _wait_stopped(pane, STEP_LIMIT)
+            # 清空後使用者可能馬上開始打字:草稿會跟 pickup 黏成同一則送出,type_into_agent 會拒絕
+            pane_driver.type_into_agent(pane, kind, fresh, pickup, pid=pid)
 
 
 def _relaunch_name(kind: pane_agents.Kind, pid: "int | None", thread: str) -> "str | None":
@@ -269,14 +406,20 @@ def _relaunch_name(kind: pane_agents.Kind, pid: "int | None", thread: str) -> "s
         return None
     if pane_agents.pane_stale(kind, pid) is not True:
         return None
-    if kind != pane_agents.CLAUDE or thread:
+    if kind != pane_agents.CLAUDE:
         return ""
-    name = str(pane_agents.claude_session_record(pid).get("name") or "").strip()
-    return name or None
+    record = pane_agents.claude_session_record(pid)
+    if transcripts.continued_elsewhere(str(record.get("sessionId") or "")):
+        # 對話在背景 session 裡:這個行程只負責顯示,名字是舊的,結束它也換不到新版
+        return None
+    if thread:
+        return ""
+    return str(record.get("name") or "").strip() or None
 
 
 def _relaunch(
     pane: str, kind: pane_agents.Kind, agent: dict, session: str, pid: int, thread: str, name: str,
+    owed: _Owed,
 ) -> None:
     """Exit the old binary, start a fresh conversation on the new one, name it, pick up.
 
@@ -305,8 +448,10 @@ def _relaunch(
         # 舊程式可能晚一點才結束:等到它離開就接回原本的對話,不留一個空 shell
         if not pane_driver.wait_for_shell(pane, pid):
             raise RestartError(f"{exc};沒有換版,窗格維持原狀") from exc
+        owed.save(cleared=True)
         outcome = _put_back(pane, kind, session, bridge, back, pid, terminal, rc)
         raise RestartError(f"窗格 {pane} 換新版重開失敗({exc});{outcome}") from exc
+    owed.save(cleared=True)
     try:
         pane_driver.type_into_shell(pane, fresh_cmd, pid, terminal=terminal)
         started, err = pane_driver.wait_settled(pane, kind, agents_restart.RESUME_TIMEOUT)
@@ -388,6 +533,9 @@ def run_detached(args: list[str]) -> int:
         _restart_after_background(*args)
     except RestartError as exc:
         report_failure(COMMAND, str(exc))
+        return 1
+    except Exception as exc:  # noqa: BLE001  # 背景程序沒有 stderr:不回報就等於清空後無聲停住
+        report_failure(COMMAND, f"窗格 {args[0]} 清空接手時發生未預期的錯誤({type(exc).__name__}: {exc})")
         return 1
     finally:
         pane_driver.release_schedule(args[0])
