@@ -186,6 +186,11 @@ acg pull          # fast-forward the data repository, then show status
 acg apply         # deploy it
 ```
 
+When the saved configuration brings something new that can run, `apply` lists it
+and waits for your yes before it writes anything: scripts, hooks, MCP servers,
+plugins, commands in settings, and permissions that get looser. Rules, skill
+instructions and other text apply without a question.
+
 In `status`, a `-` line is a file that exists only on this machine and that
 `apply` would delete. If it is worth keeping, run `acg init` (or `acg push`)
 before `apply`. In `~/.claude/skills` this includes skills installed by hand;
@@ -213,6 +218,8 @@ where, and the rules below. It is compiled into the binary and works before
 - Run `acg status` first; it is read-only.
 - Never `push` without the user's approval; it commits.
 - Without a terminal, add `--yes` so `[y/N]` prompts are answered.
+- When `apply` prints a list and a code, show the user the list and add
+  `--accept <code>` only after they agree; `--yes` does not answer that one.
 - Ask for the data repository's URL and path; never guess them.
 
 ## Optional features
@@ -326,12 +333,17 @@ ai-config <command> [tool] [--yes]
 ```
 
 `--yes` (`-y`; older name `--force`/`-f`) answers every `[y/N]` confirmation with yes, so an agent or a
-script with no terminal can run `pull`, `apply` and `push` end to end. `reset`
+script with no terminal can run `pull` and `push` end to end. `reset`
 ignores it: deleting every config file still has to be confirmed by a person.
+So does the list of what can run that `apply` shows: without a terminal it
+writes nothing and prints a code, and `--accept <code>` installs exactly that
+list once you have agreed to it. A program that runs `acg` could pass the code
+itself, so what your agent may run without asking is still worth limiting.
 A command that stops because it never got its confirmation exits non-zero.
 
 - `init [tool]` — Gather local configs into the data repository.
-- `apply [tool]` — Deploy configuration from the data repository.
+- `apply [tool]` — Deploy configuration from the data repository, after a yes
+  for anything new that can run or that loosens a permission.
 - `status [tool]` — Preview repository-to-live differences.
 - `init|status|apply --category herdr` — Gather, compare, or apply Herdr alone.
   The default all-tool scope includes Herdr when installed. acg syncs

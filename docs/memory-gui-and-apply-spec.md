@@ -212,8 +212,14 @@ adopt／release 必須帶後端選擇器核發的 project token；enable／disab
 處理專案使用明確 Path 參數，不以全程序 `os.chdir()` 切換專案。
 
 新的 GUI 套用只走 preview／confirm；既有 `run("apply", tool)` 要
-拒絕並指示重新預覽，避免 bridge 留下免確認通道。CLI apply 維持
-既有直接執行行為。`run("push")` 繼續拒絕；記憶也不走通用 run。
+拒絕並指示重新預覽，避免 bridge 留下免確認通道。`run("push")`
+繼續拒絕；記憶也不走通用 run。
+
+CLI apply 遇到新增或改過、能執行的東西（程式檔、hook、MCP 伺服器、
+外掛、設定裡的指令）或放寬的權限時，先列清單，同意才寫入；只有文字
+變更時直接執行。沒有終端機時不寫入、離開碼非零，印出只對得上這份清單
+的代碼，使用者同意後用 `--accept <代碼>` 重跑；`--yes` 不回答這一題。
+GUI 預覽的 `consent` 是同一份清單，放在差異最上面，按確認就是同意。
 
 ## 預覽、鎖與復原
 

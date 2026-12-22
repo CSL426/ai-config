@@ -11,10 +11,10 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import herdr, paths, review
+from . import apply_consent, herdr, paths, review
 from .categories import validate_category
 from .safety import is_reparse_point
 
@@ -136,6 +136,8 @@ class ApplyPlan:
     warnings: list[str]
     include_herdr: bool = False
     herdr_change: herdr.Apply | None = None
+    # 會執行的東西與放寬的權限;預覽把它們列在最上面,按確認就是同意
+    consent: list[dict] = field(default_factory=list)
 
     def close(self):
         shutil.rmtree(self.temporary, ignore_errors=True)
@@ -168,6 +170,11 @@ def plan(tools: list[str], category: str, *, include_herdr: bool = False) -> App
 
             codex_hooks, inputs = preview_codex()
             sources.extend(inputs)
+        if "agy" in tools and category in ("all", "settings"):
+            from .shared_hooks import agy_hooks_path, definitions_dir
+
+            # 清單列了 Antigravity 的共用 hook,定義在確認前變了就要重看
+            sources.extend((definitions_dir(), agy_hooks_path()))
         herdr_change = herdr.plan() if include_herdr else None
         if herdr_change:
             sources.extend((herdr_change.repo_config, herdr_change.repo_manifest))
@@ -178,6 +185,9 @@ def plan(tools: list[str], category: str, *, include_herdr: bool = False) -> App
             assert_tool_destinations_safe(tools, stages, category=category)
             preflight_windows_links(tools, category=category)
             prepare_instruction_blocks(stages, category=category)
+            consent = apply_consent.rows(apply_consent.collect(
+                tools, stages, category=category, herdr_change=herdr_change,
+            ))
             destinations = managed_destinations(tools, stages, category=category)
             roots = list(dict.fromkeys(row[2] for row in destinations))
             # Include the shared alias itself as well as its physical destination.
@@ -351,6 +361,7 @@ def plan(tools: list[str], category: str, *, include_herdr: bool = False) -> App
             warnings,
             include_herdr,
             herdr_change,
+            consent,
         )
         if result.current_identity() != identity:
             raise StalePreview("目的地在預覽時已有變動，請重試。")

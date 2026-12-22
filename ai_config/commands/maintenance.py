@@ -112,7 +112,7 @@ def do_package(name: "str | None") -> bool:
     return True
 
 
-def do_project(tool: str) -> bool:
+def do_project(tool: str, *, accept: "str | None" = None) -> bool:
     log_header("Project from ~/.claude/ → tool home dirs")
     log_info(f"Source: {CLAUDE_HOME} (live, bypassing repo)")
     print()
@@ -134,7 +134,7 @@ def do_project(tool: str) -> bool:
     set_claude_source_dir(CLAUDE_HOME)
     selected = [t for t in ALL_TOOLS if t != "claude" and tool in ("all", t)]
     try:
-        ok = apply_tools(selected) if selected else True
+        ok = apply_tools(selected, accept=accept) if selected else True
     finally:
         set_claude_source_dir(original)
 

@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Protocol
 
-from .. import applied_state, herdr
+from .. import applied_state, apply_consent, herdr
 from ..backup import create_backup
 from ..categories import validate_category
 from ..claude_synced import record_left_out
@@ -39,7 +39,12 @@ _HEADERS = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity CLI"}
 
 def apply_tools(
     tools: list[str], *, category: str = "all", include_herdr: bool = False,
+    accept: "str | None" = None,
 ) -> bool:
+    """Deploy to these tools, after a yes for anything new that can run.
+
+    ``accept`` is the code of a list shown earlier, for a run with no terminal.
+    """
     validate_category(category)
     if (not tools and not include_herdr) or any(tool not in ALL_TOOLS for tool in tools):
         raise ValueError("Invalid apply tool scope")
@@ -53,8 +58,20 @@ def apply_tools(
             assert_tool_destinations_safe(tools, stages, category=category)
             prepare_instruction_blocks(stages, category=category)
             preflight_windows_links(tools, category=category)
+            herdr_change = herdr.plan() if include_herdr else None
+            shown = apply_consent.collect(
+                tools, stages, category=category, herdr_change=herdr_change,
+            )
+            if not apply_consent.agree(shown, accept=accept):
+                return False
+            # 問的時候不佔著鎖;拿到鎖之後再比一次,同意的就是要裝的
             with apply_lock():
                 herdr_change = herdr.plan() if include_herdr else None
+                current = apply_consent.collect(
+                    tools, stages, category=category, herdr_change=herdr_change,
+                )
+                if apply_consent.code(current) != apply_consent.code(shown):
+                    raise RuntimeError("清單在等你回答時變了,什麼都沒有改;請再跑一次")
                 extra = (
                     [("herdr", herdr.CONFIG, herdr_change.herdr.config)]
                     if herdr_change and herdr_change.writes_config else []

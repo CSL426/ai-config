@@ -444,6 +444,14 @@ def _explain_link_failure(destination: Path, claude_md: Path, exc: OSError) -> N
         )
 
 
+def final_config(source: Path, target: Path) -> str:
+    """What apply writes to config.toml; the consent review reads the same text."""
+    text = source.read_text(encoding="utf-8")
+    if target.is_file():
+        return merge_codex_config(text, target.read_text(encoding="utf-8"))
+    return filter_codex_config(text, declared=declared_marketplaces(text))
+
+
 def apply_internal(src: Path, dst: Path, *, category: str = "all") -> None:
     if includes(category, "skills"):
         prepare_codex_canonical_skills()
@@ -473,21 +481,13 @@ def apply_internal(src: Path, dst: Path, *, category: str = "all") -> None:
             source = src / "config.toml"
             target = dst / "config.toml"
             source_stat = source.stat()
-            if target.is_file():
-                merged = merge_codex_config(
-                    source.read_text(encoding="utf-8"),
-                    target.read_text(encoding="utf-8"),
-                )
-                _write_config(target, merged, source_stat)
-                log_success(
-                    "config.toml (merged, preserved [projects.*], [windows], "
-                    "Codex Desktop tables and machine-local plugins)"
-                )
-            else:
-                text = source.read_text(encoding="utf-8")
-                filtered = filter_codex_config(text, declared=declared_marketplaces(text))
-                _write_config(target, filtered, source_stat)
-                log_success("config.toml (fresh copy, filtered machine-local settings)")
+            exists = target.is_file()
+            _write_config(target, final_config(source, target), source_stat)
+            log_success(
+                "config.toml (merged, preserved [projects.*], [windows], "
+                "Codex Desktop tables and machine-local plugins)" if exists
+                else "config.toml (fresh copy, filtered machine-local settings)"
+            )
 
         # rules/ merged overlay (rsync -aL, no deletion)
         if (src / "rules").is_dir():

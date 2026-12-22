@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from accept_test_helpers import shown_code
 
 from ai_config import codex_hook_trust, hooks, paths, remember_hosts, shared_hooks
 
@@ -1078,9 +1079,15 @@ def test_hooks_sync_rewrites_a_stale_shared_hook_and_leaves_everything_else(
     shared_hooks.write_definition(shared_hooks.SharedHook(
         "after-push", "PostToolUse", 'bash "$HOME/.claude/skills/pr-ci/x.sh"', matcher="Bash",
     ))
-    assert shared_hooks.pending_projection("codex")
+    stale = shared_hooks.pending_projection("codex")
+    assert stale
 
-    assert _sync() == 0
+    # 換過的指令要先看過:沒有人回答就只給清單和代碼
+    assert _sync() == 1
+    asked = capsys.readouterr().out
+    assert "pr-ci" in asked and shared_hooks.pending_projection("codex") == stale
+
+    assert _sync("--accept", shown_code(asked)) == 0
 
     for home in (".codex", ".codex-work"):
         document = json.loads((world / home / "hooks.json").read_text(encoding="utf-8"))

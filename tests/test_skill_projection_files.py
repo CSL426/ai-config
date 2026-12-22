@@ -1,8 +1,10 @@
 """A skill reaches Codex and agy whole, not just its four best-known folders."""
 
+from functools import partial
 from pathlib import Path
 
 import pytest
+from accept_test_helpers import run_accepting
 from test_apply_projection import copy_runtime_files, run_ai_config, write
 
 from ai_config.skills import sync_skills
@@ -39,7 +41,7 @@ def test_apply_carries_every_file_of_a_skill_to_codex_and_agy(tmp_path: Path) ->
     write(repo_dir / "agy/settings.json", '{"theme":"neon"}\n')
 
     for tool in ("codex", "agy"):
-        result = run_ai_config(repo_dir, home_dir, "apply", tool)
+        result = run_accepting(partial(run_ai_config, repo_dir, home_dir), "apply", tool)
         assert result.returncode == 0, result.stderr + result.stdout
 
     for live in (home_dir / ".agents/skills/demo", home_dir / ".gemini/config/skills/demo"):

@@ -2,9 +2,11 @@ import hashlib
 import os
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 
 import pytest
+from accept_test_helpers import run_accepting
 from test_apply_projection import copy_runtime_files, run_ai_config, write
 
 
@@ -113,7 +115,7 @@ def test_skill_supporting_scripts_and_agents_are_projected(tmp_path: Path) -> No
     write(skill / "scripts/run.py", "print('ok')\n")
     write(skill / "agents/reviewer.md", "review\n")
 
-    result = run_ai_config(repo_dir, home_dir, "apply", "codex")
+    result = run_accepting(partial(run_ai_config, repo_dir, home_dir), "apply", "codex")
 
     assert result.returncode == 0, result.stderr + result.stdout
     projected = home_dir / ".agents/skills/demo"
@@ -252,7 +254,7 @@ def test_apply_codex_preserves_codex_managed_plugin_blocks(tmp_path: Path) -> No
         '[plugins."lingering@openai-curated"]\nenabled = true\n',
     )
 
-    result = run_ai_config(repo_dir, home_dir, "apply", "codex")
+    result = run_accepting(partial(run_ai_config, repo_dir, home_dir), "apply", "codex")
 
     assert result.returncode == 0, result.stderr + result.stdout
     config = (home_dir / ".codex/config.toml").read_text()
@@ -739,7 +741,7 @@ def test_apply_codex_keeps_plugins_from_a_marketplace_only_this_machine_added(
         'personality = "local"\n\n[plugins."dropped@team"]\nenabled = true\n\n' + _EGM,
     )
 
-    result = run_ai_config(repo_dir, home_dir, "apply", "codex")
+    result = run_accepting(partial(run_ai_config, repo_dir, home_dir), "apply", "codex")
 
     assert result.returncode == 0, result.stderr + result.stdout
     config = (home_dir / ".codex/config.toml").read_text()

@@ -84,8 +84,9 @@ configuration message when no narrower description is available.
 The data repository is authoritative:
 
 - `init` gathers managed live files into data.
-- `apply` stages a projection, preflights every selected destination, creates a
-  backup, and deploys the projection.
+- `apply` stages a projection, preflights every selected destination, gets a yes
+  for anything new that can run (`apply_consent.py`), creates a backup, and
+  deploys the projection.
 - `status` stages the same projection but remains read-only.
 - `project` uses live Claude configuration as a temporary projection source.
 
@@ -110,7 +111,9 @@ global Skills live in `~/.gemini/config/skills`.
 
 ## Safety boundaries
 
-Mutation follows stage, preflight, lock, backup, and apply. A failure before
-backup leaves live state untouched. A failure after backup reports the recovery
+Mutation follows stage, preflight, consent, lock, backup, and apply. The
+question is asked before the lock is taken, and the list is built again under
+the lock: if it changed while the question waited, nothing is written. A
+failure before backup leaves live state untouched. A failure after backup reports the recovery
 snapshot. Windows copy fallback records ownership and fingerprints so it cannot
 silently claim or overwrite unmanaged content.

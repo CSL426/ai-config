@@ -1,8 +1,10 @@
 """Settings keys that must stay per-machine rather than syncing."""
 
 import json
+from functools import partial
 from pathlib import Path
 
+from accept_test_helpers import run_accepting
 from test_apply_projection import run_ai_config, write
 from test_sync_logic import make_repo
 
@@ -109,7 +111,7 @@ def test_apply_syncs_statusline_but_preserves_env(tmp_path: Path) -> None:
         + "\n",
     )
 
-    result = run_ai_config(repo_dir, home_dir, "apply", "claude")
+    result = run_accepting(partial(run_ai_config, repo_dir, home_dir), "apply", "claude")
     assert result.returncode == 0, result.stderr + result.stdout
 
     applied = json.loads(live.read_text(encoding="utf-8"))

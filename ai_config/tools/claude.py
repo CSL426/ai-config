@@ -225,6 +225,16 @@ def _remove_except(directory: Path, kept: frozenset[str]) -> None:
             child.unlink()
 
 
+def final_settings(source: Path, destination: Path) -> str:
+    """What apply writes to settings.json; the consent review reads the same text."""
+    if destination.is_file():
+        return merge_claude_settings(read_settings(source), read_settings(destination))
+    filtered = filter_claude_settings(read_settings(source))
+    document = json.loads(filtered)
+    fresh = data_marketplaces.local(shared_hooks.project_claude(document))
+    return filtered if fresh == document else json.dumps(fresh, ensure_ascii=False, indent=2) + "\n"
+
+
 def apply_internal(src: Path, dst: Path, *, category: str = "all") -> None:
     for name in selected_paths(CLAUDE_MANAGED_FILES, category):
         if not (src / name).is_file():
@@ -232,28 +242,12 @@ def apply_internal(src: Path, dst: Path, *, category: str = "all") -> None:
         if name == "settings.json":
             source = src / name
             destination = dst / name
-            if destination.is_file():
-                merged = merge_claude_settings(
-                    read_settings(source),
-                    read_settings(destination),
-                )
-                write_settings(source, destination, merged)
-                log_success(
-                    "settings.json (merged, preserved machine-local settings)"
-                )
-            else:
-                filtered = filter_claude_settings(read_settings(source))
-                document = json.loads(filtered)
-                fresh = data_marketplaces.local(shared_hooks.project_claude(document))
-                write_settings(
-                    source,
-                    destination,
-                    filtered if fresh == document
-                    else json.dumps(fresh, ensure_ascii=False, indent=2) + "\n",
-                )
-                log_success(
-                    "settings.json (fresh copy, machine-local settings excluded)"
-                )
+            exists = destination.is_file()
+            write_settings(source, destination, final_settings(source, destination))
+            log_success(
+                "settings.json (merged, preserved machine-local settings)" if exists
+                else "settings.json (fresh copy, machine-local settings excluded)"
+            )
         else:
             safe_cp(src / name, dst / name)
             log_success(name)

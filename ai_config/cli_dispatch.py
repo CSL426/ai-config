@@ -8,6 +8,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 
+from .apply_consent import take_accept
 from .categories import validate_category
 from .commands.apply import _init_tools, apply_tools
 from .commands.maintenance import do_list, do_package, do_project, do_reset
@@ -490,6 +491,14 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
         log_error(f"Unexpected arguments: {' '.join(args[1:])}")
         return 1
 
+    accept = None
+    if cmd in ("apply", "project"):
+        try:
+            args, accept = take_accept(args)
+        except ValueError as exc:
+            log_error(str(exc))
+            return 1
+
     category = "all"
     if cmd in ("init", "apply", "status"):
         remaining = iter(args[1:])
@@ -545,7 +554,9 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
         if cmd == "init":
             return 0 if _init_tools(tool, category=category) else 1
         if cmd == "apply":
-            return 0 if apply_tools([], category=category, include_herdr=True) else 1
+            return 0 if apply_tools(
+                [], category=category, include_herdr=True, accept=accept,
+            ) else 1
         return 0 if show_status(tool, category=category) else 1
 
     if cmd == "init":
@@ -556,7 +567,7 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
     elif cmd == "apply":
         selected = [t for t in ALL_TOOLS if tool in ("all", t)]
         if not apply_tools(
-            selected, category=category, include_herdr=tool == category == "all",
+            selected, category=category, include_herdr=tool == category == "all", accept=accept,
         ):
             return 1
         from .hooks import refresh_all
@@ -565,7 +576,7 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
         print()
         log_success(f"Apply complete. Verify with: {CYAN}{ENTRYPOINT} status{NC}")
     elif cmd == "project":
-        if not do_project(tool):
+        if not do_project(tool, accept=accept):
             return 1
     elif cmd in ("pull", "sync"):
         code = do_sync(tool)

@@ -51,6 +51,10 @@ acg 是跨機器、跨工具的 AI 設定管理 CLI。私人資料庫是設定�
 這個 plugin 只預先放行唯讀的指令和交接(`acg memory handoff`);其他會寫檔、上傳、刪除或重開 session
 的指令都會跳 Claude Code 的權限確認,那就是使用者的同意。不要改用別的指令或旗標繞過這個確認。
 
+`apply` 會先列出這次要裝的程式檔、hook、MCP 伺服器、外掛和放寬的權限。在這裡跑沒有終端機可以回答,
+所以它什麼都不寫,只印清單和 `--accept <代碼>`。把清單給使用者看,他同意了才加上代碼重跑;
+不要自己加,`--yes` 也不會替他回答。`acg project` 和 `acg hooks sync` 也一樣。
+
 apply Codex 時,`~/.codex/AGENTS.md` 會被改成連到 `~/.claude/CLAUDE.md` 的連結,讓兩邊共用
 同一份指示;`CLAUDE.md` 有還沒推的修改時照舊複製,並提示先 apply claude。連結建不起來
 (Windows 沒開開發人員模式)也照舊複製,輸出會附上手動建連結的指令,可以交給使用者或
