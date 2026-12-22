@@ -33,15 +33,21 @@ jobs:
         run: |
           set -euo pipefail
           releases=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate \
-            --jq '.[] | select(.draft | not) | [.tag_name, (.prerelease|tostring), .published_at] | @tsv' \
+            --jq '.[] | select(.draft | not) |
+              ([.assets[] | select(.name | test("^ai-config-macos-(arm64|x86_64)[.]tar[.]gz([.]sha256)?$"))]) as $macos
+              | [.tag_name, (.prerelease|tostring), ([.published_at, $macos[].updated_at] | max),
+                 ($macos | length | tostring)] | @tsv' \
             | sort -t $'\t' -k1,1 -V -r)
           stable=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
           # 最新一個放了夠久、又比目前穩定版新的 preview:升成穩定版。
           # 發版很勤時穩定版會晚預覽版大約一週,這是刻意的
           now=$(date +%s)
-          printf '%s\n' "$releases" | while IFS=$'\t' read -r tag pre at; do
+          printf '%s\n' "$releases" | while IFS=$'\t' read -r tag pre at macos; do
             [ "$tag" = "$stable" ] && break
             [ "$pre" = "true" ] || continue
+            # macOS 檔案(兩種架構各一個執行檔加校驗檔)沒補齊的不能當穩定版:Mac 會裝不起來。
+            # 晚補的從補上那天重新算觀察期(at 取較晚的那個)
+            [ "$macos" -eq 4 ] || continue
             age=$(( (now - $(date -d "$at" +%s)) / 86400 ))
             if [ "$age" -ge "$PROMOTE_AFTER_DAYS" ]; then
               gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
