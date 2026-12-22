@@ -159,6 +159,13 @@ def init() -> bool:
     return True
 
 
+def final_settings(source: Path, destination: Path) -> str:
+    """What apply writes to settings.json; the consent review reads the same text."""
+    if destination.is_file():
+        return merge_agy_settings(read_settings(source), read_settings(destination))
+    return filter_agy_settings(read_settings(source))
+
+
 def apply_internal(src: Path, dst: Path, *, category: str = "all") -> None:
     if includes(category, "skills"):
         prepare_agy_canonical_skills()
@@ -171,20 +178,12 @@ def apply_internal(src: Path, dst: Path, *, category: str = "all") -> None:
         if (src / "settings.json").is_file():
             source = src / "settings.json"
             destination = dst / "settings.json"
-            if destination.is_file():
-                merged = merge_agy_settings(
-                    read_settings(source),
-                    read_settings(destination),
-                )
-                write_settings(source, destination, merged)
-                log_success("settings.json (merged, preserved machine-local settings)")
-            else:
-                write_settings(
-                    source,
-                    destination,
-                    filter_agy_settings(read_settings(source)),
-                )
-                log_success("settings.json (fresh copy, machine-local settings excluded)")
+            exists = destination.is_file()
+            write_settings(source, destination, final_settings(source, destination))
+            log_success(
+                "settings.json (merged, preserved machine-local settings)" if exists
+                else "settings.json (fresh copy, machine-local settings excluded)"
+            )
 
     if includes(category, "skills"):
         skill_destination = AGY_CANONICAL_SKILLS if WINDOWS_MODE else dst / "skills"

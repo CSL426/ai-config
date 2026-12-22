@@ -189,3 +189,32 @@ test("上傳記憶的預覽蓋在記憶頁上，關掉後停在原位", async ({
   expect(await page.locator(".app").evaluate(el => el.scrollTop)).toBe(scrolled);
   expect(await page.locator("#memory-panel").evaluate(el => el.inert)).toBe(false);
 });
+
+test("會執行的東西列在差異最上面，內容不當 HTML 執行", async ({ page }) => {
+  const consent = [
+    { kind: "script", label: "會執行的程式檔", title: "技能 deploy", change: "新增",
+      tools: ["Claude Code", "Codex"], details: ["run.py"] },
+    { kind: "mcp", label: "MCP 伺服器", title: "demo", change: "修改",
+      tools: ["Claude Code"], details: ["<img src=x onerror=alert(1)>"] },
+  ];
+  await boot(page, { preview_apply: [{ ...success, token: "apply-consent", needs_confirmation: true,
+    scope: { tool: "codex", category: "settings" }, warnings: [], consent,
+    changes: [{ category: "settings", tool: "codex", operation: "modify", source: "/tmp/data/AGENTS.md",
+      destination: "/tmp/tools/AGENTS.md", physical_target: null, shared: false, reason: "規則" }] }] });
+  await applyPreview(page);
+  const list = page.locator("#preview-changes");
+  const section = list.locator("> *").first();
+  await expect(section).toHaveClass("preview-consent");
+  await expect(section).toContainText("會裝上 2 項");
+  await expect(section).toContainText("技能 deploy（新增，Claude Code、Codex）");
+  await expect(section).toContainText("run.py");
+  await expect(section).toContainText("<img");
+  await expect(list.locator("img")).toHaveCount(0);
+  await expect(list).toContainText("/tmp/tools/AGENTS.md");
+});
+
+test("沒有會執行的東西時不多顯示一段", async ({ page }) => {
+  await boot(page);
+  await applyPreview(page);
+  await expect(page.locator(".preview-consent")).toHaveCount(0);
+});

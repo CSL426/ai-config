@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from accept_test_helpers import run_accepting
 from test_commands import make_full_repo
 from test_gui_preview_flow import _drive
 
@@ -198,7 +199,7 @@ def test_cli_apply_all_backs_up_and_retries_only_pending_plugin_changes(setup, m
     runtime.write_bytes(b"local state")
     monkeypatch.setenv("TEST_HERDR_RELOAD_EXIT", "3")
 
-    result = cli("apply", "all")
+    result = run_accepting(cli, "apply", "all")
     assert result.returncode == 0, result.stderr
     assert "config reload failed (exit 3)" in result.stdout
     assert "extra: only on this machine" in result.stdout
@@ -267,7 +268,7 @@ def test_herdr_keeps_existing_ref_and_aligns_enabled(setup):
     repo, _, root, cli = setup
     _json(repo / "herdr/plugins.json", [_manifest("existing", ref="v2")])
     _json(root / "plugins.json", [_installed("existing", enabled=False)])
-    result = cli("apply", "--category", "herdr")
+    result = run_accepting(cli, "apply", "--category", "herdr")
     assert result.returncode == 0, result.stderr
     assert "retaining existing installation with a different ref" in result.stdout
     assert _commands(root) == [["plugin", "enable", "--", "existing"]]
@@ -446,7 +447,7 @@ def test_herdr_integrations_status_and_apply_across_tools_and_multiple_codex_hom
     assert _commands(root) == []
 
     # apply --category herdr works even when data/herdr/ has no config.toml or plugins.json
-    applied = cli("apply", "--category", "herdr")
+    applied = run_accepting(cli, "apply", "--category", "herdr")
     assert applied.returncode == 0, applied.stderr
     assert "Updated Herdr integration codex (.codex)" in applied.stdout
     assert "Installed Herdr integration codex (.codex-work)" in applied.stdout
@@ -498,7 +499,7 @@ def test_herdr_integrations_skips_uninstalled_tools_and_degrades_on_older_herdr(
         "antigravity-cli": {"state": "not installed", "version": ""},
     })
 
-    applied = cli("apply", "--category", "herdr")
+    applied = run_accepting(cli, "apply", "--category", "herdr")
     assert applied.returncode == 0, applied.stderr
     assert _commands(root) == [["integration", "install", "claude"]]
 

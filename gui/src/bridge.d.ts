@@ -155,6 +155,15 @@ export interface DeployInfo extends RunResult {
   root: string | null;
   deployed: DeployedSummary | null;
 }
+/** Something this apply installs that can run, or that loosens a permission. */
+export interface ConsentItem {
+  kind: "script" | "hook" | "command" | "mcp" | "plugin" | "permission";
+  label: string;
+  title: string;
+  change: string;
+  tools: string[];
+  details: string[];
+}
 export interface ChangePreview extends RunResult {
   error: ErrorCode | null;
   token: string;
@@ -162,6 +171,7 @@ export interface ChangePreview extends RunResult {
   scope: { tool?: ToolScope; category?: ApplyCategory; action?: MemoryAction | "deploy" | "skill-sync" | "undeploy"; project_key?: string | null };
   changes: PreviewChange[];
   warnings: string[];
+  consent?: ConsentItem[];
 }
 export interface PushPreview extends RunResult {
   error: ErrorCode | null;

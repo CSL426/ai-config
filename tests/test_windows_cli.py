@@ -3,8 +3,10 @@
 import hashlib
 import re
 import tempfile
+from functools import partial
 from pathlib import Path
 
+from accept_test_helpers import run_accepting
 from windows_test_helpers import (
     REPO_ROOT,
     copy_runtime_files,
@@ -239,7 +241,7 @@ def test_project_all_uses_live_claude_and_repo_tool_specific_and_shared_sources(
     before_repo = snapshot_tree(repo_dir)
     before_claude = snapshot_tree(live_claude)
 
-    result = run_script(repo_dir, home_dir, "project", "all")
+    result = run_accepting(partial(run_script, repo_dir, home_dir), "project", "all")
 
     assert result.returncode == 0, result.stderr + result.stdout
     assert (home_dir / ".codex/AGENTS.md").read_text() == "live instructions\n"

@@ -23,7 +23,7 @@ import {
 export let requestPush: (() => Promise<void>) | undefined;
 export function setRequestPush(fn: () => Promise<void>): void { requestPush = fn; }
 
-import type { ApplyCategory, ChangePreview, MemoryAction, MemoryInfo } from "./bridge";
+import type { ApplyCategory, ChangePreview, ConsentItem, MemoryAction, MemoryInfo } from "./bridge";
 
 const categoryIds = ["#category-settings", "#category-skills", "#category-herdr"];
 
@@ -109,9 +109,34 @@ export function textRow(parent: HTMLElement, label: string, value: string): void
   parent.append(row);
 }
 
+function renderConsent(list: HTMLElement, items: ConsentItem[]): void {
+  if (!items.length) return;
+  const section = document.createElement("section");
+  section.className = "preview-consent";
+  section.setAttribute("aria-label", "會執行的東西與放寬的權限");
+  const heading = document.createElement("p");
+  const strong = document.createElement("strong");
+  strong.textContent = `會裝上 ${items.length} 項能執行的東西或放寬的權限，看過再按確認`;
+  heading.append(strong);
+  section.append(heading);
+  for (const item of items) {
+    const entry = document.createElement("article");
+    entry.className = "preview-change";
+    textRow(entry, item.label, `${item.title}（${item.change}，${item.tools.join("、")}）`);
+    for (const detail of item.details) {
+      const row = document.createElement("p");
+      row.textContent = detail;
+      entry.append(row);
+    }
+    section.append(entry);
+  }
+  list.append(section);
+}
+
 export function renderChanges(preview: ChangePreview): void {
   const list = $("#preview-changes");
   list.replaceChildren();
+  renderConsent(list, preview.consent ?? []);
   for (const change of preview.changes) {
     const item = document.createElement("article");
     item.className = "preview-change";

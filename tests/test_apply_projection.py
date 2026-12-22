@@ -2,9 +2,11 @@ import os
 import shutil
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 
 import pytest
+from accept_test_helpers import run_accepting
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -69,7 +71,7 @@ def test_apply_all_projects_claude_shared_content_without_sync(tmp_path: Path) -
         '[projects."/tmp/demo"]\ntrust_level = "trusted"\n',
     )
 
-    result = run_ai_config(repo_dir, home_dir, "apply", "all")
+    result = run_accepting(partial(run_ai_config, repo_dir, home_dir), "apply", "all")
 
     assert result.returncode == 0, result.stderr + result.stdout
     assert (home_dir / ".claude/CLAUDE.md").read_text(encoding="utf-8") == "shared instructions\n"

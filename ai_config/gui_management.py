@@ -723,7 +723,8 @@ class ManagementApi:
                                for change in candidate.changes)
             output += "\n" + "\n".join(candidate.warnings)
             return {**empty, **outcome(output=output), "token": token, "needs_confirmation": True,
-                    "scope": scope, "changes": candidate.changes, "warnings": candidate.warnings}
+                    "scope": scope, "changes": candidate.changes, "warnings": candidate.warnings,
+                    "consent": candidate.consent if isinstance(candidate, ApplyPlan) else []}
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
             return {**empty, **failure(exc)}
         finally:

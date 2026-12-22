@@ -38,6 +38,7 @@ disable-model-invocation: true
 而 `apply` 連設定、規則、技能一起套,Codex 的 `config.toml` 若有只在這台的設定會被蓋掉。只想讓兩邊的
 hook 跟上時用 `acg hooks sync`:它只改寫每個 CODEX_HOME 的 `hooks.json` 與 Antigravity 的 hook 檔,
 並記下 Codex 的信任;`--dry-run` 先列出會動哪些檔。會改檔,所以先問使用者,不要自己跑。
+新增或改過的 hook 它會先列出來、印出 `--accept <代碼>`;使用者看過同意了才加上代碼重跑。
 
 ## 分享
 

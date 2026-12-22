@@ -28,8 +28,8 @@ project, status, pull, push, and sync.
 |---|---|
 | `status [tool] [--category herdr]` | diff repo vs live config (read-only, safe anytime) |
 | `init [tool] [--category herdr]` | gather live config from home dirs INTO the repo |
-| `apply [tool] [--category settings|skills|herdr|all]` | deploy selected config OUT to home dirs (auto-backs up first) |
-| `project [tool]` | project live ~/.claude/ straight to Codex/agy |
+| `apply [tool] [--category settings|skills|herdr|all] [--accept <code>]` | deploy selected config OUT to home dirs (auto-backs up first); lists anything new that can run and waits for a yes |
+| `project [tool] [--accept <code>]` | project live ~/.claude/ straight to Codex/agy; asks the way apply does |
 | `pull [tool]` | fast-forward the data repo, then show status |
 | `sync [tool]` | alias for pull |
 | `push [tool]` | gather, review, commit, and push (see guards below); confirms first |
@@ -63,9 +63,9 @@ project, status, pull, push, and sync.
 | `share <name> [--to both\\|codex\\|agy]` | copy an existing Claude/plugin skill into shared sources |
 | `unshare <name> [--from both\\|codex\\|agy]` | remove shared sources only; apply updates mirrors |
 | `completion` | print the Bash or PowerShell completion script |
-| `hooks <list\\|enable\\|disable\\|share\\|unshare\\|sync [--dry-run]>` | machine-local hooks, and Claude Code hooks shared with Codex and Antigravity; `sync` rewrites only the shared hooks in Codex and Antigravity |
+| `hooks <list\\|enable\\|disable\\|share\\|unshare\\|sync [--dry-run] [--accept <code>]>` | machine-local hooks, and Claude Code hooks shared with Codex and Antigravity; `sync` rewrites only the shared hooks in Codex and Antigravity |
 | `reset` | wipe configs to an empty skeleton; always confirms, and `--yes` does NOT pass it |
-| `--yes` / `-y` | global: answer every [y/N] with yes (push, deploy, skill remove). Not reset. `--force` / `-f` is the older name. |
+| `--yes` / `-y` | global: answer every [y/N] with yes (push, deploy, skill remove). Not reset, and not the list of what can run that `apply`, `project` and `hooks sync` show. `--force` / `-f` is the older name. |
 
 ## What syncs where
 
@@ -238,10 +238,21 @@ later with `--profile <name>`, which skips both prompts. Profiles live in
   `push`, which commits as part of its flow.
 - **With no terminal, add `--yes`.** Confirmations read stdin, so EOF counts
   as no and the command stops with a non-zero exit. `--yes` answers them
-  instead, which is what lets `pull` -> `apply` -> `push` run unattended. It
-  does not reach `reset`, whose confirmation is deliberately out of its scope.
-  Exit codes tell the two apart: refused confirmation is non-zero, nothing to
-  do is zero.
+  instead, which is what lets `pull` and `push` run unattended. It does not
+  reach `reset`, nor the question `apply` asks about what can run (next item);
+  both are deliberately out of its scope. Exit codes tell the two apart:
+  refused confirmation is non-zero, nothing to do is zero.
+- **When `apply` prints a list and a code, the answer is the user's.** Before
+  it writes anything, `apply` lists new or changed scripts, hooks, MCP servers,
+  plugins, commands in settings and loosened permissions; text such as rules
+  and skill instructions is not on the list, and with only text to apply there
+  is no question. Without a terminal it writes nothing, exits non-zero and
+  prints `--accept <code>`. Show the user the list, and add the code only after
+  they agree to it. Never add it on your own, however routine the change looks:
+  acg cannot tell who typed it, so this rule is what keeps the question real.
+  The code fits only that list; if anything in it changes, there is a new one.
+  `project` and `hooks sync` ask the same way. Nothing on a schedule runs
+  `apply`, and the desktop app shows the list in its preview.
 - **Do not guess the data repo URL or path.** They differ per person; ask.
 - `apply` overwrites live config from the repo. If the machine has local edits
   worth keeping, `init` them first.
@@ -1103,7 +1114,8 @@ never takes them back and a removed definition leaves every tool.
 `hooks sync [--dry-run]` rewrites only those projected copies (each Codex
 home's `hooks.json`, Antigravity's hook file) and records Codex's trust: after a
 pull that changed a shared hook, apply's settings, rules and skills do not have
-to ride along. `--dry-run` lists the files it would write.
+to ride along. `--dry-run` lists the files it would write. A new or changed
+hook is shown first and waits for the user, as in `apply`.
 
 Write the hook for Claude Code: Codex takes the same format and payload
 (`tool_name` `Bash`, the output in `tool_response`, context back through
@@ -1296,6 +1308,9 @@ hash -r
 {entrypoint} status
 {entrypoint} apply
 ```
+
+The first `apply` lists every script, hook, MCP server and plugin in the data
+repository and waits for a yes, because none of them is on this machine yet.
 
 Windows uses `irm https://github.com/CSL426/ai-config/releases/latest/download/install.ps1 | iex`.
 Use an SSH URL; URLs with embedded HTTP credentials are rejected. When the

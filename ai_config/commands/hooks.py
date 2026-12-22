@@ -2,12 +2,13 @@
 
 from pathlib import Path
 
+from ..apply_consent import take_accept
 from ..console import log_error, log_header, log_info, log_success, log_warn
 from ..paths import ENTRYPOINT
 
 USAGE = (
     f"Usage: {ENTRYPOINT} hooks <list|enable <名稱>|disable <名稱>|"
-    "share [<編號> --name <名稱> [--to both|codex|agy]]|unshare <名稱>|sync [--dry-run]>"
+    "share [<編號> --name <名稱> [--to both|codex|agy]]|unshare <名稱>|sync [--dry-run] [--accept <代碼>]>"
 )
 
 
@@ -23,8 +24,10 @@ def run_hooks(args: list[str]) -> int:
             return _share(rest)
         if action == "unshare" and len(rest) == 1:
             return _unshare(rest[0])
-        if action == "sync" and rest in ([], ["--dry-run"]):
-            return _sync(dry_run=bool(rest))
+        if action == "sync":
+            rest, accept = take_accept(rest)
+            if rest in ([], ["--dry-run"]):
+                return _sync(dry_run=bool(rest), accept=accept)
         if action in {"enable", "disable"} and len(rest) == 1:
             hook = hooks.REGISTRY.get(rest[0])
             if hook is None:
@@ -109,15 +112,17 @@ def _list_shared() -> None:
         )
 
 
-def _sync(*, dry_run: bool) -> int:
+def _sync(*, dry_run: bool, accept: "str | None" = None) -> int:
     """Rewrite the shared hooks in Codex and Antigravity, and nothing else.
 
     A shared hook changed in the data repository reaches them only through
     apply, which also rewrites settings, rules and skills. After a pull that
     changed only a hook that is too much to ask for: the stale command keeps
-    running against a path the new skills no longer have.
+    running against a path the new skills no longer have. It asks the way
+    apply does: a hook that changed is a command nobody here has seen.
     """
     from .. import shared_hooks
+    from ..apply_consent import agree, code, shared_hook_items
     from ..locking import apply_lock
     from ..paths import tilde
 
@@ -134,7 +139,13 @@ def _sync(*, dry_run: bool) -> int:
         for path in pending:
             log_info(f"會改寫 {tilde(path)}")
         return 0
+    shown = shared_hook_items(["codex", "agy"])
+    if not agree(shown, accept=accept):
+        return 1
     with apply_lock():
+        if code(shared_hook_items(["codex", "agy"])) != code(shown):
+            log_error("共用 hook 在等你回答時變了,什麼都沒有改;請再跑一次")
+            return 1
         changed = shared_hooks.project_tools(["codex", "agy"])
     for path in changed:
         log_success(f"shared hooks → {tilde(path)}")

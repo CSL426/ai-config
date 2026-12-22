@@ -61,7 +61,9 @@ to be written or picked up. Every other command that writes a file, pushes,
 deletes or restarts a session goes through Claude Code's permission prompt, so
 nothing changes until you approve that exact command. The skills also tell Claude to
 show you what will change before it asks: for example `/acg:save` shows the diff
-before `acg push`, and `acg apply` is never run without your word.
+before `acg push`, and `acg apply` is never run without your word. When an apply
+would install something that can run (scripts, hooks, MCP servers, plugins) or
+loosen a permission, the CLI itself lists it and writes nothing until you agree.
 
 ## What acg reads and writes
 

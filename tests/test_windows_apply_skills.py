@@ -4,9 +4,11 @@ import json
 import shutil
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 
 import yaml
+from accept_test_helpers import run_accepting
 from windows_test_helpers import (
     copy_runtime_files,
     make_env,
@@ -198,7 +200,7 @@ def test_apply_all_projects_repo_configuration_to_tool_homes(tmp_path: Path) -> 
         'trust_level = "trusted"\n',
     )
 
-    result = run_script(repo_dir, home_dir, "apply", "all")
+    result = run_accepting(partial(run_script, repo_dir, home_dir), "apply", "all")
 
     assert result.returncode == 0, result.stderr + result.stdout
     expected_files = {
@@ -495,7 +497,7 @@ def test_managed_skills_use_allowlist_and_prune_only_manifest_orphans(
     write(repo_dir / "codex/skills/current/assets/logo.md", "logo\n")
     write(home_dir / ".agents/skills/hand-installed/SKILL.md", "hand installed\n")
 
-    first = run_script(repo_dir, home_dir, "apply", "codex")
+    first = run_accepting(partial(run_script, repo_dir, home_dir), "apply", "codex")
 
     assert first.returncode == 0, first.stderr + first.stdout
     skills = home_dir / ".agents/skills"
@@ -720,7 +722,7 @@ def test_claude_skills_and_plugins_project_to_codex_and_agy(tmp_path: Path) -> N
     write(repo_dir / "claude/plugins/demo/.credentials.json", "source secret\n")
     write(target_plugins / "demo/.credentials.json", "live secret\n")
 
-    result = run_script(repo_dir, home_dir, "apply", "all")
+    result = run_accepting(partial(run_script, repo_dir, home_dir), "apply", "all")
 
     assert result.returncode == 0, result.stderr + result.stdout
     assert (home_dir / ".agents/skills/live-skill/SKILL.md").is_file()
