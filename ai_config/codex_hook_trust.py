@@ -366,40 +366,61 @@ def _scratch(account: str) -> Iterator[Path]:
             log_warn(f"Codex ({account}) 暫存目錄刪不掉,請手動刪除:{directory}")
 
 
+@contextmanager
+def _server(home: Path) -> "Iterator[tuple[_AppServer, Path]]":
+    """A private app-server for this account, initialized; its stderr joins any error as a note."""
+    binary = codex_binary()
+    if not binary:
+        raise RuntimeError("找不到 codex")
+    with _scratch(home.name) as cwd:
+        _snapshot_states(home, cwd)
+        log = cwd / "app-server.stderr"
+        try:
+            with log.open("wb") as stderr:
+                child = subprocess.Popen(
+                    [binary, "app-server", "--stdio"], cwd=cwd,
+                    env={**os.environ, "CODEX_HOME": str(home), "CODEX_SQLITE_HOME": str(cwd)},
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
+                    text=True, **UTF8, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            rpc = _AppServer(child)
+            try:
+                rpc.call("initialize", {"clientInfo": {"name": "acg", "version": "1"}})
+                rpc.deadline = time.monotonic() + _TIMEOUT
+                rpc.send({"method": "initialized"})
+                yield rpc, cwd
+            finally:
+                rpc.close()
+        except _SERVER_ERRORS as exc:
+            if tail := _stderr_tail(log):
+                exc.add_note(tail)
+            raise
+
+
 def approve(hooks_path: Path, hooks_bytes: bytes, selected: list[Candidate],
             homes: list[Path]) -> None:
     if not selected:
         return
     home = hooks_path.parent.absolute()
-    tail = ""
     allowed_configs = [path.absolute() / "config.toml" for path in homes]
     try:
-        binary = codex_binary()
-        if not binary:
-            raise RuntimeError("找不到 codex")
         _config_target(home, allowed_configs)
-        with _scratch(home.name) as cwd:
-            _snapshot_states(home, cwd)
-            log = cwd / "app-server.stderr"
-            try:
-                with log.open("wb") as stderr:
-                    child = subprocess.Popen(
-                        [binary, "app-server", "--stdio"], cwd=cwd,
-                        env={**os.environ, "CODEX_HOME": str(home), "CODEX_SQLITE_HOME": str(cwd)},
-                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
-                        text=True, **UTF8, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                    )
-                rpc = _AppServer(child)
-                try:
-                    rpc.call("initialize", {"clientInfo": {"name": "acg", "version": "1"}})
-                    rpc.deadline = time.monotonic() + _TIMEOUT
-                    rpc.send({"method": "initialized"})
-                    _approve(rpc, cwd, home / hooks_path.name, hooks_bytes, allowed_configs, selected)
-                finally:
-                    rpc.close()
-            except _SERVER_ERRORS:
-                tail = _stderr_tail(log)
-                raise
+        with _server(home) as (rpc, cwd):
+            _approve(rpc, cwd, home / hooks_path.name, hooks_bytes, allowed_configs, selected)
     except _SERVER_ERRORS as exc:
-        detail = f"\n{tail}" if tail else ""
+        detail = "".join(f"\n{note}" for note in getattr(exc, "__notes__", ()))
         log_warn(f"Codex ({home.name}) 無法自動信任 hook:{exc}。可用 /hooks 檢查。{detail}")
+
+
+def unapproved(home: Path) -> "list[str] | None":
+    """The enabled hooks Codex will not run until someone approves them; None when it cannot say."""
+    try:
+        with _server(home.absolute()) as (rpc, cwd):
+            rows = _inventory(rpc, cwd)
+    except _SERVER_ERRORS:
+        return None
+    return [
+        f"{row.get('eventName') or '?'}:{str(row.get('command') or row.get('key') or '')[:80]}"
+        for row in rows
+        if row.get("enabled") is not False and row.get("trustStatus") in ("untrusted", "modified")
+    ]

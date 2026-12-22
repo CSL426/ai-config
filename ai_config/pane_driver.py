@@ -432,19 +432,63 @@ def _agy_panel_open(pane: str, machine: str = "") -> bool:
     return _panel_in(screen(pane, machine=machine))
 
 
-def _check_box(pane: str, kind: str, machine: str) -> None:
+def read_box(pane: str, kind: str, machine: str = "", shown: str = "") -> "tuple[str, str]":
+    """(state, draft): the input box as 'empty', 'draft', 'no_prompt', or 'unreadable'.
+
+    An idle agy prints its own log lines over its input box, which read as a
+    draft or hide the box, so agy is redrawn once before either counts.
+    """
     from . import messaging
 
+    shown = shown or screen(pane, machine=machine)
+    if not shown.strip():
+        return "unreadable", ""
+    state = messaging._input_state(shown, kind)
+    if kind == "agy" and state != "empty" and not _panel_in(shown):
+        _redraw_agy(pane, machine)
+        time.sleep(STATUS_DELAY)
+        shown = screen(pane, machine=machine)
+        state = messaging._input_state(shown, kind)
+    return state, messaging.draft_text(shown, kind) if state == "draft" else ""
+
+
+def _redraw_agy(pane: str, machine: str) -> None:
+    """Make agy paint its screen again; a real draft stays (checked 2026-12-22, agy 1.6.2).
+
+    On Linux only a window-change signal does it and Ctrl+L does nothing; on
+    Windows Ctrl+L does. Another machine can only be reached with keys.
+    """
+    if sys.platform == "win32" or machine:
+        press(pane, "ctrl+l", machine=machine)
+        return
+    pid = pane_agents.pane_pid(pane, pane_agents.AGY)
+    if pid is not None:
+        processes.signal_window_change(pid)
+
+
+def box_problem(state: str, draft: str) -> str:
+    """Why an input box cannot be typed into, for people; '' when it is empty."""
+    if state == "empty":
+        return ""
+    if state == "draft":
+        return f"輸入框有草稿「{draft}」" if draft else "輸入框有草稿"
+    if state == "unreadable":
+        return "讀不到窗格畫面，無法確認輸入框空白"
+    return "找不到輸入框（可能在選單或確認畫面）"
+
+
+def _check_box(pane: str, kind: str, machine: str) -> None:
     shown = screen(pane, machine=machine)
     if kind == "agy" and _panel_in(shown):
         # 關 agy 的面板只按一次 Escape,而且只在真的看到面板時:沒有面板時 agy 的 Escape
         # 會預備「再按一次倒回對話」,第二下就把對話倒回去了
         press(pane, "Escape", machine=machine)
         time.sleep(STATUS_DELAY)
-        shown = screen(pane, machine=machine)
-    state = messaging._input_state(shown, kind)
+        shown = ""
+    state, draft = read_box(pane, kind, machine, shown)
     if state == "draft":
-        raise PaneNotReady(f"窗格 {pane} 的輸入框裡有還沒送出的草稿;沒有打字,免得黏在草稿後面")
+        seen = f"「{draft}」" if draft else ""
+        raise PaneNotReady(f"窗格 {pane} 的輸入框裡有還沒送出的草稿{seen};沒有打字,免得黏在草稿後面")
     if state != "empty":
         raise PaneNotReady(f"在窗格 {pane} 的畫面找不到輸入框(可能在選單或確認畫面);沒有打字")
 

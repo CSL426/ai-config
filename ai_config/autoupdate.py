@@ -142,7 +142,7 @@ def _update(name: str, argv: list, command: list, extra_env: "dict | None" = Non
 
         for line in output.splitlines():
             notice = _ANSI.sub("", line).strip().removeprefix("⚠").strip()
-            if notice == CODEX_REVIEW_HINT or notice.startswith(REMEMBER_REFRESH_WARNING):
+            if notice.startswith((CODEX_REVIEW_HINT, REMEMBER_REFRESH_WARNING)):
                 step.warn, step.note = True, notice
                 break
     return step

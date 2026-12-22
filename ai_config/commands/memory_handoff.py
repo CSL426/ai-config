@@ -9,7 +9,8 @@ from ..paths import ENTRYPOINT
 
 _HANDOFF_USAGE = (
     f"Usage: {ENTRYPOINT} memory handoff "
-    "[list [專案路徑] | write <線> <內容> | restart [線] | name <名稱> | claim [線] | done <線> | "
+    "[list [專案路徑] | write <線> <內容> | restart [線] [--model <id>] [--effort <level>] | "
+    "name <名稱> | claim [線] | done <線> | "
     "remind [status|enable [百分比]|disable]]"
 )
 _REMIND_USAGE = (
@@ -61,13 +62,17 @@ def _handoff(rest: list[str]) -> int:
                 f"{shlex.quote(note.name)}"
             )
             return 0
-        if action == "restart" and len(args) <= 1:
+        if action == "restart":
             from .. import pane_agents
-            from ..handoff_restart import RestartError, _agent, pickup_command, schedule
+            from ..handoff_restart import RestartError, _agent, pickup_command, schedule, take_setup
 
-            thread_arg = args[0] if args else ""
             try:
-                pane = schedule(thread_arg)
+                args, setup = take_setup(args)
+                if len(args) > 1 or any(arg.startswith("-") for arg in args):
+                    log_error(_HANDOFF_USAGE)
+                    return 1
+                thread_arg = args[0] if args else ""
+                pane = schedule(thread_arg, setup)
             except RestartError as exc:
                 log_error(str(exc))
                 return 1
@@ -77,8 +82,11 @@ def _handoff(rest: list[str]) -> int:
             )
             pickup = pickup_command(thread_arg, kind)
             log_success(
-                f"這一輪結束後會在 herdr 窗格 {pane} 打 {kind.new_command},接著 {pickup}"
+                f"這一輪結束後會在 herdr 窗格 {pane} 打 {kind.new_command},"
+                f"{f'換成{setup},' if setup else ''}接著 {pickup}"
             )
+            if setup:
+                log_info("模型或 effort 沒有生效就停在空對話,不接手;Claude 會把它們記成新對話的預設值")
             log_info("輸入框有字、或這一輪 30 分鐘內沒停下,就不會動作")
             return 0
         if action == "name" and len(args) == 1:

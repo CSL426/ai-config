@@ -130,7 +130,7 @@ def bash_completion() -> str:
             if (( COMP_CWORD == 2 )); then
                 COMPREPLY=( $(compgen -W 'list restart reload-plugins rc tidy' -- "$current") )
             elif [[ "${{COMP_WORDS[2]}}" == restart ]]; then
-                COMPREPLY=( $(compgen -W '--stale --dry-run' -- "$current") )
+                COMPREPLY=( $(compgen -W '--stale --handoff --model --effort --dry-run' -- "$current") )
             elif [[ "${{COMP_WORDS[2]}}" == reload-plugins ]]; then
                 COMPREPLY=( $(compgen -W '--dry-run --wait' -- "$current") )
             elif (( COMP_CWORD == 3 )) && [[ "${{COMP_WORDS[2]}}" == rc ]]; then
@@ -285,7 +285,7 @@ def powershell_completion() -> str:
                 $candidates = @('list', 'restart', 'reload-plugins', 'rc', 'tidy')
             }}
             elseif ($arguments[1] -eq 'restart') {{
-                $candidates = @('--stale', '--dry-run')
+                $candidates = @('--stale', '--handoff', '--model', '--effort', '--dry-run')
             }}
             elseif ($arguments[1] -eq 'reload-plugins') {{
                 $candidates = @('--dry-run', '--wait')

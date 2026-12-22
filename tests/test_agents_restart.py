@@ -30,6 +30,8 @@ def _fast_and_isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     monkeypatch.delenv("CODEX_SESSION_ID", raising=False)
+    # 開發機可能開著 agents rc,重開指令就會多 --rc
+    monkeypatch.setattr(paths, "SCRIPT_DIR", tmp_path / "data")
     return tmp_path
 
 

@@ -5,7 +5,9 @@ CTRL_C_EVENT there, so it goes through GenerateConsoleCtrlEvent instead of
 asking whether the process exists.
 """
 
+import contextlib
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -63,6 +65,13 @@ def _is_git_bash_shell(launcher: str, child: str) -> bool:
         return False
     expected = launcher_path.parent.parent / "usr" / "bin" / "bash.exe"
     return str(Path(child.replace("\\", "/"))).lower() == str(expected).lower()
+
+
+def signal_window_change(pid: int) -> None:
+    """Tell a terminal program its window may have changed; ignored by whoever does not handle it."""
+    if sys.platform != "win32" and pid > 0:
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGWINCH)
 
 
 def pid_alive(pid: int) -> bool:

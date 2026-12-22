@@ -12,7 +12,7 @@ allowed-tools: Bash(acg memory status), Bash(ai-config memory status), Bash(acg 
 - **共用連結與各工具入口**是否都已安裝。沒裝的話開新會話讀不到記憶。
 - **Codex 與 Antigravity 有沒有裝 Remember**。安裝後才會把工作記入專案日誌。Codex 透過本機
   marketplace 安裝固定 Git commit 的快照，快照只包含 Git 追蹤的檔案。首次安裝或從 Git checkout
-  遷移後，用 Codex 的 `/hooks` 審查 Remember 的 hook 一次。缺少的工具可由使用者執行
+  遷移後，acg 若列出還沒核准的 hook，用 Codex 的 `/hooks` 審查。缺少的工具可由使用者執行
   `acg memory enable codex` 或 `acg memory enable agy` 安裝。
 - **索引漂移**。有筆記沒被索引連到,下次開會話就讀不到它;索引連到不存在的檔案,表示
   連結該清掉。索引的摘要是人寫的,無法自動重建,只能回報,由人決定怎麼補。

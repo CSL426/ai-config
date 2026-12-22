@@ -30,7 +30,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> pane_fake.FakeHerdr:
 
 @pytest.fixture
 def waiting(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(hr, "_require_pending", lambda thread: None)
+    monkeypatch.setattr(hr, "_require_pending", lambda *a: None)
 
 
 @pytest.fixture
@@ -93,7 +93,7 @@ def test_no_pickup_when_clear_did_not_start_a_new_conversation(fake: pane_fake.F
 
 
 def test_the_detached_half_types_only_a_pickup(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(hr, "restart", lambda pane, session, thread: pytest.fail("ran"))
+    monkeypatch.setattr(hr, "restart", lambda *a: pytest.fail("ran"))
     assert hr.run_detached(["w1:p1", "", "t"]) == 1
     # 線名只會變成 /acg:pickup 的引數,不會變成別的指令
     assert hr.pickup_command("x; rm -rf ~") == "/acg:pickup 'x; rm -rf ~'"
@@ -127,14 +127,14 @@ def test_codex_and_agy_schedule_with_their_own_ids(
     monkeypatch.setattr(pane_agents, "resolve_codex_pane", lambda thread, fallback_pane="": "w1:p1")
     monkeypatch.setenv("CODEX_THREAD_ID", OLD)
     assert hr.schedule("fix-flow") == "w1:p1"
-    assert in_pane[-1][-3:] == ["w1:p1", OLD, "fix-flow"]
+    assert in_pane[-1][-5:] == ["w1:p1", OLD, "fix-flow", "", ""]
 
     pane_driver.release_schedule("w1:p1")
     monkeypatch.delenv("CODEX_THREAD_ID")
     pane.kind, pane.real = "agy", "conv-agy-1"
     pane.pid = fake._new_pid()
     assert hr.schedule("agy-thread") == "w1:p1"
-    assert in_pane[-1][-3:] == ["w1:p1", "conv-agy-1", "agy-thread"]
+    assert in_pane[-1][-5:] == ["w1:p1", "conv-agy-1", "agy-thread", "", ""]
 
 
 def test_without_a_handoff_left_nothing_is_started(
@@ -153,7 +153,7 @@ def test_a_named_thread_is_picked_up_by_name(fake: pane_fake.FakeHerdr, in_pane:
     fake.add("w1:p1", kind="claude", status="working", real="s1", session="s1")
 
     assert hr.schedule("GUI 改版") == "w1:p1"
-    assert in_pane[0][-3:] == ["w1:p1", "s1", "GUI 改版"]
+    assert in_pane[0][-5:] == ["w1:p1", "s1", "GUI 改版", "", ""]
 
 
 def test_another_conversation_in_the_pane_is_not_cleared(fake: pane_fake.FakeHerdr, waiting) -> None:
@@ -236,7 +236,7 @@ def test_a_thread_taken_while_waiting_is_not_cleared(
 ) -> None:
     fake.add("w1:p1", kind="claude", real="s1", session="s1")
 
-    def taken(thread: str) -> None:
+    def taken(thread: str, author: str = "") -> None:
         raise hr.RestartError("已經結案或被接走了")
 
     monkeypatch.setattr(hr, "_require_pending", taken)
@@ -258,10 +258,10 @@ def test_the_detached_half_runs_a_valid_request_and_frees_the_pane(
     fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ran: list = []
-    monkeypatch.setattr(hr, "restart", lambda pane, session, thread: ran.append((pane, session, thread)))
+    monkeypatch.setattr(hr, "restart", lambda *a: ran.append(a))
     pane_driver.claim_schedule("w1:p1")
     assert hr.run_detached(["w1:p1", "s1", ""]) == 0
-    assert ran == [("w1:p1", "s1", "")]
+    assert ran == [("w1:p1", "s1", "", hr.KEEP)]
     assert not pane_driver._schedule_path("w1:p1").exists()
 
 
@@ -286,7 +286,7 @@ def test_a_failed_detached_restart_is_logged_and_shown(
 ) -> None:
     from ai_config import shared_hooks
 
-    def boom(pane, session, thread):
+    def boom(*args):
         raise hr.RestartError("輸入框有字")
 
     logged: list = []
@@ -302,7 +302,7 @@ def test_an_unexpected_error_in_the_detached_half_is_reported_too(
 ) -> None:
     from ai_config import shared_hooks
 
-    def boom(pane, session, thread):
+    def boom(*args):
         raise PermissionError("sessions/123.json")
 
     logged: list = []
@@ -749,7 +749,7 @@ def test_codex_schedule_resolves_real_pane_from_codex_thread_id(
     monkeypatch.setattr(pane_agents, "resolve_codex_pane", lambda thread, fallback_pane="": "w1:p1G")
 
     assert hr.schedule("e2e-thread") == "w1:p1G"
-    assert in_pane[-1][-3:] == ["w1:p1G", OLD, "e2e-thread"]
+    assert in_pane[-1][-5:] == ["w1:p1G", OLD, "e2e-thread", "", ""]
 
     # 分不出是哪一格時拒絕,不去清 fallback 那一格
     pane_driver.release_schedule("w1:p1G")
@@ -801,7 +801,7 @@ def test_the_detached_half_waits_out_background_work_before_relaunching(
 ) -> None:
     tries: list = []
 
-    def busy_twice(pane, session, thread):
+    def busy_twice(*args):
         tries.append(fake.clock.now)
         if len(tries) <= 2:
             raise pane_driver.BackgroundWorkRunning("還有背景工作,已按 Esc 取消")
@@ -821,7 +821,7 @@ def test_the_detached_half_gives_up_on_background_work_that_never_ends(
 
     tries: list = []
 
-    def always_busy(pane, session, thread):
+    def always_busy(*args):
         tries.append(fake.clock.now)
         raise pane_driver.BackgroundWorkRunning("還有背景工作,已按 Esc 取消")
 
@@ -854,3 +854,287 @@ def test_agy_presence_is_readable_with_proc_without_asking_the_os(monkeypatch: p
     monkeypatch.setattr(pane_agents, "_is_proc_available", lambda root: True)
 
     assert hr._presence_readable("w1:p3", pane_agents.AGY) is True
+
+
+# ─── model and effort between the clear and the pickup ────────
+
+OPUS = hr.Setup("claude-opus-5-6", "high")
+
+
+class Claude:
+    """Claude's transcripts as 2.1.355 writes them (checked in a real pane, 2026-12-22)."""
+
+    def __init__(self, fake: pane_fake.FakeHerdr, home) -> None:
+        self.fake, self.home = fake, home
+        self.answers = {
+            "/model": lambda value: f"Set model to `{value}` and saved as your default for new sessions",
+            "/effort": lambda value: f"Set effort level to {value} (saved as your default for new sessions): x",
+        }
+        fake.on_submit = self.submit
+
+    def write(self, session: str, *records: dict) -> None:
+        folder = self.home / "projects" / "-work"
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / f"{session}.jsonl").open("a", encoding="utf-8") as handle:
+            handle.writelines(json.dumps(record, ensure_ascii=False) + "\n" for record in records)
+
+    def prompt(self, session: str, text: str, at: str) -> None:
+        self.write(session, {"type": "user", "timestamp": at, "message": {"role": "user", "content": text}})
+
+    def submit(self, pane: pane_fake.Pane, line: str) -> bool:
+        command, _, value = line.partition(" ")
+        if command not in self.answers:
+            return False
+        name = f"<command-name>{command}</command-name>\n<command-args>{value}</command-args>"
+        self.write(pane.real, {"type": "user", "message": {"role": "user", "content": name}})
+        answer = self.answers[command](value)
+        if answer is not None:
+            out = f"<local-command-stdout>{answer}</local-command-stdout>"
+            # 被拒絕的 /model 是 system 紀錄,其他是 user
+            self.write(pane.real, {"type": "system", "subtype": "local_command", "content": out}
+                       if "not found" in answer else {"type": "user", "message": {"content": out}})
+        return True
+
+
+@pytest.fixture
+def claude(fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch, tmp_path) -> Claude:
+    monkeypatch.setattr(paths, "CLAUDE_HOME", tmp_path / "claude")
+    return Claude(fake, tmp_path / "claude")
+
+
+def test_model_then_effort_are_set_in_the_empty_conversation_before_the_pickup(
+    fake: pane_fake.FakeHerdr, waiting, claude: Claude,
+) -> None:
+    fake.add("w1:p1", kind="claude", real=OLD, session=OLD)
+    hr.restart("w1:p1", OLD, "", OPUS)
+    assert fake.typed_lines() == ["/clear", "/model claude-opus-5-6", "/effort high", "/acg:pickup"]
+
+
+def test_only_what_was_asked_for_is_switched(fake: pane_fake.FakeHerdr, waiting, claude: Claude) -> None:
+    fake.add("w1:p1", kind="claude", real=OLD, session=OLD)
+    hr.restart("w1:p1", OLD, "一條線", hr.Setup(effort="xhigh"))
+    assert fake.typed_lines() == ["/clear", "/effort xhigh", "/acg:pickup '一條線'"]
+
+
+@pytest.mark.parametrize(("command", "answer", "typed"), [
+    ("/model", "Model 'claude-opus-5-6' not found", ["/clear", "/model claude-opus-5-6"]),
+    ("/effort", "Unknown option: high. Options: low, medium", ["/clear", "/model claude-opus-5-6", "/effort high"]),
+    # 名稱相近的等級不能當成設好了
+    ("/effort", "Set effort level to highest (x)", ["/clear", "/model claude-opus-5-6", "/effort high"]),
+    ("/model", None, ["/clear", "/model claude-opus-5-6"]),
+])
+def test_a_setting_that_did_not_take_stops_before_the_pickup(
+    fake: pane_fake.FakeHerdr, waiting, claude: Claude, left_thread, command: str, answer, typed: list,
+) -> None:
+    claude.answers[command] = lambda value: answer
+    fake.add("w1:p1", kind="claude", real=OLD, session=OLD)
+    with pytest.raises(hr.RestartError, match="已清空但沒有接手") as raised:
+        hr.restart("w1:p1", OLD, "", OPUS)
+    assert (answer or "沒有結果") in str(raised.value)
+    assert fake.typed_lines() == typed
+    # 就算通知沒人看到,下次開 session 也會提醒
+    [(pane, threads, reason)] = hr.missed_pickups()
+    assert (pane, threads) == ("w1:p1", [left_thread.thread])
+    assert "沒有接手" in reason
+
+
+@pytest.mark.parametrize("args", [
+    ["--model"], ["--model", "--effort", "high"], ["--model="], ["--effort", "turbo"],
+    ["--model", "opus; rm -rf"], ["--model", "a\nb"], ["--model", "/clear"],
+    ["--model", "a", "--model", "b"],
+])
+def test_settings_that_cannot_be_typed_are_refused_before_anything_is_cleared(args: list) -> None:
+    with pytest.raises(hr.RestartError):
+        hr.take_setup(args)
+
+
+def test_settings_are_told_apart_from_the_thread() -> None:
+    assert hr.take_setup(["線", "--model", "claude-opus-5-6[1m]", "--effort=max"]) == (
+        ["線"], hr.Setup("claude-opus-5-6[1m]", "max"),
+    )
+    assert hr.take_setup(["線"]) == (["線"], hr.KEEP)
+    assert not hr.KEEP
+
+
+def test_scheduling_carries_the_settings_to_the_background_job(
+    fake: pane_fake.FakeHerdr, in_pane: list, waiting, monkeypatch: pytest.MonkeyPatch, capsys,
+) -> None:
+    from ai_config.commands import memory_handoff
+
+    fake.add("w1:p1", kind="claude", real="s1", session="s1")
+    assert memory_handoff._handoff(["restart", "線", "--model", "claude-opus-5-6", "--effort", "high"]) == 0
+    assert in_pane[0][-5:] == ["w1:p1", "s1", "線", "claude-opus-5-6", "high"]
+    assert "模型 claude-opus-5-6、effort high" in capsys.readouterr().out
+    ran: list = []
+    monkeypatch.setattr(hr, "restart", lambda *a: ran.append(a))
+    assert hr.run_detached(in_pane[0][-5:]) == 0
+    assert ran == [("w1:p1", "s1", "線", OPUS)]
+
+    assert memory_handoff._handoff(["restart", "線", "--modle", "x"]) == 1
+    assert len(in_pane) == 1
+
+
+def test_settings_are_refused_for_a_pane_that_is_not_claude(
+    fake: pane_fake.FakeHerdr, in_pane: list, waiting,
+) -> None:
+    fake.add("w1:p1", kind="agy", real="c1", session="c1")
+    with pytest.raises(hr.RestartError, match="只支援 Claude"):
+        hr.schedule("線", OPUS)
+    assert in_pane == []
+
+
+# ─── several panes at once ────────────────────────────────────
+
+A, B = "019a0000-0000-7000-8000-00000000000a", "019a0000-0000-7000-8000-00000000000b"
+BEFORE, WRITTEN, AFTER = "2026-12-22T01:00:00Z", "2026-12-22T01:05:00Z", "2026-12-22T01:05:09Z"
+
+
+def _note(author: str, thread: str, **changes: str) -> SimpleNamespace:
+    from ai_config import handoff
+
+    fields = {"project": "P", "state": handoff.OPEN, "updated": WRITTEN, "session_name": "lead"}
+    return SimpleNamespace(author=author, thread=thread, **{**fields, **changes})
+
+
+@pytest.fixture
+def notes(fake: pane_fake.FakeHerdr, claude: Claude, monkeypatch: pytest.MonkeyPatch) -> list:
+    from ai_config import handoff
+
+    kept = [_note(A, "甲線"), _note(B, "乙線")]
+    monkeypatch.setattr(handoff, "load_all", lambda project="": list(kept))
+    monkeypatch.setattr(handoff, "_load_or_fail", lambda name: next(n for n in kept if n.thread == name))
+    for pane, session in (("w1:p2", A), ("w1:p3", B)):
+        fake.add(pane, kind="claude", real=session, session=session)
+        claude.prompt(session, "請交接", BEFORE)
+    return kept
+
+
+def _lines(fake: pane_fake.FakeHerdr, pane: str) -> list[str]:
+    return [text for where, text in fake.typed if where == pane]
+
+
+def test_several_panes_are_cleared_switched_and_picked_up(fake: pane_fake.FakeHerdr, notes: list) -> None:
+    outcomes = hr.restart_others(["w1:p2", "w1:p3", "w1:p2"], OPUS)
+    assert [(o.pane, o.status) for o in outcomes] == [("w1:p2", "restarted"), ("w1:p3", "restarted")]
+    for pane, thread in (("w1:p2", "甲線"), ("w1:p3", "乙線")):
+        assert _lines(fake, pane) == [
+            "/clear", "/model claude-opus-5-6", "/effort high", f"/acg:pickup '{thread}'",
+        ]
+        assert not pane_driver._schedule_path(pane).exists()
+
+
+def test_a_dry_run_types_nothing(fake: pane_fake.FakeHerdr, notes: list) -> None:
+    [outcome] = hr.restart_others(["w1:p2"], OPUS, dry_run=True)
+    assert outcome.status == "dry_run"
+    assert "甲線" in outcome.detail
+    assert "claude-opus-5-6" in outcome.detail
+    assert fake.typed == []
+
+
+@pytest.mark.parametrize(("case", "reason"), [
+    ("busy", "正在忙"), ("draft", "輸入框有草稿「打到一半」"), ("no handoff", "沒有寫交接"),
+    ("claimed", "沒有寫交接"), ("newer words", "還有新的訊息"), ("no transcript", "讀不到對話紀錄"),
+    ("background", "背景工作"), ("codex", "只支援 Claude"), ("self", "目前所在的窗格"),
+    ("scheduled", "已經排了一次"), ("gone", "沒有 agent"),
+])
+def test_a_pane_that_is_not_ready_is_skipped_and_the_rest_go_on(
+    fake: pane_fake.FakeHerdr, notes: list, claude: Claude, monkeypatch: pytest.MonkeyPatch,
+    case: str, reason: str,
+) -> None:
+    from ai_config import handoff
+
+    pane = fake.panes["w1:p2"]
+    if case == "busy":
+        pane.status = "working"
+    elif case == "draft":
+        pane.draft = "打到一半"
+    elif case == "no handoff":
+        del notes[0]
+    elif case == "claimed":
+        notes[0].state = handoff.DONE
+    elif case == "newer words":
+        claude.prompt(A, "對了,再加一項", AFTER)
+    elif case == "no transcript":
+        (claude.home / "projects" / "-work" / f"{A}.jsonl").unlink()
+    elif case == "background":
+        monkeypatch.setattr(pane_driver, "background_shells_shown", lambda where: where == "w1:p2")
+    elif case == "codex":
+        pane.kind = "codex"
+    elif case == "self":
+        monkeypatch.setenv("HERDR_PANE_ID", "w1:p2")
+    elif case == "scheduled":
+        pane_driver.claim_schedule("w1:p2")
+    elif case == "gone":
+        pane.kind = None
+    first, second = hr.restart_others(["w1:p2", "w1:p3"], hr.KEEP)
+    assert first.status == "skipped"
+    assert reason in first.detail
+    assert _lines(fake, "w1:p2") == []
+    assert second.status == "restarted"
+    assert _lines(fake, "w1:p3") == ["/clear", "/acg:pickup '乙線'"]
+    # 別人排的那一次不能被這裡放掉
+    assert pane_driver._schedule_path("w1:p2").exists() is (case == "scheduled")
+
+
+def test_a_pane_cleared_but_not_picked_up_is_a_failure_not_a_skip(
+    fake: pane_fake.FakeHerdr, notes: list, claude: Claude,
+) -> None:
+    def submit(pane: pane_fake.Pane, line: str) -> bool:
+        if line == "/clear":
+            pane_fake.default_submit(fake, pane, line)
+            pane.draft = "使用者馬上開始打字"
+            return True
+        return False
+
+    fake.on_submit = submit
+    [outcome] = hr.restart_others(["w1:p2"], hr.KEEP)
+    assert outcome.status == "failed"
+    assert "已清空但沒有接手" in outcome.detail
+
+
+def test_a_conversation_that_left_several_threads_picks_them_all_up(
+    fake: pane_fake.FakeHerdr, notes: list,
+) -> None:
+    notes.append(_note(A, "丙線"))
+    [outcome] = hr.restart_others(["w1:p2"], hr.KEEP)
+    assert outcome.status == "restarted"
+    assert "甲線、丙線" in outcome.detail
+    assert _lines(fake, "w1:p2") == ["/clear", "/acg:pickup"]
+
+    notes.append(_note(B, "丁線", session_name=""))
+    [outcome] = hr.restart_others(["w1:p3"], hr.KEEP)
+    assert outcome.status == "skipped"
+
+
+def test_the_command_line_reaches_several_panes(
+    fake: pane_fake.FakeHerdr, notes: list, capsys: pytest.CaptureFixture,
+) -> None:
+    from ai_config.commands import agents
+
+    assert agents.run_agents(["restart", "w1:p2", "w1:p3", "--handoff", "--effort", "high", "--dry-run"]) == 0
+    assert fake.typed == []
+    for bad in (["--handoff"], ["w1:p2", "--handoff", "--stale"], ["w1:p2", "--handoff", "--effort", "huge"],
+                ["w1:p2", "w1:p3"], ["w1:p2", "--model", "opus"]):
+        assert agents.run_agents(["restart", *bad]) == 1
+    assert fake.typed == []
+    assert agents.run_agents(["restart", "w1:p2", "--handoff", "--help"]) == 0
+    capsys.readouterr()
+
+
+def test_slash_commands_and_tool_results_are_not_newer_words(claude: Claude) -> None:
+    claude.prompt(A, "請交接", BEFORE)
+    claude.prompt(A, "<command-name>/model</command-name>", AFTER)
+    claude.prompt(A, "<local-command-stdout>x</local-command-stdout>", AFTER)
+    claude.write(
+        A,
+        {"type": "user", "timestamp": AFTER, "isMeta": True, "message": {"content": "caveat"}},
+        {"type": "user", "timestamp": AFTER, "message": {"content": [{"type": "tool_result", "content": "ok"}]}},
+        {"type": "assistant", "timestamp": AFTER, "message": {"content": [{"type": "text", "text": "done"}]}},
+    )
+    latest = transcripts.last_prompt_at(A)
+    assert latest is not None
+    assert latest.isoformat() == "2026-12-22T01:00:00+00:00"
+    claude.write(A, {"type": "user", "timestamp": AFTER, "message": {"content": [{"type": "text", "text": "再加"}]}})
+    latest = transcripts.last_prompt_at(A)
+    assert latest is not None
+    assert latest.isoformat() == "2026-12-22T01:05:09+00:00"

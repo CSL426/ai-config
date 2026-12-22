@@ -18,7 +18,7 @@ import shutil
 import subprocess
 import tempfile
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,7 +36,7 @@ CODEX_MARKETPLACE_REPO = remember_snapshot.REPOSITORY
 CODEX_MARKETPLACE = remember_snapshot.MARKETPLACE
 CODEX_PLUGIN = remember_snapshot.PLUGIN
 CODEX_PLUGIN_REF = f"{CODEX_PLUGIN}@{CODEX_MARKETPLACE}"
-CODEX_REVIEW_HINT = "請在各受影響的 Codex 設定目錄開啟 Codex，用 /hooks 檢查並核准 Remember 的 hooks。"
+CODEX_REVIEW_HINT = "有 Codex hook 要核准：用該設定目錄開啟 Codex，在 /hooks 檢查並核准"
 AGY_HOOKS = HOME / ".gemini" / "config" / "hooks.json"
 AGY_KEY = "remember"
 # remember 的 Antigravity 轉接腳本;它自己的安裝器就是綁這三個事件
@@ -133,6 +133,23 @@ def _plugin_enabled(config: dict) -> bool:
     plugins = config.get("plugins", {})
     entry = plugins.get(CODEX_PLUGIN_REF) if isinstance(plugins, dict) else None
     return isinstance(entry, dict) and entry.get("enabled", True) is True
+
+
+def codex_review_lines(homes: Iterable[Path]) -> list[str]:
+    """What still needs `/hooks`, per account; nothing when Codex says every hook is approved.
+
+    An account Codex cannot be asked about keeps the general reminder.
+    """
+    from .codex_hook_trust import unapproved
+
+    lines = []
+    for home in homes:
+        waiting = unapproved(home)
+        if waiting is None:
+            lines.append(f"{CODEX_REVIEW_HINT}（{home.name}：問不到目前的核准狀態）")
+        elif waiting:
+            lines.append(f"{CODEX_REVIEW_HINT}（{home.name} 還沒核准：{'、'.join(waiting)}）")
+    return lines
 
 
 def codex_trusted(config: dict) -> bool:
@@ -523,9 +540,11 @@ def _install_codex(*, installed_only: bool) -> list[str]:
             changed.extend(_install_group(cache, members, config_homes, known, snapshot, verb))
         if changed:
             labels = ", ".join(home.name for home in changed)
-            return [f"Codex Remember 已安裝 {snapshot.version} 快照（{labels}）", CODEX_REVIEW_HINT]
+            return [
+                f"Codex Remember 已安裝 {snapshot.version} 快照（{labels}）", *codex_review_lines(changed),
+            ]
         if not installed_only and any(not codex_trusted(config) for config in configs.values()):
-            return [CODEX_REVIEW_HINT]
+            return codex_review_lines(config_homes[home] for home in configs)
         return []
 
 

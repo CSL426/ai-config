@@ -122,7 +122,7 @@ def test_native_agy_handoff_refuses_before_scheduling_when_no_conversation_can_b
     monkeypatch.setattr(pane_agents, "agy_presence_session", lambda pid, **_kw: "")
     spawn = Mock()
     monkeypatch.setattr(handoff_restart.pane_driver, "spawn_detached", spawn)
-    monkeypatch.setattr(handoff_restart, "_require_pending", lambda thread: None)
+    monkeypatch.setattr(handoff_restart, "_require_pending", lambda *a: None)
     with pytest.raises(handoff_restart.RestartError, match="presence"):
         handoff_restart.schedule("thread")
 
@@ -136,7 +136,7 @@ def test_native_agy_handoff_schedules_when_the_os_names_its_conversation(fake, m
     monkeypatch.setattr(pane_agents, "agy_presence_session", lambda pid, **_kw: "conv")
     spawn = Mock(return_value=PANE)
     monkeypatch.setattr(handoff_restart.pane_driver, "spawn_detached", spawn)
-    monkeypatch.setattr(handoff_restart, "_require_pending", lambda thread: None)
+    monkeypatch.setattr(handoff_restart, "_require_pending", lambda *a: None)
 
     handoff_restart.schedule("thread")
 

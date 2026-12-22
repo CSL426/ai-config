@@ -14,11 +14,14 @@ them is a lost summary. A transcript written to within SETTLE_SECONDS
 is left to a detached process that waits out the rest.
 """
 
+import contextlib
 import json
 import re
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 
 from .safety import is_reparse_point
@@ -37,6 +40,9 @@ _SESSION_ID = re.compile(
 
 # 轉到背景之後只會再寫幾行帳務紀錄:標記一定在檔尾附近,不必讀完整份對話
 _TAIL_BYTES = 256 * 1024
+_COMMAND_NAME = re.compile(r"<command-name>(.*?)</command-name>", re.DOTALL)
+_COMMAND_OUTPUT = re.compile(r"<local-command-std(?:out|err)>(.*?)</local-command-std(?:out|err)>", re.DOTALL)
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def _claude_home() -> Path:
@@ -134,6 +140,69 @@ def _last_turn_moved(path: Path, window: int) -> "bool | None":
         if kind in ("user", "assistant"):
             return False
     return None
+
+
+def _records(session: str) -> Iterator[dict]:
+    for path in _transcripts(_session(session)) if _session(session) else []:
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            # 最後一行可能還在寫
+            with contextlib.suppress(ValueError, RecursionError):
+                record = json.loads(line)
+                if isinstance(record, dict):
+                    yield record
+
+
+def _text(record: dict) -> str:
+    """What a user or system record says; "" for tool results and everything else."""
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else record.get("content")
+    if isinstance(content, list):
+        content = "\n".join(
+            part["text"] for part in content
+            if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)
+        )
+    return content if isinstance(content, str) else ""
+
+
+def command_results(session: str, command: str) -> list[str]:
+    """What Claude answered each time `command` (such as "/model") ran in this conversation.
+
+    A slash command and its output are two consecutive records, written as
+    soon as it ran, so this tells a refused value from an accepted one
+    without depending on the screen or on anyone's status line.
+    """
+    found: list[str] = []
+    waiting = False
+    for record in _records(session):
+        if record.get("type") not in ("user", "system"):
+            continue
+        text = _text(record)
+        if name := _COMMAND_NAME.search(text):
+            waiting = name.group(1).strip() == command
+        elif waiting and (output := _COMMAND_OUTPUT.search(text)):
+            found.append(_ANSI.sub("", output.group(1)).strip())
+            waiting = False
+    return found
+
+
+def last_prompt_at(session: str) -> "datetime | None":
+    """When someone last wrote to this conversation; slash commands and tool results do not count."""
+    latest = None
+    for record in _records(session):
+        if record.get("type") != "user" or record.get("isMeta") or record.get("isSidechain"):
+            continue
+        text = _text(record).lstrip()
+        if not text or text.startswith(("<command-name>", "<command-message>", "<local-command-")):
+            continue
+        with contextlib.suppress(TypeError, ValueError):
+            at = datetime.fromisoformat(str(record.get("timestamp")))
+            if at.tzinfo is not None and (latest is None or at > latest):
+                latest = at
+    return latest
 
 
 def settle_left(value: str, now: "float | None" = None) -> float:

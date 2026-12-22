@@ -3,6 +3,7 @@
 import ast
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pane_fake
 import pytest
@@ -287,3 +288,50 @@ def test_a_question_that_will_not_close_is_left_for_the_user(fake: pane_fake.Fak
     fake._keys = real_keys
     assert [key for _pane, key in fake.keys if key != "Enter"] == ["Escape"]
     assert pane.kind == "claude" and pane.background
+
+
+# ─── agy's own log lines over the input box ───────────────────
+
+
+def _agy_with_log_line(fake: pane_fake.FakeHerdr, draft: str = "") -> pane_fake.Pane:
+    """2026-12-22: an idle agy printed a Go log line into its input box; a redraw takes it away."""
+    pane = fake.add("w1:p9", kind="agy", real="c1", session="c1", draft=draft)
+    log = "2026/12/22 11:13:55 Read loop (req 700): err=context canceled"
+
+    def shown(target: pane_fake.Pane) -> str:
+        if target.pid in fake.redrawn or ("w1:p9", "ctrl+l") in fake.keys:
+            return fake._ui(target)
+        return f"{pane_fake.RULE}\n> {log}\n{pane_fake.RULE}\n"
+
+    pane.screen_override = shown
+    return pane
+
+
+@pytest.mark.parametrize("system", ["linux", "darwin", "win32"])
+def test_agy_is_redrawn_before_its_box_counts_as_a_draft(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch, system: str,
+) -> None:
+    pane = _agy_with_log_line(fake)
+    monkeypatch.setattr(pane_driver, "sys", SimpleNamespace(platform=system))
+    assert pane_driver.read_box("w1:p9", "agy") == ("empty", "")
+    # Linux 的 agy 不理 Ctrl+L,Windows 沒有視窗訊號
+    assert (fake.keys, fake.redrawn) == (([("w1:p9", "ctrl+l")], []) if system == "win32" else ([], [pane.pid]))
+    pane_driver.type_into_agent("w1:p9", "agy", "", "hi")
+    assert fake.typed_lines() == ["hi"]
+
+
+def test_a_real_agy_draft_survives_the_redraw_and_is_shown(fake: pane_fake.FakeHerdr) -> None:
+    _agy_with_log_line(fake, draft="還沒打完")
+    assert pane_driver.read_box("w1:p9", "agy") == ("draft", "還沒打完")
+    with pytest.raises(pane_driver.PaneNotReady, match="「還沒打完」"):
+        pane_driver.type_into_agent("w1:p9", "agy", "", "hi")
+    assert fake.typed_lines() == []
+
+
+@pytest.mark.parametrize("kind", ["claude", "codex"])
+def test_only_agy_gets_a_redraw_key(fake: pane_fake.FakeHerdr, kind: str) -> None:
+    fake.add("w1:p9", kind=kind, real="c1", session="c1", draft="x" * 80)
+    state, draft = pane_driver.read_box("w1:p9", kind)
+    assert state == "draft"
+    assert draft == "x" * 60 + "…"
+    assert fake.keys == fake.redrawn == []

@@ -7,7 +7,7 @@ import sys
 import pane_fake
 import pytest
 
-from ai_config import messaging
+from ai_config import messaging, pane_driver
 
 AGENTS = {"result": {"agents": [
     {"agent": "agy", "agent_status": "idle", "cwd": "/w", "name": "agyy", "pane_id": "w1:p1"},
@@ -686,9 +686,13 @@ def test_herdr_refuses_to_type_when_box_not_empty_or_unreadable(
     )
     monkeypatch.setattr(messaging, "_herdr_text", lambda *a, **k: screen)
     monkeypatch.setattr(messaging, "_herdr_run", lambda *a, **k: pytest.fail("must not type"))
+    redrawn: list = []
+    monkeypatch.setattr(pane_driver, "_redraw_agy", lambda *a: redrawn.append(a))
 
     with pytest.raises(messaging.MessagingError, match=pattern):
         messaging.send_herdr(peer, "body", "abc123", wait=0)
+    # agy 的 log 會印進輸入框:先重畫一次才算草稿
+    assert redrawn == ([("w1:p1", "")] if tool == "agy" and screen else [])
 
 
 def test_working_agent_without_wait_still_sends_when_box_empty(

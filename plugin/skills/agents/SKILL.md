@@ -34,7 +34,7 @@ acg agents restart <窗格>
 
 安全規則：
 
-- 只重開連續兩次確認為 `idle` 且輸入框空白的窗格；`working`、`blocked` 或輸入框有草稿的窗格會略過並列出原因。
+- 只重開連續兩次確認為 `idle` 且輸入框空白的窗格；`working`、`blocked` 或輸入框有草稿的窗格會略過並列出原因，草稿會印出第一行。Antigravity 會把自己的 log 印進輸入框，所以判斷前先讓它重畫一次（真的草稿會留著）。
 - 原地送 `/exit` 等 shell 回到提示，再用各家的 resume 指令在同一窗格接回原本的對話（Claude 若原本有 `bridgeSessionId` 或已開啟 `acg agents rc enable` 會加 `--rc`；Codex 會保留原行程的 `CODEX_HOME` 與 `CODEX_SQLITE_HOME` 並以 `command codex` 繞過 shell 函式；Antigravity 用 `agy --conversation=<id>`）。
 - 重開後驗證 session id 相同（Claude 有 `--rc` 時同時驗證 `bridgeSessionId` 與畫面上的 `remote-control is active`）且回到 `idle`；失敗自動重試一次，再失敗會寫進 hook log、送 herdr 通知並記下 SessionStart 提醒，且若窗格變成空 shell 會再打一次 resume，絕不留空 shell。
 - 如果目標包含目前正在跑這則指令的窗格（`HERDR_PANE_ID`），會改排到背景程序等這一輪結束後再重開，避免 `/exit` 把進行中的 `acg` 殺掉。
@@ -44,6 +44,22 @@ acg agents restart <窗格>
 - 每晚的 `--stale` 只在剩下的時間夠一格最壞情況時才開始重開下一格，不會在 `/exit` 與接回之間被砍掉。
 - 沒有 `/proc` 的系統（macOS、原生 Windows）改由 herdr 前景行程資訊與原生執行檔查詢判斷舊版；Claude 只要 herdr 能確認前景行程與獨立 shell、且讀得到 `~/.claude/sessions/<pid>.json`，仍可安全重開；Codex（讀不到 `CODEX_HOME`／`CODEX_SQLITE_HOME`）與 Antigravity（讀不到即時 presence lock）則會明確說明缺的資訊並略過。
 - 若要在每晚自動更新後自動重開舊版窗格，使用者可開啟 `acg autoupdate restart-sessions enable`（預設關閉）。
+
+## 清空多個窗格並換模型
+
+使用者要好幾格 Claude 都清空、換模型或調 effort 再接著做時：
+
+1. 先用 `acg msg send <窗格>` 請每一格寫交接（只寫，不要自己 restart），等它們停下。
+2. 預覽，獲得使用者確認後再實際執行；`--model`、`--effort` 可省略：
+
+```
+acg agents restart <窗格> <窗格> ... --handoff --model <模型 id> --effort high --dry-run
+acg agents restart <窗格> <窗格> ... --handoff --model <模型 id> --effort high
+```
+
+每格依序是清空、`/model`、`/effort`、接手，前一步確認了才做下一步。下列窗格會略過並說明原因，不會等：忙碌、輸入框有草稿、
+還有背景工作、這段對話沒寫交接、交接之後又收到新訊息、不是 Claude、目前所在的窗格（那格用 `acg memory handoff restart`）。
+模型或 effort 沒生效的那格停在空對話、交接保留，會列為失敗；把原因告訴使用者。
 
 ## 重新載入閒置窗格的 plugin
 
