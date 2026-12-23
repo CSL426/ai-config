@@ -629,6 +629,27 @@ def test_a_stale_claude_is_relaunched_named_and_picks_up(
     assert pane.real == fake.fresh_session
 
 
+@pytest.mark.parametrize(("record", "renamed"), [
+    ({"name": "shop-main", "nameSource": "user"}, ["/rename shop-main"]),
+    ({"name": "shop-main"}, ["/rename shop-main"]),             # 舊版 Claude 不記來源
+    ({"name": "首頁改版收尾", "nameSource": "auto"}, []),    # Claude 自己取的標題
+    ({"name": "shop-4f", "cwd": "/home/u/shop"}, []),    # 目錄加短碼的預設名稱
+    ({}, []),
+])
+def test_a_relaunch_with_a_thread_keeps_the_sessions_own_name(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch, record: dict, renamed: list,
+) -> None:
+    """2026-12-22: two long-lived sessions came back named after the thread they picked up."""
+    _stale(monkeypatch, True)
+    monkeypatch.setattr(pane_agents, "claude_session_record", lambda pid, **_kw: record)
+    fake.add("w1:p2", kind="claude", real="s1", session="s1")
+
+    handoff_restart.restart("w1:p2", "s1", "一條線")
+
+    lines = fake.typed_lines("w1:p2")
+    assert lines[-(2 + len(renamed)):] == ["claude", *renamed, "/acg:pickup '一條線'"]
+
+
 def test_a_stale_codex_is_relaunched_on_its_own_account(
     fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -551,7 +551,7 @@ def _relaunch_name(kind: pane_agents.Kind, pid: "int | None", thread: str) -> "s
     None keeps today's /clear: the binary is current, or this machine cannot
     tell (no /proc), or a Claude pickup without a thread has no name to carry
     over, because a fresh Claude has none and a bare pickup claims by name.
-    "" means relaunch with nothing to rename (an explicit thread, or Codex/agy).
+    "" means relaunch with nothing to rename (nobody named the session, or Codex/agy).
     """
     if pid is None or not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
         return None
@@ -563,9 +563,14 @@ def _relaunch_name(kind: pane_agents.Kind, pid: "int | None", thread: str) -> "s
     if transcripts.continued_elsewhere(str(record.get("sessionId") or "")):
         # 對話在背景 session 裡:這個行程只負責顯示,名字是舊的,結束它也換不到新版
         return None
-    if thread:
-        return ""
-    return str(record.get("name") or "").strip() or None
+    name = str(record.get("name") or "").strip()
+    if not thread:
+        return name or None
+    # 指定線名就接得回來,但名字還是要帶:沒有名字的新對話會被 Claude 拿線名當標題,
+    # session 的名稱就跑掉了(2026-12-22)。Claude 自己取的標題不算名字
+    from .session_naming import chosen_name
+
+    return chosen_name(record) if record.get("nameSource", "user") == "user" else ""
 
 
 def _relaunch(
@@ -624,7 +629,7 @@ def _relaunch(
         raise RestartError(f"窗格 {pane} 換新版重開失敗({exc});{outcome}") from exc
     agents_restart._restore_agent_name(pane, agent_name)
     if name:
-        # 新的 Claude 沒有名字:取回原本的名字,不帶線名的 pickup 才認得出是自己的線
+        # 新的 Claude 沒有名字:取回原本的名字,不帶線名的 pickup 也才認得出是自己的線
         pane_driver.type_into_agent(pane, kind, fresh, f"/rename {name}", pid=new_pid)
         _wait_stopped(pane, STEP_LIMIT)
     _apply_setup(pane, fresh, new_pid, setup)
