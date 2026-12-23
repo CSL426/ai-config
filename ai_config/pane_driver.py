@@ -72,8 +72,11 @@ _EXIT_HINT = re.compile(
 # 一個背景 shell 就會跳)。三個字串都要在畫面底部才算,免得對話裡引用的文字被當成確認框
 _BACKGROUND_DIALOG = ("background work is running", "exit and stop tasks", "esc to cancel")
 _BACKGROUND_DIALOG_LINES = 20
-# Claude 底部狀態列上的「· 1 shell · ↓ to manage」:背景 shell 還在跑
-_BACKGROUND_SHELLS = re.compile(r"(?:^|·)\s*[1-9]\d*\s+(?:background\s+)?shells?\s*(?:·|$)", re.IGNORECASE)
+# Claude 底部狀態列上的「· 1 shell · ↓ to manage」;混著子代理時寫成「· 2 background tasks ·」(2.1.357 實測)
+_BACKGROUND_COUNT = re.compile(
+    r"(?:^|·)\s*[1-9]\d*\s+(?:(?:background\s+)?shells?|background\s+tasks?)\s*(?:·|$)", re.IGNORECASE,
+)
+_BOX_RULE = re.compile(r"^\s*─{10,}\s*$")
 # 按 Esc 之後等確認框收起來的時間
 BACKGROUND_DIALOG_CLOSE = 10.0
 _CODEX_NEW_PROMPT = "where should the new conversation run?"
@@ -715,9 +718,13 @@ def exit_agent(
     """Type the exit command after every check and wait for the shell to return.
 
     Returns the thread id Codex printed on exit ('' for other kinds, or when
-    none appeared); raises when the agent did not leave.
+    none appeared); raises when the agent did not leave. A Claude that shows
+    running background work is not asked at all: the question it would open
+    in front of the user only ever gets cancelled.
     """
     with pane_lock(pane):
+        if kind == pane_agents.CLAUDE and background_work_shown(pane):
+            raise BackgroundWorkRunning(f"窗格 {pane} 的 Claude 還有背景工作在跑;沒有打 /exit,背景工作照常")
         before = exit_hints(pane) if kind == pane_agents.CODEX else []
         type_into_agent(pane, kind, session, kind.exit_command, pid=pid)
         # 額度用完時 agy 會自己跳出面板，剛打的 /exit 被吃掉(2026-12-14):關掉面板再打一次
@@ -753,8 +760,12 @@ def background_exit_dialog(shown: str) -> bool:
     return all(marker in bottom for marker in _BACKGROUND_DIALOG)
 
 
-def background_shells_shown(pane: str) -> bool:
-    """Claude's status line still counts running background shells ('· 1 shell')."""
+def background_work_shown(pane: str) -> bool:
+    """Claude's status line still counts background work ('· 1 shell', '· 2 background tasks').
+
+    Everything under the input box is read, not a fixed number of lines: the
+    list of running subagents sits below the status line and pushes it up.
+    """
     from . import messaging
 
     try:
@@ -762,7 +773,9 @@ def background_shells_shown(pane: str) -> bool:
     except PaneError:
         return False
     lines = [line for line in messaging._strip_ansi(shown).splitlines() if line.strip()]
-    return any(_BACKGROUND_SHELLS.search(line) for line in lines[-3:])
+    rules = [index for index, line in enumerate(lines) if _BOX_RULE.match(line)]
+    footer = lines[rules[-1] + 1:] if rules else lines[-3:]
+    return any(_BACKGROUND_COUNT.search(line) for line in footer)
 
 
 def _wait_claude_exit(pane: str, pid: int, timeout: float) -> None:

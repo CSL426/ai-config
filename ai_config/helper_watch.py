@@ -369,7 +369,7 @@ def _worth_keeping(pane: str, record: dict) -> str:
         return "它又開始忙了"
     if blocked := pane_driver.box_problem(*pane_driver.read_box(pane, record["kind"])):
         return blocked
-    if record["kind"] == "claude" and pane_driver.background_shells_shown(pane):
+    if record["kind"] == "claude" and pane_driver.background_work_shown(pane):
         return "還有背景指令在跑"
     changes = _changes(Path(record["cwd"]))
     if changes == _UNREADABLE:

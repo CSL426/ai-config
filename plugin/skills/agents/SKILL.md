@@ -36,6 +36,7 @@ acg agents restart <窗格>
 
 - 只重開連續兩次確認為 `idle` 且輸入框空白的窗格；`working`、`blocked` 或輸入框有草稿的窗格會略過並列出原因，草稿會印出第一行。Antigravity 會把自己的 log 印進輸入框，所以判斷前先讓它重畫一次（真的草稿會留著）。
 - 原地送 `/exit` 等 shell 回到提示，再用各家的 resume 指令在同一窗格接回原本的對話（Claude 若原本有 `bridgeSessionId` 或已開啟 `acg agents rc enable` 會加 `--rc`；Codex 會保留原行程的 `CODEX_HOME` 與 `CODEX_SQLITE_HOME` 並以 `command codex` 繞過 shell 函式；Antigravity 用 `agy --conversation=<id>`）。
+- Claude 狀態列顯示還有背景工作時不會打 `/exit`，每分鐘看一次、最多等 30 分鐘，做完才重開；還沒做完就略過，背景工作不會被停掉。
 - 重開後驗證 session id 相同（Claude 有 `--rc` 時同時驗證 `bridgeSessionId` 與畫面上的 `remote-control is active`）且回到 `idle`；失敗自動重試一次，再失敗會寫進 hook log、送 herdr 通知並記下 SessionStart 提醒，且若窗格變成空 shell 會再打一次 resume，絕不留空 shell。
 - 如果目標包含目前正在跑這則指令的窗格（`HERDR_PANE_ID`），會改排到背景程序等這一輪結束後再重開，避免 `/exit` 把進行中的 `acg` 殺掉。
 - Codex 窗格在 `/exit` 前先打 `/status` 讀出這一格自己的 thread，離開時再比對 Codex 印出的 id；herdr 給 Codex 的 session 值可能是別格的，不拿來決定接回哪一段。
