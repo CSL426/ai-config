@@ -380,6 +380,13 @@ def refresh_all() -> None:
 
     # 跟 hook 無關,前面失敗也要照做:舊版 codex 函式靠這裡拿掉
     _refresh_shell_block()
+    from .remember_hosts import refresh_agy
+
+    try:
+        for line in refresh_agy():
+            log_info(line)
+    except (OSError, RuntimeError, ValueError) as exc:
+        log_warn(f"Antigravity 的 Remember hook 沒有更新:{exc}")
     try:
         changed = refresh_detail()
         handoff_reminder.refresh()

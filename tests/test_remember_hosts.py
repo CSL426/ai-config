@@ -372,6 +372,34 @@ def test_agy_entry_points_at_missing_scripts_is_reported(homes: Path) -> None:
     assert state.installed is True and "腳本不存在" in state.detail
 
 
+def test_agy_follows_the_plugin_once_its_old_version_is_deleted(
+    homes: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-23: Claude Code had replaced 0.32.0, and Antigravity silently stopped writing the journal."""
+    def version(name: str) -> Path:
+        root = homes / "plugins" / name
+        (root / "scripts").mkdir(parents=True, exist_ok=True)
+        for script in hosts._AGY_EVENT_SCRIPTS.values():
+            (root / "scripts" / script).write_text("", encoding="utf-8")
+        return root
+
+    old, new = version("0.32.0"), version("0.43.1")
+    assert hosts.refresh_agy() == []                       # 沒開過的不會自己裝上
+    monkeypatch.setattr(hosts, "claude_plugin_root", lambda: old)
+    hosts.install_agy()
+    monkeypatch.setattr(hosts, "claude_plugin_root", lambda: new)
+    assert hosts.refresh_agy() == []                       # 舊版還在就還能用
+    shutil.rmtree(old)
+    assert "0.43.1" in hosts.refresh_agy()[0]
+    assert hosts.agy_state().version == "0.43.1"
+
+    data = json.loads(hosts.AGY_HOOKS.read_text(encoding="utf-8"))
+    data[hosts.AGY_KEY]["enabled"] = False
+    hosts.AGY_HOOKS.write_text(json.dumps(data), encoding="utf-8")
+    shutil.rmtree(new)
+    assert hosts.refresh_agy() == []
+
+
 def test_agy_without_claude_remember_cannot_install(homes: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(memory_journal, "REMEMBER_PLUGIN_CACHE", homes / "nowhere")
     with pytest.raises(RuntimeError, match="沒有 remember plugin"):

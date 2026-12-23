@@ -12,6 +12,7 @@ entries go through `__agy-hook`, which adapts both directions. See
 docs/shared-hooks-spec.md.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -20,6 +21,7 @@ import shlex
 import subprocess
 import sys
 import tomllib
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 
@@ -703,6 +705,89 @@ def project_tools(tools: list[str]) -> list[str]:
     if "agy" in tools:
         changed += project_agy()
     return changed
+
+
+def with_followers(tools: list[str]) -> list[str]:
+    """`tools`, plus Codex or Antigravity when applying Claude would leave their shared hooks behind.
+
+    A shared hook runs a script from Claude's skills. Applying Claude alone
+    moved a renamed skill, and Codex kept calling the old path (exit 127,
+    2026-12-21). Only a tool that already has shared hooks follows.
+    """
+    if "claude" not in tools:
+        return tools
+    followers = []
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
+        if "codex" not in tools and any(
+            _is_shared(entry) for home in codex_homes() for entry in _entries(_read_json(home / "hooks.json"))
+        ):
+            followers.append("codex")
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
+        from .remember_hosts import _load_agy_hooks
+
+        if "agy" not in tools and any(
+            key.startswith(AGY_PREFIX) and _owned(value) for key, value in _load_agy_hooks().items()
+        ):
+            followers.append("agy")
+    return [*tools, *followers]
+
+
+def _entries(document: dict) -> Iterator[dict]:
+    events = document.get("hooks")
+    for rows in events.values() if isinstance(events, dict) else []:
+        for row in rows if isinstance(rows, list) else []:
+            for entry in (row.get("hooks") or []) if isinstance(row, dict) else []:
+                if isinstance(entry, dict):
+                    yield entry
+
+
+_WORD = re.compile(r"""\"([^\"]+)\"|'([^']+)'|(\S+)""")
+_SCRIPT = (".sh", ".py", ".js", ".mjs", ".cjs", ".ps1", ".cmd", ".bat")
+
+
+def _missing_script(command: object) -> str:
+    """The script this hook command runs, when it is a plain path that is not there."""
+    for match in _WORD.finditer(command) if isinstance(command, str) else []:
+        word = next(part for part in match.groups() if part)
+        # 共用 hook 的指令寫 "$HOME/…";認不得的變數留著 $,就不是絕對路徑,不判斷
+        path = Path(os.path.expandvars(os.path.expanduser(word)))
+        if word.lower().endswith(_SCRIPT) and path.is_absolute() and not path.exists():
+            return word
+    return ""
+
+
+def broken_hooks() -> list[tuple[str, str]]:
+    """(tool, script) for each hook that points at a script that is gone: it fails without a word."""
+    from .remember_hosts import _load_agy_hooks
+
+    found: dict[tuple[str, str], None] = {}
+
+    def look(tool: str, commands: "Iterable[object]") -> None:
+        for command in commands:
+            if script := _missing_script(command):
+                found[(tool, script)] = None
+
+    def commands_in(value: object) -> "Iterator[object]":
+        if isinstance(value, dict):
+            yield value.get("command")
+            for inner in value.values():
+                yield from commands_in(inner)
+        elif isinstance(value, list):
+            for inner in value:
+                yield from commands_in(inner)
+
+    for home in codex_homes():
+        with contextlib.suppress(OSError, RuntimeError, ValueError):
+            look(f"Codex ({home.name})", (entry.get("command") for entry in _entries(_read_json(home / "hooks.json"))))
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
+        document = _load_agy_hooks()
+        look("Antigravity", commands_in({
+            key: value for key, value in document.items()
+            if not (isinstance(value, dict) and value.get("enabled") is False)
+        }))
+        if any(key.startswith(AGY_PREFIX) and _owned(value) for key, value in document.items()):
+            look("Antigravity", (_read_json(path).get("command") for path in _snapshot_dir().glob("*.json")))
+    return list(found)
 
 
 def pending_projection(tool: str) -> list[Path]:

@@ -1172,6 +1172,11 @@ with. A changed definition changes the command. An entry whose snapshot has
 changed because another tool was applied on its own refuses to run until
 its own tool is applied. A hook that fails, times out or is refused under
 an adapter is logged to `~/.local/state/acg/hook-errors.log`.
+Applying Claude alone also rewrites the shared hooks of a Codex or Antigravity
+that already has some, because they run scripts from Claude's skills; the
+changes are part of the list `apply` asks about. Antigravity's Remember hooks
+follow the plugin when its old version is deleted, and a hook of either tool that
+names a missing script is announced at session start.
 
 For each Codex home, acg verifies the source and definition of its projected
 shared hooks and uses the hash reported by Codex to record trust. This also
