@@ -663,8 +663,8 @@ runs an older binary than the one installed (Linux, where `/proc` shows it),
 `/clear` would keep the old program, so it exits the agent instead, starts a
 fresh conversation on the new binary (Claude with `--rc` when Remote Control
 was on or `agents rc` is enabled; Codex on the same `CODEX_HOME`), restores
-the pane name and, for a thread-less Claude pickup, the session name with
-`/rename`, then picks up; if the new binary does not come up it resumes the old
+the pane name and the name someone gave the Claude session (`/rename`; never a
+title Claude made up), then picks up; if the new binary does not come up it resumes the old
 conversation and reports, leaving the thread unclaimed. `claude --resume`
 applies an update but keeps the context, so it never replaces this. It refuses outside herdr, for unsupported agents, when Codex/Antigravity omits
 a thread name, when Codex's own thread id (`CODEX_THREAD_ID`) or foreground
