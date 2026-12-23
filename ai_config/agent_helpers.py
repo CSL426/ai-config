@@ -295,12 +295,19 @@ def _start_helper(pane: str, terminal: str, kind: str, label: str, initial: str)
             break
         time.sleep(_POLL_SECONDS)
     fallback = _UNSAFE_AGENT_ARGS in reason.casefold()
+    typed = False
     if fallback:
         current = _pane(pane)
         if current.get("terminal_id") != terminal or current.get("agent"):
             raise HelperError(f"{label} [{pane}] 的終端已變更或已有 agent")
         code, out, err = pane_driver.run(*start, timeout=35.0)
         reason = pane_driver.error_text(err or out) if code else ""
+    elif code and _NOT_A_SHELL in reason.casefold() and pane_driver.shell_ready(pane):
+        # Windows 的 Git Bash 是啟動器底下再一個 bash,herdr 0.9.5 一直當成忙碌(2026-12-23 實測);
+        # shell_ready 認得這個形狀,確認真的閒著就直接在 shell 打指令啟動
+        command = pane_agents.KINDS[kind].fresh_command()
+        pane_driver.type_into_shell(pane, command, None, terminal=terminal)
+        code, reason, fallback, typed = 0, "", True, True
 
     def check_hooks() -> None:
         if kind == "codex" and _HOOKS_REVIEW.search(_screen(pane)):
@@ -327,6 +334,9 @@ def _start_helper(pane: str, terminal: str, kind: str, label: str, initial: str)
         raise HelperError(f"{label} [{pane}] 啟動未確認。{reason}")
     if fallback:
         _poll(ready, f"{label} [{pane}] 尚未出現空白的 agent 輸入框")
+        if typed:
+            # agent start 會順便取名;自己打指令啟動的要補上,重開窗格後才認得出是 acg 開的
+            _result("agent", "rename", pane, agent_name)
         pane_driver.type_into_agent(pane, kind, "", initial)
     elif timed_out:
         current = _pane(pane)

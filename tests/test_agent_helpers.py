@@ -170,6 +170,48 @@ def test_spawn_tries_plain_prompt_after_encoding_refusal(herdr, monkeypatch, fai
     assert sleeps == [1.2]
 
 
+@pytest.mark.parametrize("idle_shell", [True, False])
+def test_spawn_types_the_command_when_herdr_does_not_know_an_idle_shell(herdr, monkeypatch, idle_shell):
+    """2026-12-23: herdr refused every Git Bash pane on Windows, so no helper ever started there."""
+    clock = pane_fake.Clock()
+    monkeypatch.setattr(helpers.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(helpers.time, "sleep", clock.sleep)
+    monkeypatch.setattr(helpers.pane_driver, "shell_ready", lambda *_: idle_shell)
+    query, renamed = messaging._herdr, []
+
+    def answer(*args, **kwargs):
+        if args[:2] == ("agent", "rename"):
+            renamed.append(args[2:])
+            return {"result": {}}
+        if args[:2] == ("agent", "get") and not herdr.rows[args[2]].get("agent"):
+            return {"error": {"code": "agent_not_found"}}
+        return query(*args, **kwargs)
+
+    def command(*args, **kwargs):
+        herdr.calls.append(args)
+        if args[:2] == ("agent", "start"):
+            return 1, f'{{"error":{{"message":"agent target pane {HELPER} is not an available shell"}}}}'
+        if args[:2] == ("pane", "send-text") and args[3] == "agy":
+            herdr.rows[HELPER]["agent"] = "agy"
+            herdr.screens[HELPER] = "────────\n> \n────────"
+        return 0, ""
+
+    monkeypatch.setattr(messaging, "_herdr", answer)
+    monkeypatch.setattr(messaging, "_herdr_run", command)
+
+    if not idle_shell:
+        with pytest.raises(helpers.HelperError, match="not an available shell"):
+            helpers.spawn("agy", prompt="task")
+        assert not any(call[:2] == ("pane", "send-text") for call in herdr.calls)
+        assert HELPER not in herdr.rows
+        return
+    assert "已啟動" in helpers.spawn("agy", prompt="task")
+    typed = [call[3] for call in herdr.calls if call[:2] == ("pane", "send-text")]
+    assert typed[0] == "agy" and len(typed) == 2 and typed[1].endswith("task")
+    start = next(call for call in herdr.calls if call[:2] == ("agent", "start"))
+    assert renamed == [(HELPER, start[2])]
+
+
 @pytest.mark.parametrize("step", ["state", "rename", "start", "replacement"])
 def test_failed_spawn_only_cleans_up_its_new_terminal(herdr, monkeypatch, step):
     if step == "state":
