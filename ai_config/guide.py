@@ -872,6 +872,21 @@ it comes from the filename stem. A failed spawn closes the new pane and
 clears its ownership record. Have the lead verify the diff and checks
 before integrating the result.
 
+A helper is for one job. After it reports to its lead with `msg send` and then
+stays idle for ten minutes, acg closes its pane (an idle Antigravity holds about
+0.6 GB). Another message to it starts the wait over. `--keep` at spawn, or
+`{entrypoint} agents keep <pane>` later, leaves it open. A busy helper is never
+closed. One that holds a draft, went on working after its report, runs a Claude
+background shell, or whose working directory has uncommitted changes it did not
+start with stays open and its lead is told once per task; so is the lead of a
+helper that stopped without reporting (out of quota, say) or waits at a prompt.
+A Codex helper is only closed when its pane can be matched to the reporting
+thread. `{entrypoint} agents reopen` lists closed helpers and
+`agents reopen <id>` resumes one in a new pane that stays open (a Codex thread
+is unarchived first). Always recruit with `agents spawn`: acg never closes a pane
+it did not open, and only lists idle Codex and Antigravity ones in `agents tidy`. Helpers from before
+1.0.193 are not closed by themselves either.
+
 `{entrypoint} agents send <pane> <text>` types into an empty agent input
 box and updates the task label for helpers created by acg.
 `{entrypoint} agents remove-worktree <worktree> [--force]` removes a git worktree
@@ -1157,6 +1172,11 @@ with. A changed definition changes the command. An entry whose snapshot has
 changed because another tool was applied on its own refuses to run until
 its own tool is applied. A hook that fails, times out or is refused under
 an adapter is logged to `~/.local/state/acg/hook-errors.log`.
+Applying Claude alone also rewrites the shared hooks of a Codex or Antigravity
+that already has some, because they run scripts from Claude's skills; the
+changes are part of the list `apply` asks about. Antigravity's Remember hooks
+follow the plugin when its old version is deleted, and a hook of either tool that
+names a missing script is announced at session start.
 
 For each Codex home, acg verifies the source and definition of its projected
 shared hooks and uses the hash reported by Codex to record trust. This also

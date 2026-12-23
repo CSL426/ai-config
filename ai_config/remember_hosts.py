@@ -658,6 +658,21 @@ def install_agy() -> list[str]:
     return [f"Antigravity 的 hooks 加入 remember(腳本來自 {root.name})"]
 
 
+def refresh_agy() -> list[str]:
+    """Follow the Remember plugin to its current version once the one these hooks name is gone.
+
+    Claude Code updates the plugin by itself and deletes the old version;
+    Antigravity then stopped writing the journal without a word.
+    """
+    entry = _load_agy_hooks().get(AGY_KEY)
+    if not isinstance(entry, dict) or entry.get("enabled") is False:
+        return []
+    scripts = _agy_script_paths(entry)
+    if scripts is None or all(path.is_file() for path in scripts):
+        return []
+    return install_agy()
+
+
 def remove_agy() -> list[str]:
     data = _load_agy_hooks()
     if AGY_KEY not in data:

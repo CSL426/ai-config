@@ -7,7 +7,7 @@ import pane_fake
 import pytest
 
 from ai_config import agent_helpers as helpers
-from ai_config import messaging
+from ai_config import helper_watch, messaging
 from ai_config.commands.agents_helpers import run_agents_helper
 
 LEAD = "w1:p1"
@@ -68,6 +68,9 @@ def herdr(monkeypatch, tmp_path):
     monkeypatch.setattr(helpers, "state_dir", lambda: tmp_path / "state")
     monkeypatch.setattr(helpers.paths, "SCRIPT_DIR", tmp_path)
     monkeypatch.setattr(helpers, "exclusive_lock", lambda _: contextlib.nullcontext(True))
+    # 真的會開一支背景行程
+    monkeypatch.setattr(helper_watch, "ensure_running", lambda: None)
+    monkeypatch.setattr(helper_watch, "_changes", lambda cwd: "")
     monkeypatch.setattr(helpers, "choice", lambda xs: xs[0])
     monkeypatch.setattr(helpers.handoff, "load_all", list)
     monkeypatch.setattr(helpers.keepalive_runner, "codex_homes", list)

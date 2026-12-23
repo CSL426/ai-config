@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Protocol
 
-from .. import applied_state, apply_consent, herdr
+from .. import applied_state, apply_consent, herdr, shared_hooks
 from ..backup import create_backup
 from ..categories import validate_category
 from ..claude_synced import record_left_out
@@ -59,8 +59,9 @@ def apply_tools(
             prepare_instruction_blocks(stages, category=category)
             preflight_windows_links(tools, category=category)
             herdr_change = herdr.plan() if include_herdr else None
+            hooked = shared_hooks.with_followers(tools)
             shown = apply_consent.collect(
-                tools, stages, category=category, herdr_change=herdr_change,
+                tools, stages, category=category, herdr_change=herdr_change, hook_tools=hooked,
             )
             if not apply_consent.agree(shown, accept=accept):
                 return False
@@ -68,7 +69,7 @@ def apply_tools(
             with apply_lock():
                 herdr_change = herdr.plan() if include_herdr else None
                 current = apply_consent.collect(
-                    tools, stages, category=category, herdr_change=herdr_change,
+                    tools, stages, category=category, herdr_change=herdr_change, hook_tools=hooked,
                 )
                 if apply_consent.code(current) != apply_consent.code(shown):
                     raise RuntimeError("清單在等你回答時變了,什麼都沒有改;請再跑一次")
@@ -88,7 +89,7 @@ def apply_tools(
                         # 裝完 Claude 就記,後面別的工具失敗也不會漏記
                         record_left_out(claude.skills_left_out(stages["claude"]))
                 if category in ("all", "settings"):
-                    _project_shared_hooks(tools)
+                    _project_shared_hooks(hooked)
                 if herdr_change:
                     herdr.write_config(herdr_change)
                     herdr_ok = herdr.finish(herdr_change)
@@ -110,8 +111,6 @@ def apply_tools(
 
 def _project_shared_hooks(tools: list[str]) -> None:
     """Codex and Antigravity keep hooks outside what apply mirrors; Claude's ride in settings.json."""
-    from .. import shared_hooks
-
     for path in shared_hooks.project_tools(tools):
         log_success(f"shared hooks → {tilde(path)}")
 

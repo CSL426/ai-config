@@ -347,6 +347,35 @@ def _announce_failed_agent_restarts(value: dict) -> None:
     )
 
 
+def _announce_broken_hooks(value: dict) -> None:
+    """A hook whose script is gone fails without a word in Codex and Antigravity."""
+    if value.get("hook_event_name") != "SessionStart":
+        return
+    from . import remember_hosts, shared_hooks
+
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
+        remember_hosts.refresh_agy()
+    broken = shared_hooks.broken_hooks()
+    if not broken:
+        return
+    summary = ";".join(f"{tool}:{script}" for tool, script in broken[:3])
+    more = f" 等 {len(broken)} 個" if len(broken) > 3 else ""
+    print(
+        f"acg:有 hook 指到不存在的腳本,跑了也沒作用({summary}{more})。"
+        "請告訴使用者;共用 hook 執行 acg hooks sync 更新路徑,其他的要改設定或重裝那個外掛。"
+    )
+
+
+def _look_after_helpers(value: dict) -> None:
+    """A reboot or a killed process leaves one-shot helpers with nobody to close them."""
+    if value.get("hook_event_name") != "SessionStart" or not os.environ.get("HERDR_PANE_ID"):
+        return
+    from . import helper_watch, pane_driver
+
+    with contextlib.suppress(OSError, RuntimeError, ValueError, pane_driver.PaneError):
+        helper_watch.ensure_running()
+
+
 def _announce_missed_pickups(value: dict) -> None:
     """A pane cleared for a handoff but never picked up looks like a fresh, idle one."""
     if value.get("hook_event_name") != "SessionStart":
@@ -403,6 +432,8 @@ SESSION_NOTICES = (
     _announce_failed_autoupdate,
     _announce_failed_agent_restarts,
     _announce_missed_pickups,
+    _look_after_helpers,
+    _announce_broken_hooks,
     _announce_failed_repos,
     _announce_reset_credits,
 )

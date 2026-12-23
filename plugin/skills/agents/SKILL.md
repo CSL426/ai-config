@@ -1,7 +1,7 @@
 ---
 name: agents
 description: 管理本機 herdr 窗格裡的 Claude、Codex、Antigravity：列出版本與狀態、工具更新後安全重開舊版窗格、招小弟派工、封存拋棄式 Codex 對話，或在 Codex 額度用完時切換帳號
-argument-hint: '[list | restart <窗格> | restart --stale [--dry-run] | restart <窗格>... --handoff [--model <id>] [--effort <level>] [--dry-run] | reload-plugins [--dry-run] [--wait] | rc [status|enable|disable] | spawn | send | close | switch-account | prune-merged [--repo <dir>] [--yes] | tidy [--dry-run | --yes]]'
+argument-hint: '[list | restart <窗格> | restart --stale [--dry-run] | restart <窗格>... --handoff [--model <id>] [--effort <level>] [--dry-run] | reload-plugins [--dry-run] [--wait] | rc [status|enable|disable] | spawn | send | keep | close | reopen | switch-account | prune-merged [--repo <dir>] [--yes] | tidy [--dry-run | --yes]]'
 disable-model-invocation: true
 allowed-tools: Bash(acg agents list), Bash(ai-config agents list), Bash(acg agents rc status), Bash(ai-config agents rc status), Bash(acg agents tidy --dry-run), Bash(ai-config agents tidy --dry-run)
 ---
@@ -127,7 +127,12 @@ acg agents rc disable
 3. 沿用的小弟用 `acg msg send <窗格> "讀交辦檔 <路徑> 照做，做完用 acg msg send <老大窗格> 回報"`。直接在空白輸入框送字用
    `acg agents send <窗格> "<文字>"`。遇到 Codex 的 Hooks need review 請使用者審查，不要代按。
 4. 跟使用者說交給誰、交辦在哪、預計回來什麼，然後繼續別的事。不要輪詢；小弟會用 `acg msg send` 回報到你的窗格。
-5. 做完用 `acg agents close <窗格>` 關掉 acg 開的窗格（herdr 重開恢復後若 `terminal_id` 變動，會改用幫手專屬的 `helper-<hash>` 名稱確認擁有權；可驗證的 Codex thread 會一併封存），用
+5. 小弟預設是一次性的：用 `acg msg` 回報後再閒置 10 分鐘，窗格會自動關掉，不用你收。要追問就直接傳訊息，會重新計時；
+   會長期用的，開的時候加 `--keep`，或之後用 `acg agents keep <窗格>`。忙碌時不會關。有草稿、回報後又有新進度、Claude 還有
+   背景指令，或工作目錄多了沒提交的修改時也不關，會傳訊息告訴你一次；停下來卻沒回報（例如額度用完）也會，收到就決定要接手、改派還是關掉。
+   關掉的用 `acg agents reopen` 列出來，`acg agents reopen <id>` 接回。小弟一律用 `acg agents spawn` 開：自己切的窗格
+   acg 不會關，只會在 `acg agents tidy` 列出來提醒。
+6. 不想等就用 `acg agents close <窗格>` 立刻關掉 acg 開的窗格（herdr 重開恢復後若 `terminal_id` 變動，會改用幫手專屬的 `helper-<hash>` 名稱確認擁有權；可驗證的 Codex thread 會一併封存），用
    `acg agents remove-worktree <worktree>` 刪 worktree（它會先確認沒有窗格停在裡面；不要直接 `git worktree remove`）。
 
 批次清理已合併的 worktree 和本機分支時，先跑 `acg agents prune-merged` 預覽，可用 `--repo <dir>` 指定專案。

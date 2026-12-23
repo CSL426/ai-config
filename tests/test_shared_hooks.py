@@ -1,5 +1,6 @@
 """Hooks written once in Claude Code's format, projected into Codex and Antigravity."""
 
+import contextlib
 import io
 import json
 import shlex
@@ -1135,3 +1136,69 @@ def test_hooks_sync_takes_no_other_arguments() -> None:
     from ai_config.commands.hooks import run_hooks
 
     assert run_hooks(["sync", "--everything"]) == 1
+
+
+# ─── hooks left pointing at a script that moved ───────────────
+
+
+@pytest.fixture
+def home(world: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("HOME", str(world))
+    monkeypatch.setenv("USERPROFILE", str(world))
+    return world
+
+
+def test_applying_claude_brings_the_tools_that_share_its_hooks(home: Path) -> None:
+    """2026-12-21: a renamed skill moved the script, and Codex kept calling the old path (127)."""
+    assert shared_hooks.with_followers(["claude"]) == ["claude"]      # 沒有投影過的不多事
+    shared_hooks.write_definition(PUSH)
+    shared_hooks.project_tools(["codex"])
+    assert shared_hooks.with_followers(["claude"]) == ["claude", "codex"]
+    shared_hooks.project_tools(["agy"])
+    assert shared_hooks.with_followers(["claude"]) == ["claude", "codex", "agy"]
+    assert shared_hooks.with_followers(["claude", "codex"]) == ["claude", "codex", "agy"]
+    assert shared_hooks.with_followers(["codex"]) == ["codex"]
+    (home / ".codex" / "hooks.json").write_text("{broken", encoding="utf-8")
+    assert "agy" in shared_hooks.with_followers(["claude"])
+
+
+def test_what_follows_is_on_the_list_the_user_agrees_to(home: Path) -> None:
+    from ai_config import apply_consent
+
+    shared_hooks.write_definition(PUSH)
+    shared_hooks.project_tools(["codex"])
+    moved = shared_hooks.SharedHook("after-push", "PostToolUse", 'bash "$HOME/new/x.sh"', matcher="Bash", timeout=5)
+    shared_hooks.write_definition(moved)
+    alone = apply_consent.collect([], {}, category="all")
+    followed = apply_consent.collect([], {}, category="all", hook_tools=shared_hooks.with_followers(["claude"]))
+    assert alone == []
+    assert any("new/x.sh" in str(item) for item in followed)
+
+
+def test_a_hook_whose_script_is_gone_is_named(home: Path) -> None:
+    from ai_config import memory_hooks
+
+    shared_hooks.write_definition(PUSH)
+    shared_hooks.project_tools(["codex", "agy"])
+    tools = {tool for tool, _ in shared_hooks.broken_hooks()}
+    assert tools == {"Codex (.codex)", "Codex (.codex-work)", "Antigravity"}
+    (home / "x.sh").write_text("", encoding="utf-8")
+    assert shared_hooks.broken_hooks() == []
+    (home / "x.sh").unlink()
+
+    def announced(event: str) -> str:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            memory_hooks._announce_broken_hooks({"hook_event_name": event})
+        return out.getvalue()
+
+    assert "x.sh" in announced("SessionStart")
+    assert "acg hooks sync" in announced("SessionStart")
+    assert announced("UserPromptSubmit") == ""
+
+
+@pytest.mark.parametrize("command", [
+    "echo done", "bash -c 'exit 0'", 'bash "$UNKNOWN_DIR/x.sh"', "node relative/x.js", "", None, 3,
+])
+def test_only_plain_absolute_script_paths_are_judged(home: Path, command: object) -> None:
+    assert shared_hooks._missing_script(command) == ""

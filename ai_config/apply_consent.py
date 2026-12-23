@@ -592,15 +592,18 @@ def _herdr_items(change: "herdr.Apply | None") -> list[Item]:
 
 def collect(
     tools: list[str], stages: "dict[str, Path]", *, category: str,
-    herdr_change: "herdr.Apply | None" = None,
+    herdr_change: "herdr.Apply | None" = None, hook_tools: "list[str] | None" = None,
 ) -> list[Item]:
-    """Everything this apply would add or change that can run. Reads only."""
+    """Everything this apply would add or change that can run. Reads only.
+
+    `hook_tools` are the tools whose shared hooks are rewritten, when more than `tools`.
+    """
     found: list[Item] = []
     for tool in tools:
         found += _file_items(tool, stages[tool])
         found += _document_items(tool, stages[tool])
     if includes(category, "settings"):
-        found += shared_hook_items(tools)
+        found += shared_hook_items(tools if hook_tools is None else hook_tools)
     found += _herdr_items(herdr_change)
     return list(dict.fromkeys(found))
 

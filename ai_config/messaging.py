@@ -1273,12 +1273,39 @@ def send(
     target: str, text: str, wait: float = 0.0, sender: str = "",
 ) -> "tuple[Peer, str]":
     """Deliver, and when asked, wait for the reply; returns (peer, reply)."""
+    from . import helper_watch
+
     if not text.strip():
         raise MessagingError("訊息不能是空的")
     peer = resolve(target)
     if peer.unreachable:
         raise MessagingError(f"{peer.label} 收不到訊息:{peer.unreachable}")
     sender = sender.strip() or sender_name()
+    here, there = ("", "") if peer.machine else (_own_pane(), peer.id if peer.via == "herdr" else peer.pane)
+    # 帶 --wait 是在問問題,不是交結果
+    reporting = bool(here and there) and wait <= 0
+    if reporting and (note := helper_watch.footer(here, there)):
+        text = f"{text}\n\n{note}"
+    # 先記下「又派了工作」再送:送出到記錄之間,小弟可能剛好被當成做完而關掉
+    helper_watch.note_asked(there)
+    delivered = _deliver(peer, target, text, wait, sender)
+    if reporting:
+        helper_watch.note_reported(here, there)
+    elif there and delivered[1]:
+        helper_watch.note_answered(there)
+    return delivered
+
+
+def _own_pane() -> str:
+    from . import pane_driver
+
+    try:
+        return pane_driver.self_pane()
+    except (OSError, pane_driver.PaneError):
+        return ""
+
+
+def _deliver(peer: Peer, target: str, text: str, wait: float, sender: str) -> "tuple[Peer, str]":
     if peer.via != "herdr" and peer.pane and _through_pane(peer, target, wait):
         peer = replace(peer, id=peer.pane, via="herdr", account="herdr")
     if peer.via == "herdr":
