@@ -14,8 +14,9 @@ USAGE = (
     "       {entry} agents reload-plugins [--dry-run] [--wait]\n"
     "       {entry} agents rc [status|enable|disable]\n"
     "       {entry} agents spawn <claude|codex|agy> [--name <任務>] [--cwd <目錄>]"
-    " [--brief <檔> | --prompt <文字>]\n"
-    "       {entry} agents send <窗格> <文字> | close <窗格> | switch-account <窗格>\n"
+    " [--brief <檔> | --prompt <文字>] [--keep]\n"
+    "       {entry} agents send <窗格> <文字> | keep <窗格> | close <窗格> | reopen [<對話 id>]"
+    " | switch-account <窗格>\n"
     "       {entry} agents tidy [--dry-run | --yes] [--older-than-hours N]\n"
     "       {entry} agents prune-merged [--repo <dir>] [--yes]\n"
     "       {entry} agents remove-worktree <worktree> [--force]"
@@ -235,6 +236,20 @@ def _run_prune_merged(args: list[str]) -> int:
         return 1
 
 
+def _list_strangers() -> None:
+    from .. import helper_watch, pane_driver
+
+    try:
+        lines = helper_watch.strangers()
+    except (OSError, ValueError, pane_driver.PaneError):
+        return
+    if lines:
+        log_info(
+            "閒置、但不是用 acg agents spawn 開的窗格,acg 不會關;確定不用了就 herdr pane close <窗格>:\n  "
+            + "\n  ".join(lines)
+        )
+
+
 def _run_tidy(args: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog=f"{ENTRYPOINT} agents tidy",
@@ -250,6 +265,8 @@ def _run_tidy(args: list[str]) -> int:
     if options.older_than_hours is not None and options.older_than_hours < 1:
         log_error("--older-than-hours 必須是正整數")
         return 1
+    if not options.json_output:
+        _list_strangers()
     try:
         return codex_archive.tidy(
             dry_run=options.dry_run or not forced(),

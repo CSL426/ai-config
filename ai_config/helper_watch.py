@@ -1,0 +1,568 @@
+"""Close one-shot helpers once their work is in, and remember how to get them back.
+
+A helper spawned for one job keeps its agent and MCP servers in memory until
+someone closes it (about 0.6 GB for an idle Antigravity). One background
+process per herdr looks after all of them and ends with the last one: a
+helper that reported to its lead and then stayed idle is closed; one that
+stopped without reporting, or has something worth keeping, is only pointed
+out to its lead, once per task.
+
+What a helper was asked and what it reported are separate stamp files next
+to its ownership record, so the processes writing them never rewrite each
+other's.
+"""
+
+import contextlib
+import hashlib
+import json
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+
+from . import agent_helpers as helpers
+from . import pane_agents, pane_driver
+from .locking import exclusive_lock
+from .memory_paths import _write_text_atomic, assert_plain_path
+from .subproc import UTF8, background, no_window
+
+COMMAND = "__helpers-watch"
+CLOSE_AFTER = 600.0
+# 停下來卻沒回報,多等一會兒再問:它可能只是兩輪之間的空檔
+ASK_AFTER = 300.0
+BLOCKED_AFTER = 60.0
+POLL_SECONDS = 30.0
+# herdr 這麼久沒回應就收工;一支也不跑超過半天,更新後才會換成新版
+GIVE_UP_AFTER = 1800.0
+LIFETIME = 12 * 3600.0
+CLOSED_KEPT = 30
+_AGY_QUOTA = re.compile(r"individual quota reached|RESOURCE_EXHAUSTED", re.IGNORECASE)
+_UNREADABLE = "?"
+_MOVED_ON = "回報之後又有新的進度"
+# 記錄回報是附帶的:出錯不能讓訊息送不出去
+_HARMLESS = (OSError, RuntimeError, ValueError, pane_driver.PaneError)
+
+
+# ─── what is on record ────────────────────────────────────────
+
+
+def _socket_key() -> str:
+    socket = pane_driver.socket()
+    return os.path.normcase(os.path.abspath(socket)) if socket else ""
+
+
+def new_record(pane: str, lead: dict, kind: str, cwd: Path, title: str, *, keep: bool) -> dict:
+    """The fields a helper's ownership record needs to be looked after; `lead` is the lead's pane."""
+    return {
+        "pane": pane, "lead": helpers._field(lead, "pane_id"),
+        "lead_terminal": str(lead.get("terminal_id") or ""), "lead_name": helpers._pane_agent_name(lead),
+        "kind": kind, "cwd": str(cwd), "title": title, "keep": keep,
+        "socket": _socket_key(), "changes": _changes(cwd),
+    }
+
+
+def _load(path: Path) -> dict:
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def _one_shot(record: dict) -> bool:
+    """Records from before 1.0.193 name no lead: nobody was told those would close."""
+    return record.get("keep") is False and all(
+        isinstance(record.get(field), str)
+        for field in ("terminal_id", "pane", "lead", "lead_terminal", "kind", "cwd", "socket")
+    )
+
+
+def _watched(socket: str) -> dict[Path, dict]:
+    return {
+        path: record for path in (helpers.state_dir() / "agent-helpers").glob("*.json")
+        if _one_shot(record := _load(path)) and record["socket"] == socket
+    }
+
+
+def _stamp(path: Path, what: str) -> dict:
+    stamp = _load(path.with_suffix(f".{what}"))
+    return stamp if isinstance(stamp.get("order"), int) else {"order": 0}
+
+
+def _mark(path: Path, what: str, **details: object) -> None:
+    # 先後用遞增的編號記,不用時鐘:時間可能往回調,休眠醒來也會往前跳
+    order = max(_stamp(path, kind)["order"] for kind in ("asked", "reported")) + 1
+    _write_text_atomic(path.with_suffix(f".{what}"), json.dumps({"order": order, **details}) + "\n")
+
+
+def forget(path: Path) -> None:
+    """Drop a helper's record and stamps."""
+    for stamp in path.parent.glob(f"{path.stem}.*"):
+        stamp.unlink(missing_ok=True)
+
+
+def _helper(pane: str) -> "tuple[Path, dict]":
+    """This pane's record if it still is the one-shot helper the record is about."""
+    path = helpers._state_path(pane)
+    record = _load(path)
+    if not _one_shot(record) or not helpers._owner(helpers._pane(pane))[1]:
+        return path, {}
+    return path, record
+
+
+# ─── messages between a lead and its helpers ──────────────────
+
+
+def _any_helpers() -> bool:
+    return any((helpers.state_dir() / "agent-helpers").glob("*.json"))
+
+
+def _reporting(sender: str, target: str) -> "tuple[Path, dict, bool]":
+    """(record path, record, sure) of the helper that is writing to its lead; an empty record if none.
+
+    Codex runs its tools under a shared daemon, so its pane is a guess unless
+    the rollout that pane has open is the thread that is asking.
+    """
+    if not sender or not target:
+        return Path(), {}, False
+    path, record = _helper(sender)
+    if not record or record["lead"] != target:
+        return path, {}, False
+    thread = pane_agents.codex_env_session()
+    if not thread:
+        return path, record, True
+    pid = pane_agents.pane_pid(sender, pane_agents.CODEX)
+    found = helpers.codex_archive.pane_rollout(pid, helpers._pane(sender).get("cwd"), "") if pid else None
+    return path, record, bool(found) and found[0].thread == thread.lower()
+
+
+def footer(sender: str, target: str) -> str:
+    """What a one-shot helper's report should tell its lead about the helper itself."""
+    if not _any_helpers():
+        return ""
+    with contextlib.suppress(*_HARMLESS):
+        _, record, sure = _reporting(sender, target)
+        if record and sure:
+            return (
+                f"(一次性小弟 {sender}:回報後閒置 {int(CLOSE_AFTER // 60)} 分鐘會自動關閉。"
+                f"要追問就直接回覆;要留著:acg agents keep {sender})"
+            )
+    return ""
+
+
+def note_asked(target: str) -> None:
+    """Something is about to be sent to this pane: if it is a helper, its last report is no longer the last word."""
+    if target and _any_helpers():
+        with contextlib.suppress(*_HARMLESS):
+            path, record = _helper(target)
+            if record:
+                _mark(path, "asked")
+
+
+def note_reported(sender: str, target: str) -> None:
+    """A helper's message reached its lead."""
+    if _any_helpers():
+        with contextlib.suppress(*_HARMLESS):
+            path, record, sure = _reporting(sender, target)
+            if record:
+                _mark(path, "reported", seq=_seq(pane_driver.agent(sender)) if sure else None)
+
+
+def note_answered(target: str) -> None:
+    """Somebody waited for this helper's answer and got it, which is as good as a report."""
+    if target and _any_helpers():
+        with contextlib.suppress(*_HARMLESS):
+            path, record = _helper(target)
+            if record:
+                _mark(path, "reported", seq=_seq(pane_driver.agent(target)))
+
+
+def _seq(agent: "dict | None") -> "int | None":
+    """The number of this agent's last status change, from a count all of herdr shares."""
+    value = (agent or {}).get("state_change_seq")
+    return value if type(value) is int else None
+
+
+# ─── looking after them ───────────────────────────────────────
+
+
+def _lock_name(socket: str) -> str:
+    return f".ai-config-helpers-{hashlib.sha256(socket.encode()).hexdigest()[:12]}.lock"
+
+
+def ensure_running() -> None:
+    """Start the background process when there are helpers to look after and it is not there."""
+    if not _any_helpers():
+        return
+    socket = _socket_key()
+    if not socket or not _watched(socket):
+        return
+    with exclusive_lock(_lock_name(socket)) as free:
+        pass
+    if free:
+        _start(socket)
+
+
+def _start(socket: str) -> None:
+    """The installed acg, not this one: after an update this process may run a version that is gone."""
+    from .paths import scheduled_command
+
+    subprocess.Popen(
+        [*scheduled_command(), COMMAND], cwd=os.path.expanduser("~"),
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        env={**os.environ, "HERDR_SOCKET_PATH": socket, "PYINSTALLER_RESET_ENVIRONMENT": "1"}, **background(),
+    )
+
+
+def run_detached(_args: list[str]) -> int:
+    socket = _socket_key()
+    if not socket:
+        return 0
+    started = answered = time.monotonic()
+    seen: dict[tuple, dict] = {}
+    refused = 0
+    while _watched(socket):
+        with exclusive_lock(_lock_name(socket)) as acquired:
+            if not acquired:
+                # 可能只是別的 acg 正在探這把鎖,不是真的有一支在跑
+                refused += 1
+                if refused > 3:
+                    return 0
+                time.sleep(1)
+                continue
+            while records := _watched(socket):
+                now = time.monotonic()
+                if _round(records, seen):
+                    answered = now
+                elif now - answered > GIVE_UP_AFTER:
+                    return 0   # herdr 關了:下次在 herdr 裡開 session 會再啟動
+                if now - started > LIFETIME:
+                    break
+                time.sleep(POLL_SECONDS)
+        if time.monotonic() - started > LIFETIME:
+            # 換成現在裝的那一版接手;Windows 也才刪得掉舊版目錄
+            _start(socket)
+            return 0
+        # 放開鎖的瞬間可能剛好有新的小弟登記,而它看到鎖還在就沒有另開一支:回頭再看一次
+    return 0
+
+
+def _round(records: dict[Path, dict], seen: dict[tuple, dict]) -> bool:
+    """Look at every helper once; False when herdr did not answer."""
+    try:
+        panes = {pane.get("pane_id"): pane for pane in helpers._panes()}
+    except pane_driver.PaneError:
+        return False
+    for path, record in records.items():
+        mine = seen.setdefault((path, record["terminal_id"]), {})
+        current = panes.get(record["pane"])
+        if current is None:
+            forget(path)
+            continue
+        try:
+            _look(path, record, current, mine)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, pane_driver.PaneError) as exc:
+            from .shared_hooks import _log
+
+            if mine.get("error") != str(exc):
+                mine["error"] = str(exc)
+                _log(COMMAND, f"窗格 {record['pane']}:{exc}")
+    return True
+
+
+def _look(path: Path, record: dict, current: dict, mine: dict) -> None:
+    pane, now = record["pane"], time.monotonic()
+    if not helpers._owner(current)[1]:
+        # 編號給了別的窗格就不再是它。herdr 剛重開時名稱會晚一點才恢復,先等一段時間
+        if now - mine.setdefault("stranger", now) >= CLOSE_AFTER:
+            forget(path)
+        return
+    mine.pop("stranger", None)
+    agent = pane_driver.agent(pane)
+    status = str(agent.get("agent_status") or "") if agent else "gone"
+    seq = _seq(agent)
+    if status == "working" or mine.get("seq") != seq:
+        mine.update(seq=seq, quiet=now)
+    asked, reported = _stamp(path, "asked")["order"], _stamp(path, "reported")
+    done = reported["order"] > asked
+    unsettled = _settle(path, reported, status, seq) if done and agent else ""
+    if status == "working":
+        return
+    quiet = now - mine.setdefault("quiet", now)
+    if status == "gone":
+        # 只剩 shell,不佔多少記憶體,使用者可能正在裡面做別的事:不關,也不用再看
+        if quiet >= ASK_AFTER:
+            if not done:
+                _tell(path, record, "gone", asked, "裡面的 agent 已經結束,沒有回報")
+            _set_keep(path)
+        return
+    if status == "blocked":
+        if quiet >= BLOCKED_AFTER:
+            _tell(path, record, "blocked", asked, "停在確認或問題畫面,要到那格處理")
+        return
+    if not done:
+        if quiet >= ASK_AFTER:
+            _tell(path, record, "stopped", asked, _why_stopped(pane))
+        return
+    if quiet < CLOSE_AFTER:
+        return
+    if reason := unsettled or _worth_keeping(pane, record):
+        _tell(path, record, "kept", asked, f"已經回報,但{reason},所以沒有自動關閉")
+        # 草稿剛清掉、剛提交完不能馬上關:重新算一段,這段時間也不去重畫或跑 git
+        mine["quiet"] = now
+        return
+    helpers.close(pane, unless=lambda: _changed_since(path, record, reported) or _worth_keeping(pane, record))
+
+
+def _settle(path: Path, reported: dict, status: str, seq: "int | None") -> str:
+    """Why the report is not the last thing this helper did; '' while it still is.
+
+    herdr gives every status change the next number of one shared count. The
+    turn that reported keeps its number until it ends, and the pane then keeps
+    the number it ended with. Any other change is a new turn, whoever started
+    it, except done becoming idle, which only means somebody looked. Kept on
+    disk: a restarted watcher must not forget a turn it saw.
+    """
+    if type(reported.get("seq")) is not int or seq is None:
+        return "確認不了回報之後有沒有新的進度"
+    settled = _stamp(path, "settled")
+    if settled.get("task") != reported["order"]:
+        settled = {}
+    if settled.get("moved"):
+        return _MOVED_ON
+    now = {"task": reported["order"], "seq": seq, "status": status}
+    if status == "working":
+        moved = bool(settled) or seq != reported["seq"]
+    else:
+        moved = bool(settled) and seq != settled["seq"] and (settled["status"], status) != ("done", "idle")
+        if not moved and (settled.get("seq"), settled.get("status")) != (seq, status):
+            _mark(path, "settled", **now)
+    if moved:
+        _mark(path, "settled", **now, moved=True)
+        return _MOVED_ON
+    return ""
+
+
+def _why_stopped(pane: str) -> str:
+    shown = helpers._screen(pane, recent=True)[-4000:]
+    if helpers._QUOTA_MESSAGE.search(shown) or _AGY_QUOTA.search(shown):
+        return "額度用完停住了,沒有回報;由你決定改派別人、等額度恢復,或關掉"
+    return "停下來了,但沒有用 acg msg 回報;請到那格看結果,或請它回報"
+
+
+def _changed_since(path: Path, record: dict, reported: dict) -> str:
+    """Asked again, reported again or told to stay while the close was being decided."""
+    if _load(path) != record:
+        return "已改成保留"
+    if _stamp(path, "reported") != reported or _stamp(path, "asked")["order"] > reported["order"]:
+        return "剛收到新的訊息"
+    agent = pane_driver.agent(record["pane"])
+    return _settle(path, reported, str((agent or {}).get("agent_status") or ""), _seq(agent))
+
+
+def _worth_keeping(pane: str, record: dict) -> str:
+    agent = pane_driver.agent(pane)
+    if agent is None or agent.get("agent") != record["kind"]:
+        return "裡面已經不是原本的 agent"
+    if agent.get("agent_status") not in pane_driver.STOPPED:
+        return "它又開始忙了"
+    if blocked := pane_driver.box_problem(*pane_driver.read_box(pane, record["kind"])):
+        return blocked
+    if record["kind"] == "claude" and pane_driver.background_shells_shown(pane):
+        return "還有背景指令在跑"
+    changes = _changes(Path(record["cwd"]))
+    if changes == _UNREADABLE:
+        return "讀不到工作目錄的 git 狀態"
+    if changes and changes != record.get("changes"):
+        return "工作目錄有還沒提交的修改"
+    return ""
+
+
+def _changes(cwd: Path) -> str:
+    """A fingerprint of the uncommitted changes below `cwd`; '' for none or no git repository."""
+    if not cwd.is_dir():
+        return ""
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(cwd), "status", "--porcelain=v1", "-z"], capture_output=True, text=True, **UTF8,
+            stdin=subprocess.DEVNULL, timeout=20, check=False, creationflags=no_window(),
+            # 只是看一眼:不要為了更新索引去搶別人正在用的鎖
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+        )
+    except (OSError, subprocess.SubprocessError):
+        return _UNREADABLE
+    if done.returncode != 0:
+        return "" if "not a git repository" in done.stderr else _UNREADABLE
+    return hashlib.sha256(done.stdout.encode("utf-8", "surrogateescape")).hexdigest() if done.stdout else ""
+
+
+def _lead(record: dict) -> "dict | None":
+    """The agent that recruited this helper, if it is still the one in that pane."""
+    try:
+        pane = helpers._pane(record["lead"])
+    except pane_driver.HerdrUnavailable:
+        raise
+    except pane_driver.PaneError:
+        return None
+    name = record.get("lead_name")
+    if pane.get("terminal_id") != record["lead_terminal"] and not (name and helpers._pane_agent_name(pane) == name):
+        return None
+    return pane_driver.agent(record["lead"])
+
+
+def _tell(path: Path, record: dict, what: str, asked: int, message: str) -> None:
+    """Tell the lead once per task; a lead that cannot take a message now is tried again."""
+    told = _stamp(path, f"told-{what}")
+    if told["order"] and told.get("task") == asked:
+        return
+    from . import messaging
+
+    lead = _lead(record)
+    if lead is None:
+        return
+    pane = record["pane"]
+    with contextlib.suppress(messaging.MessagingError):
+        messaging.send_herdr_notice(
+            record["lead"], str(lead.get("agent") or ""),
+            f"小弟 {pane}（{record.get('title') or record['kind']}）{message}。"
+            f"看完可以用 acg agents close {pane} 關掉,之後要接回來用 acg agents reopen。",
+            allow_working=True,
+        )
+        _mark(path, f"told-{what}", task=asked)
+
+
+def strangers() -> list[str]:
+    """Idle Codex and Antigravity panes acg did not open: never closed by it, only pointed out."""
+    lines = []
+    for pane in helpers._panes():
+        idle = pane.get("agent") in ("codex", "agy") and pane.get("agent_status") in pane_driver.STOPPED
+        if idle and not helpers._owner(pane)[1]:
+            label = pane.get("label") or pane.get("agent")
+            lines.append(f"{pane.get('pane_id')}  {label}  {pane.get('cwd') or ''}")
+    return lines
+
+
+# ─── keeping and getting back ─────────────────────────────────
+
+
+def _set_keep(path: Path) -> None:
+    if record := _load(path):
+        _write_text_atomic(path, json.dumps({**record, "keep": True}) + "\n")
+
+
+def keep(pane: str) -> str:
+    """Never close this helper on its own."""
+    # 跟自動關閉搶同一把鎖:說了會留著就一定留著
+    with pane_driver.pane_lock(pane):
+        path, owner = helpers._owner(helpers._pane(pane))
+        if not owner:
+            raise helpers.HelperError(f"窗格 {pane} 不是 acg 建立的幫手窗格,本來就不會自動關閉")
+        _set_keep(path)
+    return f"{pane} 會留著,做完不會自動關閉;要關用 acg agents close {pane}"
+
+
+def _closed_path() -> Path:
+    return helpers.state_dir() / "agent-helpers-closed.json"
+
+
+def _closed() -> list[dict]:
+    assert_plain_path(_closed_path(), directory=False)
+    try:
+        rows = json.loads(_closed_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [
+        row for row in rows if isinstance(row, dict)
+        and all(isinstance(row.get(field), str) and row[field] for field in ("kind", "session", "cwd"))
+    ] if isinstance(rows, list) else []
+
+
+def describe(current: dict, owner: dict, pid: "int | None", rollout: "tuple | None") -> dict:
+    """What reopening this pane's conversation takes; {} when it cannot be named for sure. Read before closing.
+
+    For Codex only the rollout its process has open counts: herdr's id can be another pane's.
+    """
+    kind = pane_agents.get_kind(str(current.get("agent") or ""))
+    row = {"label": str(current.get("label") or "")}
+    if kind is not None and kind == pane_agents.CODEX:
+        if rollout is None:
+            return {}
+        found, env = rollout
+        return {
+            **row, "kind": "codex", "session": found.thread, "cwd": str(found.cwd),
+            "env": {**env, "CODEX_HOME": str(found.home)},
+        }
+    agent = pane_driver.agent(helpers._field(current, "pane_id"))
+    session = pane_driver.current_session(current["pane_id"], agent, kind, pid) if agent and kind else ""
+    cwd = str(owner.get("cwd") or current.get("cwd") or "")
+    return {**row, "kind": kind.name, "session": session, "cwd": cwd, "env": {}} if kind and session and cwd else {}
+
+
+def remember(row: dict) -> None:
+    """Keep a closed helper's conversation on the list `reopen` offers."""
+    for _ in range(50):
+        with exclusive_lock(".ai-config-helpers-closed.lock") as acquired:
+            if acquired:
+                rows = [old for old in _closed() if old["session"] != row["session"]]
+                _closed_path().parent.mkdir(parents=True, exist_ok=True)
+                kept = [{**row, "closed": time.time()}, *rows][:CLOSED_KEPT]
+                _write_text_atomic(_closed_path(), json.dumps(kept, ensure_ascii=False, indent=2) + "\n")
+                return
+        time.sleep(0.1)
+    raise helpers.HelperError(f"記不下關掉的對話 {row['session']}:另一個 acg 正在寫")
+
+
+def reopen(session: str = "") -> str:
+    """List closed helpers, or bring one conversation back in a new pane that stays."""
+    rows = _closed()
+    if not session:
+        if not rows:
+            return "沒有關掉過的小弟"
+        return "\n".join(["關掉的小弟(新的在前),用 acg agents reopen <id 開頭> 接回:", *(
+            f"  {row['session']}  {time.strftime('%m-%d %H:%M', time.localtime(row.get('closed') or 0))}"
+            f"  {row.get('label') or row['kind']}  {row['cwd']}"
+            for row in rows
+        )])
+    matching = [row for row in rows if row["session"].startswith(session)]
+    if len(matching) != 1:
+        raise helpers.HelperError(f"{'找不到' if not matching else '有好幾個'}以 {session} 開頭的對話")
+    row = matching[0]
+    cwd = Path(row["cwd"])
+    if not cwd.is_dir():
+        raise helpers.HelperError(f"原本的工作目錄已經不在:{cwd}")
+    kind = pane_agents.get_kind(row["kind"])
+    if kind is None:
+        raise helpers.HelperError(f"不認得 {row['kind']}")
+    saved = row.get("env")
+    env = {
+        key: saved[key] for key in ("CODEX_HOME", "CODEX_SQLITE_HOME") if isinstance(saved.get(key), str)
+    } if isinstance(saved, dict) else {}
+    from .agents_restart import _resume_command
+
+    # 會改到 Codex 狀態的解封放最後:id 不對、不在 herdr 裡都要先被擋下
+    pane = helpers.open_pane(
+        kind.name, cwd, str(row.get("label") or f"接回的 {kind.name}"),
+        _resume_command(kind, row["session"], env, ""),
+        before=(lambda: _unarchive(row["session"], env)) if kind == pane_agents.CODEX else None,
+    )
+    return f"已在 {pane} 接回 {row.get('label') or row['session']};它會留著,要關用 acg agents close {pane}"
+
+
+def _unarchive(session: str, env: dict) -> None:
+    """Closing a Codex helper archives its thread, and an archived one cannot be resumed."""
+    from .claude_plugin import codex_binary
+
+    binary = codex_binary()
+    if binary is None:
+        raise helpers.HelperError("找不到 Codex 執行檔")
+    # 沒封存過的會失敗,那正好不用做;真的接不回來,窗格裡看得到 Codex 的說明
+    inherited = {
+        key: value for key, value in os.environ.items()
+        if key not in ("CODEX_HOME", "CODEX_SQLITE_HOME", "CODEX_EXEC_SERVER_URL")
+    }
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(
+            [os.path.abspath(binary), "--no-daemon", "unarchive", session], env={**inherited, **env},
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False, creationflags=no_window(),
+        )

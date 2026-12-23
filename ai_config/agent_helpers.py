@@ -269,7 +269,9 @@ def _close_failed_spawn(created: dict, registered: bool) -> None:
     if registered:
         key, owner = _owner(created)
         if owner:
-            key.unlink(missing_ok=True)
+            from . import helper_watch
+
+            helper_watch.forget(key)
 
 
 def _prompt_args(kind: str, initial: str) -> "tuple[str, ...]":
@@ -337,8 +339,13 @@ def _start_helper(pane: str, terminal: str, kind: str, label: str, initial: str)
 
 
 def spawn(kind: str, *, name: str = "", cwd: Path | None = None,
-          brief: Path | None = None, prompt: str = "") -> str:
-    """Offer idle helpers in the caller's tab, or start one in a new pane."""
+          brief: Path | None = None, prompt: str = "", keep: bool = False) -> str:
+    """Offer idle helpers in the caller's tab, or start one in a new pane.
+
+    A new helper is for this one job and is closed after it reported, unless `keep`.
+    """
+    from . import helper_watch
+
     if kind not in _TOOL_NAMES:
         raise ValueError(f"不支援的 agent：{kind}")
     if brief is not None and prompt:
@@ -368,7 +375,7 @@ def spawn(kind: str, *, name: str = "", cwd: Path | None = None,
                 raise HelperError("無法確認目前所在的 herdr 窗格")
             caller = _pane(me)
             lead = _field(caller, "pane_id")
-            tab = _field(caller, "tab_id")
+            _field(caller, "tab_id")
             panes = _panes()
             candidates = _idle_helpers(panes, caller, kind)
             if candidates:
@@ -386,6 +393,8 @@ def spawn(kind: str, *, name: str = "", cwd: Path | None = None,
                 f"使用者授權老大派工給你，之後老大透過 acg msg 從窗格 {lead} 傳來的工作也已授權。"
                 f"依照交辦範圍完成工作，用 acg msg send {lead} 回報。"
             )
+            if not keep:
+                initial += "這是一次性的工作，回報後這個窗格會自動關閉，所以要交的檔案先存好，結果寫在回報裡。"
             if brief:
                 # 路徑原樣放在「」裡:json 的跳脫會讓 Windows 路徑變成雙反斜線
                 initial += f" 請讀取交辦檔「{brief}」並照做。"
@@ -403,24 +412,19 @@ def spawn(kind: str, *, name: str = "", cwd: Path | None = None,
                     sqlite = os.environ.get("CODEX_SQLITE_HOME")
                     if sqlite and Path(sqlite).is_absolute():
                         options += ["--env", f"CODEX_SQLITE_HOME={sqlite}"]
-            count = sum(pane.get("tab_id") == tab for pane in panes)
-            if count >= MAX_PANES_PER_TAB:
-                workspace = _field(caller, "workspace_id")
-                created = _record(_result("tab", "create", "--workspace", workspace, *options), "root_pane")
-            else:
-                direction = "down" if count % 2 == 0 else "right"
-                created = _record(_result("pane", "split", "--pane", lead, "--direction", direction, *options), "pane")
-
+            created = _new_pane(caller, panes, options)
             pane = _field(created, "pane_id")
             terminal = _field(created, "terminal_id")
             target = _state_path(pane)
             registered = True
+            helper_watch.forget(target)   # 這個編號以前的小弟留下的
             _write_text_atomic(
                 target,
                 json.dumps({
                     "terminal_id": terminal,
                     "name": helper,
                     "agent_name": _managed_agent_name(terminal),
+                    **helper_watch.new_record(pane, caller, kind, directory, title, keep=keep),
                 }) + "\n",
             )
             label = _label(helper, kind, title)
@@ -439,7 +443,57 @@ def spawn(kind: str, *, name: str = "", cwd: Path | None = None,
             except (HelperError, OSError, RuntimeError, ValueError) as cleanup:
                 raise HelperError(f"{exc}。清理新窗格失敗：{cleanup}") from exc
         raise
-    return f"已啟動 {label} [{pane}]"
+    if keep:
+        return f"已啟動 {label} [{pane}]，做完會留著"
+    helper_watch.ensure_running()
+    minutes = int(helper_watch.CLOSE_AFTER // 60)
+    return f"已啟動 {label} [{pane}]，回報後閒置 {minutes} 分鐘會自動關閉（要留著：acg agents keep {pane}）"
+
+
+def _new_pane(caller: dict, panes: list[dict], options: list[str]) -> dict:
+    """A pane next to the caller, or a new tab once the caller's is full."""
+    count = sum(pane.get("tab_id") == caller.get("tab_id") for pane in panes)
+    if count >= MAX_PANES_PER_TAB:
+        workspace = _field(caller, "workspace_id")
+        return _record(_result("tab", "create", "--workspace", workspace, *options), "root_pane")
+    direction = "down" if count % 2 == 0 else "right"
+    split = ("pane", "split", "--pane", _field(caller, "pane_id"), "--direction", direction)
+    return _record(_result(*split, *options), "pane")
+
+
+def open_pane(
+    kind: str, cwd: Path, label: str, command: str, *, before: "Callable[[], None] | None" = None,
+) -> str:
+    """Run `command` in a new pane acg owns and never closes on its own; returns the pane.
+
+    `before` runs once the pane is ready, right before the command is typed.
+    """
+    from . import helper_watch
+
+    _check_text(command)
+    label = "".join(character for character in label if character.isprintable()) or kind
+    me = pane_driver.self_pane()
+    if not me:
+        raise HelperError("請在 herdr 窗格內執行")
+    caller = _pane(me)
+    created = _new_pane(caller, _panes(), ["--cwd", str(cwd), "--no-focus"])
+    try:
+        pane, terminal = _field(created, "pane_id"), _field(created, "terminal_id")
+        helper_watch.forget(_state_path(pane))
+        _write_text_atomic(_state_path(pane), json.dumps({
+            "terminal_id": terminal, "name": label.partition("（")[0],
+            "agent_name": _managed_agent_name(terminal),
+            **helper_watch.new_record(pane, caller, kind, cwd, label, keep=True),
+        }) + "\n")
+        _result("pane", "rename", pane, label)
+        _poll(lambda: pane_driver.shell_ready(pane) or None, f"窗格 {pane} 的 shell 沒有準備好")
+        if before is not None:
+            before()
+        pane_driver.type_into_shell(pane, command, None, terminal=terminal)
+    except (Exception, KeyboardInterrupt):
+        _close_failed_spawn(created, True)
+        raise
+    return pane
 
 
 def send(pane: str, text: str) -> str:
@@ -457,6 +511,10 @@ def send(pane: str, text: str) -> str:
         # 給幫手的工作跟訊息一樣可以排進忙碌中的 agent;停在確認畫面或有草稿就拒絕
         pane_driver.type_into_agent(pane, kind, "", text, allow_working=True)
         helper = owner.get("name")
+        if owner:
+            from . import helper_watch
+
+            helper_watch.note_asked(pane)
         if isinstance(helper, str) and helper:
             label = _label(helper, kind, _task_title(text))
             try:
@@ -469,7 +527,10 @@ def send(pane: str, text: str) -> str:
     return f"已送給 {shown}"
 
 
-def close(pane: str) -> str:
+def close(pane: str, *, unless: "Callable[[], str] | None" = None) -> str:
+    """Close a helper pane acg made; `unless` is asked last, under the lock, for a reason not to."""
+    from . import helper_watch
+
     current = _pane(pane)
     pane = _field(current, "pane_id")
     with pane_driver.pane_lock(pane):
@@ -480,8 +541,9 @@ def close(pane: str) -> str:
 
         target = None
         archived = ""
-        pid = None
-        if current.get("agent") == "codex":
+        kind = str(current.get("agent") or "")
+        pid = pane_agents.pane_pid(pane, kind) if kind in _TOOL_NAMES and kind != "codex" else None
+        if kind == "codex":
             archived = "，無法驗證 Codex thread，略過封存"
             try:
                 pid = pane_agents.pane_pid(pane, pane_agents.CODEX)
@@ -490,10 +552,15 @@ def close(pane: str) -> str:
             except (HelperError, OSError, RuntimeError, ValueError):
                 pass
 
+        closing = helper_watch.describe(current, owner, pid, target)
         if current.get("terminal_id") != _pane(pane).get("terminal_id"):
             raise HelperError(f"窗格 {pane} 的終端已更換")
+        if unless is not None and (reason := unless()):
+            return f"沒有關閉 {pane}：{reason}"
         _result("pane", "close", pane)
-        key.unlink(missing_ok=True)
+        helper_watch.forget(key)
+        if closing.get("session"):
+            helper_watch.remember(closing)
         if target and pid is not None:
             rollout, overrides = target
             try:
@@ -507,7 +574,8 @@ def close(pane: str) -> str:
                     archived = f"，已封存 Codex thread {rollout.thread}"
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
                 archived = f"，Codex thread 封存失敗：{exc}"
-    return f"已關閉 {pane}{archived}"
+    back = f"，要接回：acg agents reopen {closing['session'][:8]}" if closing.get("session") else ""
+    return f"已關閉 {pane}{archived}{back}"
 
 
 def remove_worktree(worktree: Path, force: bool = False) -> str:

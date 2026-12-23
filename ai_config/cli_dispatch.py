@@ -80,6 +80,10 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
         from .handoff_restart import run_detached as restart_detached
 
         return restart_detached(args[1:])
+    if args and args[0] == "__helpers-watch":
+        from .helper_watch import run_detached as watch_helpers
+
+        return watch_helpers(args[1:])
     if args and args[0] == "__session-rename":
         from .session_naming import run_detached as rename_detached
 

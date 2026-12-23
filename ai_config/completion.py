@@ -55,6 +55,10 @@ MEMORY_COMMANDS = (
     "status", "enable", "disable", "adopt", "release", "path", "push",
     "handoff", "autopush", "prune", "rekey",
 )
+AGENTS_COMMANDS = (
+    "list", "restart", "reload-plugins", "rc", "spawn", "send", "keep", "close", "reopen",
+    "switch-account", "remove-worktree", "prune-merged", "tidy",
+)
 AUTOUPDATE_COMMANDS = (
     "status", "enable", "disable", "run", "restart-sessions", "reload-plugins", "tidy",
 )
@@ -70,6 +74,7 @@ def bash_completion() -> str:
     setup_options = " ".join(SETUP_OPTIONS)
     deploy_options = " ".join(DEPLOY_OPTIONS)
     memory_commands = " ".join(MEMORY_COMMANDS)
+    agents_commands = " ".join(AGENTS_COMMANDS)
     hooks_commands = " ".join(HOOKS_COMMANDS)
     autoupdate_commands = " ".join(AUTOUPDATE_COMMANDS)
     shells = " ".join(SHELLS)
@@ -132,9 +137,11 @@ def bash_completion() -> str:
             ;;
         agents)
             if (( COMP_CWORD == 2 )); then
-                COMPREPLY=( $(compgen -W 'list restart reload-plugins rc tidy' -- "$current") )
+                COMPREPLY=( $(compgen -W '{agents_commands}' -- "$current") )
             elif [[ "${{COMP_WORDS[2]}}" == restart ]]; then
                 COMPREPLY=( $(compgen -W '--stale --handoff --model --effort --dry-run' -- "$current") )
+            elif [[ "${{COMP_WORDS[2]}}" == spawn ]]; then
+                COMPREPLY=( $(compgen -W 'claude codex agy --name --cwd --brief --prompt --keep' -- "$current") )
             elif [[ "${{COMP_WORDS[2]}}" == reload-plugins ]]; then
                 COMPREPLY=( $(compgen -W '--dry-run --wait' -- "$current") )
             elif (( COMP_CWORD == 3 )) && [[ "${{COMP_WORDS[2]}}" == rc ]]; then
@@ -181,6 +188,7 @@ def powershell_completion() -> str:
     setup_options = ", ".join(f"'{value}'" for value in SETUP_OPTIONS)
     deploy_options = ", ".join(f"'{value}'" for value in DEPLOY_OPTIONS)
     memory_commands = ", ".join(f"'{value}'" for value in MEMORY_COMMANDS)
+    agents_commands = ", ".join(f"'{value}'" for value in AGENTS_COMMANDS)
     hooks_commands = ", ".join(f"'{value}'" for value in HOOKS_COMMANDS)
     shells = ", ".join(f"'{value}'" for value in SHELLS)
     return f"""Register-ArgumentCompleter -CommandName @('ai-config', 'acg') -ScriptBlock {{
@@ -192,6 +200,7 @@ def powershell_completion() -> str:
     $setupOptions = @({setup_options})
     $deployOptions = @({deploy_options})
     $memoryCommands = @({memory_commands})
+    $agentsCommands = @({agents_commands})
     $hooksCommands = @({hooks_commands})
     $shells = @({shells})
     $arguments = @(
@@ -290,10 +299,13 @@ def powershell_completion() -> str:
                 $arguments.Count -eq 1 -or
                 ($arguments.Count -eq 2 -and $arguments[-1] -eq $wordToComplete)
             ) {{
-                $candidates = @('list', 'restart', 'reload-plugins', 'rc', 'tidy')
+                $candidates = $agentsCommands
             }}
             elseif ($arguments[1] -eq 'restart') {{
                 $candidates = @('--stale', '--handoff', '--model', '--effort', '--dry-run')
+            }}
+            elseif ($arguments[1] -eq 'spawn') {{
+                $candidates = @('claude', 'codex', 'agy', '--name', '--cwd', '--brief', '--prompt', '--keep')
             }}
             elseif ($arguments[1] -eq 'reload-plugins') {{
                 $candidates = @('--dry-run', '--wait')

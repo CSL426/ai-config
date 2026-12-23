@@ -7,6 +7,7 @@ draft, the conversation the agent really holds), and records every key that
 reached a pane. Time is a fake clock so poll loops finish instantly.
 """
 
+import itertools
 import json
 import re
 import shutil
@@ -40,6 +41,9 @@ class Clock:
         self.now += max(seconds, 0.01)
 
 
+_CHANGES = itertools.count(1)
+
+
 @dataclass
 class Pane:
     id: str
@@ -67,6 +71,11 @@ class Pane:
     scrollback: str = ""               # older transcript text still visible above the UI
     background: list = field(default_factory=list)  # Claude's running background work, e.g. "shell · sleep 300"
     exit_dialog: bool = False          # Claude's "Background work is running" question is open
+
+    def __setattr__(self, name: str, value: object) -> None:
+        if name == "status" and (getattr(self, "status", None) != value or "seq" not in vars(self)):
+            object.__setattr__(self, "seq", next(_CHANGES))   # herdr 全部窗格共用一個流水號
+        object.__setattr__(self, name, value)
 
 
 class FakeHerdr:
@@ -134,7 +143,7 @@ class FakeHerdr:
         record = {
             "agent": pane.kind, "agent_status": pane.status, "pane_id": pane.id,
             "cwd": pane.cwd, "foreground_cwd": pane.cwd, "terminal_id": pane.terminal,
-            "tab_id": pane.tab, "workspace_id": "w1",
+            "tab_id": pane.tab, "workspace_id": "w1", "state_change_seq": pane.seq,
         }
         if pane.session:
             record["agent_session"] = {"kind": "id", "value": pane.session}

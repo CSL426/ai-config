@@ -3,11 +3,13 @@
 import argparse
 from pathlib import Path
 
-from .. import agent_helpers, messaging
+from .. import agent_helpers, helper_watch, messaging
 from ..console import log_error
 from ..paths import ENTRYPOINT
 
-HELPER_ACTIONS = frozenset({"spawn", "send", "close", "switch-account", "remove-worktree"})
+HELPER_ACTIONS = frozenset({
+    "spawn", "send", "keep", "close", "reopen", "switch-account", "remove-worktree",
+})
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -20,10 +22,15 @@ def _parser() -> argparse.ArgumentParser:
     task = spawn.add_mutually_exclusive_group()
     task.add_argument("--brief", type=Path, help="幫手收到的交辦檔路徑")
     task.add_argument("--prompt", default="", help="幫手收到的第一則任務")
+    spawn.add_argument("--keep", action="store_true", help="做完也留著，不自動關閉")
     send = sub.add_parser("send", help="在輸入框空白時送出文字")
     send.add_argument("pane", metavar="窗格")
     send.add_argument("text", metavar="文字")
     sub.add_parser("close", help="關閉 acg 建立的幫手窗格").add_argument("pane", metavar="窗格")
+    sub.add_parser("keep", help="讓一次性的幫手留著，不自動關閉").add_argument("pane", metavar="窗格")
+    sub.add_parser("reopen", help="列出關掉的幫手，或接回其中一段對話").add_argument(
+        "session", nargs="?", default="", metavar="對話 id",
+    )
     remove = sub.add_parser("remove-worktree", help="確認沒有 herdr 窗格停在裡面才移除 worktree")
     remove.add_argument("worktree", type=Path, metavar="worktree")
     remove.add_argument("--force", action="store_true", help="照 git worktree remove --force")
@@ -48,7 +55,9 @@ def run_agents_helper(args: list[str]) -> int:
     handler = {
         "spawn": agent_helpers.spawn,
         "send": agent_helpers.send,
+        "keep": helper_watch.keep,
         "close": agent_helpers.close,
+        "reopen": helper_watch.reopen,
         "remove-worktree": agent_helpers.remove_worktree,
         "switch-account": agent_helpers.switch_account,
     }[action]
