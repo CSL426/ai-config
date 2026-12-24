@@ -37,9 +37,17 @@ installed="$(printf "%s" "$target" | sed -E "s#.*/versions/([^/]+)/.*#\1#")"
 
 # 退回上一個已發布的版本(走那一版自己的安裝腳本),再切回來。以前固定退到 1.0.97
 # 測單一執行檔升 onedir,所有機器都已是 onedir 之後那條路沒人走,只剩下載很舊的版本會斷線
-old="$(curl -fsSL "https://api.github.com/repos/CSL426/ai-config/releases?per_page=5" 2>/dev/null \
-    | grep -oE '"tag_name": *"v[0-9.]+"' | sed -E 's/.*"v([0-9.]+)"/\1/' | grep -vx "$installed" | head -1)"
-[ -n "$old" ] || old="1.0.173"
+# 只挑真的有這個平台檔案的:macOS 檔常晚幾小時才補上,拿還沒補的那版來測一定失敗
+releases="$root/releases.json"
+for wait in 0 10 30; do
+    sleep "$wait"
+    # 沒帶憑證時,整個機房共用一個查詢額度,常被擋
+    curl -fsSL ${E2E_GITHUB_TOKEN:+-H "Authorization: Bearer $E2E_GITHUB_TOKEN"} -o "$releases" \
+        "https://api.github.com/repos/CSL426/ai-config/releases?per_page=20" 2>"$root/releases.log" && break
+done
+old="$(grep -oE "releases/download/v[0-9.]+/$(basename "$archive")\"" "$releases" 2>/dev/null \
+    | sed -E 's#.*/v([0-9.]+)/.*#\1#' | grep -vx "$installed" | head -1)"
+if [ -z "$old" ]; then echo "FAIL no earlier release to go back to"; cat "$root/releases.log"; exit 1; fi
 echo "  downgrade target: $old"
 "$bin/acg" update "$old" >"$root/down.log" 2>&1
 # 這一步要從網路下載那一版,CI 偶爾在這裡斷線;只重試這一步,而且只一次

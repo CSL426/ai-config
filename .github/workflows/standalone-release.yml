@@ -354,6 +354,7 @@ jobs:
         if: runner.os != 'Windows'
         env:
           ASSET: ${{ matrix.asset }}
+          E2E_GITHUB_TOKEN: ${{ github.token }}
         run: bash scripts/e2e-install.sh "release/$ASSET.tar.gz" install.sh
 
       # Windows PowerShell 5.1,跟使用者手上的一樣;runner 沒有人看視窗,略過 GUI
