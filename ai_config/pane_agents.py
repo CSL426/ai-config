@@ -25,7 +25,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import paths, processes
+from . import agy_accounts, paths, processes
 from .subproc import UTF8
 
 PROC_ROOT = Path("/proc")
@@ -139,7 +139,7 @@ class Kind:
             argv.extend(["command", "codex", "resume", sid])
             return argv
         if self.name == "agy":
-            return ["agy", f"--conversation={sid}"]
+            return agy_accounts.shell_argv(_validate_env_value("HOME", home), f"--conversation={sid}")
         raise ValueError(f"unsupported agent kind: {self.name!r}")
 
     def resume_command(
@@ -167,7 +167,7 @@ class Kind:
                 argv.append(f"CODEX_SQLITE_HOME={_validate_env_value('CODEX_SQLITE_HOME', sqlite_home)}")
             argv += ["command", "codex"]
         elif self.name == "agy":
-            argv = ["agy"]
+            argv = agy_accounts.shell_argv(_validate_env_value("HOME", home))
         else:
             raise ValueError(f"unsupported agent kind: {self.name!r}")
         return format_shell_command(argv)
@@ -275,6 +275,16 @@ def codex_env(pid: "int | None", *, proc_root: Path = PROC_ROOT) -> dict[str, st
         return {}
     env = process_environ(pid, proc_root=proc_root)
     return {key: env[key] for key in _CODEX_ENV_KEYS if env.get(key)}
+
+
+def account_env(kind: "Kind | str", pid: "int | None") -> dict[str, str]:
+    """What a running agent's environment says about its account; {} for a kind or machine with one."""
+    name = kind if isinstance(kind, str) else kind.name
+    if name == CODEX.name:
+        return codex_env(pid)
+    if name == AGY.name and pid:
+        return agy_accounts.process_env(process_environ(pid))
+    return {}
 
 
 def herdr_session_id(pane_agent: dict) -> str:

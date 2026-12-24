@@ -20,8 +20,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from . import agy_accounts, pane_agents, pane_driver, paths, rc_autostart
 from . import handoff_restart as hr
-from . import pane_agents, pane_driver, paths, rc_autostart
 from .pane_driver import PaneError
 
 COMMAND = "__agents-restart"
@@ -360,7 +360,7 @@ def _identity(pane: str, agent: dict, kind: pane_agents.Kind, pid: int) -> str:
 def _resume_command(
     kind: pane_agents.Kind, session: str, cenv: dict, bridge: str, *, force_rc: bool = False,
 ) -> str:
-    """The command that resumes `session`; `cenv` is the Codex environment read before exit."""
+    """The command that resumes `session`; `cenv` is the account's environment read before exit."""
     if kind == pane_agents.CODEX:
         # 沒設 CODEX_HOME 的 Codex 用的是預設目錄:寫明,接回時才不會被 shell 函式換成別的帳號
         return kind.resume_command(
@@ -370,7 +370,7 @@ def _resume_command(
         )
     if kind == pane_agents.CLAUDE:
         return kind.resume_command(session, rc=bool(bridge) or force_rc)
-    return kind.resume_command(session)
+    return kind.resume_command(session, home=cenv.get("HOME", ""))
 
 
 def _resume_and_verify(
@@ -449,6 +449,8 @@ def _native_restart_target(pane: str, agent: dict, kind: pane_agents.Kind) -> in
         raise PaneError(f"herdr 無法確認窗格裡的 {kind.name} 前景行程{suffix}，無法安全重開")
     # Antigravity 沒有 session 記錄檔,只有它握著的 presence lock;問不出是哪一段就不重開,
     # 用 herdr 回報的 id 可能是 /clear 之前的舊對話
+    if kind == pane_agents.AGY and agy_accounts.accounts():
+        raise PaneError("這台有兩個以上的 Antigravity 帳號,但讀不到原行程的環境變數,分不出這格是哪一個；不重開")
     if kind == pane_agents.AGY and not pane_agents.agy_presence_session(pid):
         raise PaneError("讀不到 Antigravity 的即時對話記錄（presence lock），無法安全重開")
     info = pane_driver.process_info(pane)
@@ -465,8 +467,12 @@ def restart_pane(
     dry_run: bool = False,
     wait_for_idle: bool = False,
     allow_self: bool = False,
+    agy_home: str = "",
 ) -> RestartOutcome:
-    """Safely restart one herdr pane agent in place while preserving its session."""
+    """Safely restart one herdr pane agent in place while preserving its session.
+
+    `agy_home` brings an Antigravity conversation back under another account.
+    """
     has_proc = pane_agents._is_proc_available(pane_agents.PROC_ROOT)
     if not allow_self and not dry_run and pane == _current_self_pane():
         if not has_proc:
@@ -525,13 +531,13 @@ def restart_pane(
         force_rc = kind == pane_agents.CLAUDE and rc_autostart.enabled()
         return RestartOutcome(
             pane, kind.name, "dry_run",
-            f"將重開：{_resume_command(kind, session, pane_agents.codex_env(pid), bridge, force_rc=force_rc)}",
+            f"將重開：{_resume_command(kind, session, pane_agents.account_env(kind, pid), bridge, force_rc=force_rc)}",
         )
 
     # 從確認身分到接回驗證都握著這一格的鎖:acg msg、交接清空、換帳號都插不進來
     try:
         with pane_driver.pane_lock(pane):
-            return _restart_locked(pane, kind)
+            return _restart_locked(pane, kind, agy_home)
     except PaneError as exc:
         return RestartOutcome(pane, kind.name, "skipped", str(exc))
 
@@ -542,7 +548,7 @@ def _bridge(kind: pane_agents.Kind, pid: int) -> str:
     return str(pane_agents.claude_session_record(pid).get("bridgeSessionId") or "").strip()
 
 
-def _restart_locked(pane: str, kind: pane_agents.Kind) -> RestartOutcome:
+def _restart_locked(pane: str, kind: pane_agents.Kind, agy_home: str = "") -> RestartOutcome:
     # 鎖之前讀到的都可能已經變了(開了 /rc、改了名字、換了行程):在鎖裡重讀
     agent = pane_driver.agent(pane)
     if agent is None or agent.get("agent") != kind.name:
@@ -568,7 +574,7 @@ def _restart_locked(pane: str, kind: pane_agents.Kind) -> RestartOutcome:
         return RestartOutcome(pane, kind.name, "skipped", "讀不到 session id，無法安全重開")
 
     # 行程離開後 /proc/<pid>/environ 就讀不到了:帳號環境要在 /exit 之前記下
-    cenv = pane_agents.codex_env(pid) if kind == pane_agents.CODEX else {}
+    cenv = {"HOME": agy_home} if agy_home else pane_agents.account_env(kind, pid)
     try:
         printed = pane_driver.exit_agent(pane, kind, session, pid)
     except pane_driver.BackgroundWorkRunning as exc:

@@ -110,6 +110,31 @@ def _shell_block_stays_out_of_the_real_rc(tmp_path: Path, monkeypatch: pytest.Mo
 
 
 @pytest.fixture(autouse=True)
+def _one_agy_account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A machine with several Antigravity accounts must not change what the tests see."""
+    from ai_config import agy_accounts, shell_block
+
+    monkeypatch.setattr(agy_accounts.config, "load_config", _without_agy_accounts(agy_accounts.config.load_config))
+    monkeypatch.setattr(shell_block, "posix_rc", lambda: tmp_path / "shell-rc")
+    monkeypatch.setattr(shell_block, "startup_files", lambda: [tmp_path / "shell-rc"])
+    monkeypatch.setattr(shell_block, "powershell_profiles", list)
+
+
+def _without_agy_accounts(real):
+    from ai_config import config
+
+    machine = config.config_path()
+
+    def load(path: "Path | None" = None) -> dict:
+        found = real(path)
+        if (path or config.config_path()) == machine:
+            found.pop("agy_accounts", None)
+        return found
+
+    return load
+
+
+@pytest.fixture(autouse=True)
 def _shared_table_stays_out_of_the_real_notebook(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

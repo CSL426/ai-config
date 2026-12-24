@@ -7,9 +7,13 @@ import subprocess
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from . import keepalive_scheduler, keepalive_settings
 from .subproc import UTF8
+
+if TYPE_CHECKING:
+    from .agy_accounts import Account
 
 
 def _append_log(message: str, tool: str = keepalive_settings.DEFAULT_TOOL) -> None:
@@ -92,11 +96,11 @@ def agy_models_per_group(listing: str) -> "list[tuple[str, str]]":
     return picks
 
 
-def _agy_listing() -> str:
+def _agy_listing(env: "dict | None" = None) -> str:
     try:
         done = subprocess.run(
             [keepalive_settings.tool_binary("agy"), "models"], capture_output=True, text=True, **UTF8,
-            timeout=60, check=False,
+            timeout=60, check=False, env=env,
         )
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -278,24 +282,45 @@ def _send_agy(args: list, tool: str) -> int:
         if not acquired:
             _append_log("another agy keepalive is running; it anchors the window", tool)
             return 0
-        return _send_agy_locked(args, tool)
+        from . import agy_accounts
+
+        worst = 0
+        # 一個帳號失敗不該讓另一個跳過喚醒
+        for account in agy_accounts.accounts() or [None]:
+            if account is not None and not account.original:
+                try:
+                    agy_accounts.require_separate_sign_in()
+                except (agy_accounts.AccountError, OSError) as exc:
+                    _append_log(f"{account.name}: skipped, {exc}", tool)
+                    worst = 1
+                    continue
+            worst = max(worst, _send_agy_locked(args, tool, account))
+        return worst
 
 
-def _send_agy_locked(args: list, tool: str) -> int:
+def _send_agy_locked(args: list, tool: str, account: "Account | None" = None) -> int:
+    env = None
+    if account is not None:
+        from .agy_accounts import flags, own_env
+
+        env = own_env(account)
+        args = [args[0], *flags(str(account.home)), *args[1:]]
+    # 原本的帳號沿用原本的紀錄檔;額度各算各的,不能共用
+    owner = "" if account is None or account.original else account.name
     workdir = keepalive_settings._state_dir() / "keepalive-agy"
     try:
         workdir.mkdir(parents=True, exist_ok=True)
     except OSError:
         workdir = None
     month = _this_month()
-    record = _read_agy_conversation()
+    record = _read_agy_conversation(owner)
     known = record.get("groups") if record.get("month") == month else None
     conversations = dict(known) if isinstance(known, dict) else {}
     resting = record.get("resting")
     if not isinstance(resting, dict):
         resting = {}
     now = datetime.now().astimezone()
-    listing = _agy_listing()
+    listing = _agy_listing(env)
     picks = agy_models_per_group(listing)
     if not picks:
         # 讀不到清單或一個都認不得時,只能讓 agy 用它的預設模型點一組;要留下原因
@@ -310,7 +335,7 @@ def _send_agy_locked(args: list, tool: str) -> int:
             continue
         # 一組失敗不該讓另一組跳過喚醒
         code, started, rests_until = _wake_agy_group(
-            args, tool, model, conversations.get(group), workdir
+            args, tool, model, conversations.get(group), workdir, account.name if account else "", env,
         )
         # 被訊號終止時回傳碼是負的,也要算失敗
         worst = max(worst, abs(code))
@@ -321,7 +346,7 @@ def _send_agy_locked(args: list, tool: str) -> int:
         else:
             resting.pop(group, None)
         if started or rests_until or group in record.get("resting", {}):
-            _write_agy_conversation({"month": month, "groups": conversations, "resting": resting})
+            _write_agy_conversation({"month": month, "groups": conversations, "resting": resting}, owner)
     return worst
 
 
@@ -353,13 +378,14 @@ def _quota_rest(result: "subprocess.CompletedProcess | None") -> "datetime | Non
 
 def _wake_agy_group(
     args: list, tool: str, model: "str | None", resumed: object, workdir: "Path | None",
+    account: str = "", env: "dict | None" = None,
 ) -> "tuple[int, str | None, datetime | None]":
     """One call for one quota group, in that group's conversation for the month."""
-    label = f"{tool} {model}" if model else tool
+    label = " ".join(part for part in (tool, f"({account})" if account else "", model) if part)
     flags = [*(["--model", model] if model else []), "--output-format", "json"]
     if isinstance(resumed, str) and resumed:
         code, result = _run(
-            [args[0], *flags, "--conversation", resumed, *args[1:]], tool, label, None, workdir,
+            [args[0], *flags, "--conversation", resumed, *args[1:]], tool, label, env, workdir,
             json_reply=True,
         )
         if code == 0 or result is None:
@@ -368,26 +394,27 @@ def _wake_agy_group(
         # 「找不到對話」和其他失敗,所以一律換新,最壞是多一個對話
         _append_log(f"could not resume conversation {resumed}; starting a new one", tool)
     code, result = _run(
-        [args[0], *flags, *args[1:]], tool, label, None, workdir, json_reply=True
+        [args[0], *flags, *args[1:]], tool, label, env, workdir, json_reply=True
     )
     started = _agy_conversation_id(result)
     return code, started if code == 0 else None, _quota_rest(result)
 
 
-def _agy_conversation_path() -> Path:
-    return keepalive_settings._state_dir() / "keepalive-agy-conversation.json"
+def _agy_conversation_path(account: str = "") -> Path:
+    suffix = f"-{account}" if account else ""
+    return keepalive_settings._state_dir() / f"keepalive-agy-conversation{suffix}.json"
 
 
-def _read_agy_conversation() -> dict:
+def _read_agy_conversation(account: str = "") -> dict:
     try:
-        record = json.loads(_agy_conversation_path().read_text(encoding="utf-8"))
+        record = json.loads(_agy_conversation_path(account).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return record if isinstance(record, dict) else {}
 
 
-def _write_agy_conversation(record: dict) -> None:
-    path = _agy_conversation_path()
+def _write_agy_conversation(record: dict, account: str = "") -> None:
+    path = _agy_conversation_path(account)
     temporary = path.with_name(f"{path.name}.tmp")
     try:
         # 先寫暫存檔再整檔替換:寫到一半中斷時,舊紀錄還在

@@ -933,6 +933,28 @@ a bare shell, it resumes the same thread under the original account. Without
 `/proc` (macOS and native Windows), it refuses because the running Codex
 process's `CODEX_HOME` and `CODEX_SQLITE_HOME` cannot be read.
 
+Antigravity can have several accounts on one machine too. `{entrypoint} agents
+agy-accounts setup --original <name> --add <name> [--default <name>]` names the
+account in use and adds another, then writes an `agy` function to the shell's
+startup file (on Windows also to the PowerShell profiles): `agy <name>` picks
+an account and a plain `agy` means the default. An added account runs in
+`~/.agy-<name>`, a home of links back to the real one, so settings, skills,
+plugins, MCP servers and conversations are shared and either account can
+continue the other's conversation; only the sign-in is its own, kept in a file
+there. The names live in this machine's own config.json and are never synced.
+agy keeps a sign-in in a file only when it sees an SSH session, so added
+accounts are started as one, and each new agy version is tried with an empty
+home first: if it is signed in there, the accounts are not separate and the
+added one does not start. `agents agy-accounts` lists the accounts with their
+quota; `remove` drops the names and the function and keeps the sign-ins.
+`agents restart`, a handoff restart and `agents reopen` keep a pane on its
+account (without `/proc` the account cannot be read, so with several accounts
+an agy pane is not restarted), `agents spawn agy --account <name>` picks one,
+and keepalive wakes each. `agents switch-account <pane> --account <name>`
+continues an agy conversation as another account. That only happens when the
+user asks: never rotate Antigravity accounts by yourself to get around a quota,
+which can get them suspended.
+
 The switch also happens by itself. Where it can work (two or more Codex
 accounts and `/proc`), `apply` gives Codex a built-in `PostModelRequest`
 hook, `acg-quota-codex`: a usage limit ends the turn without `Stop`, but

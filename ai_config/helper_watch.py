@@ -514,7 +514,8 @@ def describe(current: dict, owner: dict, pid: "int | None", rollout: "tuple | No
     agent = pane_driver.agent(helpers._field(current, "pane_id"))
     session = pane_driver.current_session(current["pane_id"], agent, kind, pid) if agent and kind else ""
     cwd = str(owner.get("cwd") or current.get("cwd") or "")
-    return {**row, "kind": kind.name, "session": session, "cwd": cwd, "env": {}} if kind and session and cwd else {}
+    env = pane_agents.account_env(kind, pid) if kind else {}
+    return {**row, "kind": kind.name, "session": session, "cwd": cwd, "env": env} if kind and session and cwd else {}
 
 
 def remember(row: dict) -> None:
@@ -554,7 +555,8 @@ def reopen(session: str = "") -> str:
         raise helpers.HelperError(f"不認得 {row['kind']}")
     saved = row.get("env")
     env = {
-        key: saved[key] for key in ("CODEX_HOME", "CODEX_SQLITE_HOME") if isinstance(saved.get(key), str)
+        key: saved[key] for key in (("HOME",) if kind == pane_agents.AGY else ("CODEX_HOME", "CODEX_SQLITE_HOME"))
+        if isinstance(saved.get(key), str)
     } if isinstance(saved, dict) else {}
     from .agents_restart import _resume_command
 

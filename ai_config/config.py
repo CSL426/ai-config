@@ -232,6 +232,23 @@ def save_data_repo(
         else:
             current.pop("gdrive_folder_id", None)
 
+    return _write(target, current)
+
+
+def save_value(key: str, value: object, path: "Path | None" = None) -> Path:
+    """Set one key of this machine's configuration, or drop it with None."""
+    target = path or config_path()
+    # 讀不懂的檔不能蓋掉:裡面還有資料庫的位置
+    current = load_config(target)
+    if value is None:
+        current.pop(key, None)
+    else:
+        current[key] = value
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return _write(target, current)
+
+
+def _write(target: Path, current: "dict[str, Any]") -> Path:
     payload = json.dumps(
         current,
         ensure_ascii=False,

@@ -380,6 +380,7 @@ def refresh_all() -> None:
 
     # 跟 hook 無關,前面失敗也要照做:舊版 codex 函式靠這裡拿掉
     _refresh_shell_block()
+    _refresh_agy_accounts()
     from .remember_hosts import refresh_agy
 
     try:
@@ -417,6 +418,17 @@ def _refresh_shell_block() -> None:
         log_info(f"已更新 {path} 裡的 acg msg 區塊;開新的終端機後生效")
     for path, reason in failed:
         log_warn(f"{path} 裡的 acg msg 區塊沒有更新({reason});舊的 codex 函式可能還在,請手動刪掉")
+
+
+def _refresh_agy_accounts() -> None:
+    from . import agy_accounts
+    from .console import log_info, log_warn
+
+    try:
+        for note in agy_accounts.refresh():
+            log_info(note)
+    except Exception as exc:  # noqa: BLE001 — 順手的修正不能讓 apply/update 失敗
+        log_warn(f"Antigravity 帳號的設定沒有更新:{exc}")
 
 
 def states() -> list[tuple[Hook, bool]]:
