@@ -63,6 +63,12 @@ Check 'onedir sits in versions\<v>\app' { (Test-Path "$Versions\$Active\app\ai-c
 Check 'nothing old-style beside app\' { -not (Test-Path "$Versions\$Active\ai-config.exe") }
 Check 'PATH entry is the small launcher' { (Get-Item $Entry).Length -lt 4MB }
 Check 'launcher hash recorded' { Test-Path "$env:AI_CONFIG_SHARE_DIR\launcher.sha256" }
+function Test-HookAnswers {
+    '{"session_id":"e2e","cwd":"C:\\","hook_event_name":"Stop"}' | & $Entry __handoff-reminder
+    $LASTEXITCODE -eq 0
+}
+Check 'the version carries acg-hook.exe' { Test-Path "$Versions\$Active\app\acg-hook.exe" }
+Check 'a busy hook answers through the launcher' { Test-HookAnswers }
 
 Write-Host '== running through the launcher'
 $v = & $Entry --version; Write-Host "    $v"
@@ -126,6 +132,7 @@ if (-not ((& $Entry --version) -like "*$old*")) {
 }
 Check "pinned downgrade to the previous release $old succeeds" { (& $Entry --version) -like "*$old*" -and (Get-Content "$Versions\active" -Raw).Trim() -eq $old }
 Check 'launcher still on PATH after the switch' { (Get-Item $Entry).Length -lt 4MB }
+Check 'a busy hook still answers after going back' { Test-HookAnswers }
 # Switch back with this build's code
 $env:AI_CONFIG_BINARY_PATH = $Zip; $env:AI_CONFIG_LAUNCHER_PATH = $LauncherFile
 & "$Versions\$Active\app\ai-config.exe" update $Active *> "$Root\switch-back.log"
