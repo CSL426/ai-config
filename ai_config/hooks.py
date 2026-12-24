@@ -63,10 +63,10 @@ MEMORY_ENTRY = register(Hook(
 HANDOFF_REMINDER = register(Hook(
     name="handoff-reminder",
     marker=f"{PREFIX}交接用量提醒",
-    events=("UserPromptSubmit", "PostToolUse", "PreCompact", "SessionEnd"),
+    events=("UserPromptSubmit", "PostToolUse", "Stop", "PreCompact", "SessionEnd"),
     command="__handoff-reminder",
-    timeout=5,
-    summary="context 用量到門檻時提醒整理交接(需 statusLine,由 handoff remind 管)",
+    timeout=15,
+    summary="context 用量到門檻時提醒整理交接,快滿時一定要寫好(需 statusLine,由 handoff remind 管)",
 ))
 
 COMMIT_STYLE = register(Hook(

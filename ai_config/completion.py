@@ -131,7 +131,7 @@ def bash_completion() -> str:
                 if (( COMP_CWORD == 3 )); then
                     COMPREPLY=( $(compgen -W 'list write restart name claim done remind' -- "$current") )
                 elif (( COMP_CWORD == 4 )) && [[ "${{COMP_WORDS[3]}}" == remind ]]; then
-                    COMPREPLY=( $(compgen -W 'status enable disable' -- "$current") )
+                    COMPREPLY=( $(compgen -W 'status enable disable force' -- "$current") )
                 elif [[ "${{COMP_WORDS[3]}}" == restart ]]; then
                     COMPREPLY=( $(compgen -W '--model --effort' -- "$current") )
                 fi
@@ -288,7 +288,7 @@ def powershell_completion() -> str:
                     $candidates = @('list', 'write', 'restart', 'name', 'claim', 'done', 'remind')
                 }}
                 elseif ($position -eq 3 -and $arguments[2] -eq 'remind') {{
-                    $candidates = @('status', 'enable', 'disable')
+                    $candidates = @('status', 'enable', 'disable', 'force')
                 }}
                 elseif ($position -ge 3 -and $arguments[2] -eq 'restart') {{
                     $candidates = @('--model', '--effort')

@@ -1,7 +1,7 @@
 ---
 name: handoff
 description: 把這條工作線的進度交接給下一個 session,或管理 context 提醒
-argument-hint: '[工作線名稱] [進度與下一步] | remind [status|enable [百分比]|disable]'
+argument-hint: '[工作線名稱] [進度與下一步] | remind [status|enable [百分比]|disable|force [百分比|off]]'
 disable-model-invocation: true
 allowed-tools: Bash(acg memory handoff:*), Bash(ai-config memory handoff:*)
 ---
@@ -20,6 +20,7 @@ allowed-tools: Bash(acg memory handoff:*), Bash(ai-config memory handoff:*)
 acg memory handoff remind status
 acg memory handoff remind enable [1 到 99 的百分比]
 acg memory handoff remind disable
+acg memory handoff remind force [百分比|off]
 ```
 
 `remind` 沒指定動作時查 `status`。`enable` 預設門檻 70%,要用使用者指定的數值。
@@ -27,7 +28,8 @@ acg memory handoff remind disable
 這是 Claude Code 專用的本機功能。`acg memory enable` 會一併以 70% 開啟(已設定的門檻保留),
 `acg memory disable` 會移除;只想關提醒就用 `remind disable`。它讀取官方的 context 使用
 百分比,保留既有的 statusLine 輸出,在送出提示或工具完成時,到門檻只提醒一次,壓縮後重設。
-提醒不會自動寫交接;PreCompact 只重設狀態,不要求寫交接,也不阻擋壓縮。
+用到 90% 時(`force` 可改或關)就不只是提醒:沒寫好交接,這一輪不會結束;寫好後又有新進度,會再要求更新一次。
+收到這個要求就照寫,不用問使用者,也不要清空或重開對話。PreCompact 只重設狀態,不要求寫交接,也不阻擋壓縮。
 
 ## 什麼時候寫交接
 

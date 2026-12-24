@@ -64,7 +64,7 @@ def test_bash_handoff_reminder_completion() -> None:
     assert _bash_candidates(["acg", "memory", "hand"]) == ["handoff"]
     assert _bash_candidates(["acg", "memory", "handoff", "rem"]) == ["remind"]
     assert _bash_candidates(["acg", "memory", "handoff", "remind", ""]) == [
-        "status", "enable", "disable",
+        "status", "enable", "disable", "force",
     ]
 
 
