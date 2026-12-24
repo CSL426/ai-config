@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import shutil
 import subprocess
 import tarfile
 from pathlib import Path
@@ -609,6 +610,73 @@ def test_agy_uses_claude_cache_of_matching_version(
     claude_plugin.ensure("CSL426/ai-config")
 
     assert seen == [["/bin/agy", "plugin", "install", str(claude_cache)]]
+
+
+def _agy_that_cannot_swap_the_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, breaks_everywhere: bool = False,
+) -> "tuple[Path, list[str]]":
+    """An open Antigravity holds the installed folder; an empty home works."""
+    source = _write_plugin_dir(
+        tmp_path / ".claude" / "plugins" / "cache" / "acg" / "acg" / "1.0.197", "1.0.197")
+    (source / "skills" / "new").mkdir(parents=True)
+    (source / "skills" / "new" / "SKILL.md").write_text("new", encoding="utf-8")
+    root = _write_plugin_dir(tmp_path / ".gemini" / "config" / "plugins" / "acg", "1.0.182")
+    (root / "skills" / "gone").mkdir(parents=True)
+    (root / "skills" / "gone" / "SKILL.md").write_text("old", encoding="utf-8")
+    (root / ".in_use").mkdir()
+    (root / ".in_use" / "4242").write_text("", encoding="utf-8")
+    said: list[str] = []
+
+    def run(argv, env=None, **kwargs):
+        if env is None or breaks_everywhere:
+            return subprocess.CompletedProcess(argv, 1, "", "plugin is in use by another process: Access is denied.")
+        shutil.copytree(argv[-1], Path(env["HOME"]) / ".gemini" / "config" / "plugins" / "acg")
+        return subprocess.CompletedProcess(argv, 0, "ok", "")
+
+    monkeypatch.setattr(claude_plugin, "HOME", tmp_path)
+    monkeypatch.setattr(claude_plugin, "agy_binary", lambda: "/bin/agy")
+    monkeypatch.setattr(claude_plugin, "_release_ref", lambda: "v1.0.197")
+    monkeypatch.setattr(claude_plugin.subprocess, "run", run)
+    monkeypatch.setattr(claude_plugin, "log_warn", said.append)
+    return root, said
+
+
+def test_agy_plugin_is_updated_while_an_antigravity_is_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-12-24: under acg 1.0.196 the plugin was still 1.0.182, because the editor was never closed."""
+    root, said = _agy_that_cannot_swap_the_folder(tmp_path, monkeypatch)
+
+    claude_plugin._ensure_agy("CSL426/ai-config")
+
+    assert said == [] and claude_plugin._agy_installed_version() == "1.0.197"
+    assert (root / "skills" / "new" / "SKILL.md").read_text(encoding="utf-8") == "new"
+    assert not (root / "skills" / "gone").exists()
+    assert (root / ".in_use" / "4242").exists()
+    assert not list(root.rglob(".acg-*"))
+
+
+def test_a_half_done_agy_update_still_counts_as_the_old_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, said = _agy_that_cannot_swap_the_folder(tmp_path, monkeypatch)
+    replace = os.replace
+
+    def locked(source, target):
+        if Path(target).name == "SKILL.md":
+            raise PermissionError("Access is denied")
+        replace(source, target)
+
+    monkeypatch.setattr(claude_plugin.os, "replace", locked)
+    claude_plugin._ensure_agy("CSL426/ai-config")
+
+    assert len(said) == 1 and claude_plugin._agy_installed_version() == "1.0.182"
+    assert (root / "skills" / "gone" / "SKILL.md").exists() and not list(root.rglob(".acg-*"))
+
+
+def test_an_agy_that_installs_nowhere_is_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, said = _agy_that_cannot_swap_the_folder(tmp_path, monkeypatch, breaks_everywhere=True)
+    claude_plugin._ensure_agy("CSL426/ai-config")
+    assert len(said) == 1 and "in use" in said[0]
+    assert claude_plugin._agy_installed_version() == "1.0.182"
 
 
 def test_agy_uses_codex_cache_or_bundled_plugin_when_claude_absent(
