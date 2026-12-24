@@ -1,7 +1,7 @@
 ---
 name: agents
-description: 管理本機 herdr 窗格裡的 Claude、Codex、Antigravity：列出版本與狀態、工具更新後安全重開舊版窗格、招小弟派工、封存拋棄式 Codex 對話，或在 Codex 額度用完時切換帳號
-argument-hint: '[list | restart <窗格> | restart --stale [--dry-run] | restart <窗格>... --handoff [--model <id>] [--effort <level>] [--dry-run] | reload-plugins [--dry-run] [--wait] | rc [status|enable|disable] | spawn | send | keep | close | reopen | switch-account | prune-merged [--repo <dir>] [--yes] | tidy [--dry-run | --yes]]'
+description: 管理本機 herdr 窗格裡的 Claude、Codex、Antigravity：列出版本與狀態、工具更新後安全重開舊版窗格、招小弟派工、封存拋棄式 Codex 對話，在 Codex 額度用完時切換帳號，或設定同一台電腦的多個 Antigravity 帳號
+argument-hint: '[list | restart <窗格> | restart --stale [--dry-run] | restart <窗格>... --handoff [--model <id>] [--effort <level>] [--dry-run] | reload-plugins [--dry-run] [--wait] | rc [status|enable|disable] | spawn | send | keep | close | reopen | switch-account | agy-accounts | prune-merged [--repo <dir>] [--yes] | tidy [--dry-run | --yes]]'
 disable-model-invocation: true
 allowed-tools: Bash(acg agents list), Bash(ai-config agents list), Bash(acg agents rc status), Bash(ai-config agents rc status), Bash(acg agents tidy --dry-run), Bash(ai-config agents tidy --dry-run)
 ---
@@ -183,6 +183,24 @@ acg agents rc disable
 Codex 顯示額度用完且本機有另一個帳號時，用 `acg agents switch-account <窗格>`。它依 keepalive 的用量紀錄選帳號，`/exit` 前先用 `/status` 確認 thread，等舊的 Codex 離開並比對它印出的 id，在同一窗格接回原 thread，再確認 ID。舊的 Codex 離開後任何一步失敗、窗格又回到空 shell 時，會用原帳號把同一段對話接回。沒有 `/proc` 的系統（macOS、原生 Windows）讀不到 Codex 行程的 `CODEX_HOME`／`CODEX_SQLITE_HOME`，不換帳號。
 
 這件事也會自動做：有兩個以上 Codex 帳號又有 `/proc` 的機器，`apply` 會替 Codex 裝內建的 `PostModelRequest` hook(`acg-quota-codex`)。額度用完時 Codex 不會觸發 `Stop`,但這個事件帶著錯誤訊息；是額度用完，就依對話 id 找到窗格，背景等這一輪結束、照上面的流程換帳號，再打「繼續」接著做。換之前先用 `/status` 確認窗格裡還是撞到上限的那段對話。同一格 15 分鐘內又撞到上限就不再換(可能每個帳號都用完、或額度紀錄過期);沒做成的(包括找不到窗格)都記進 hook 記錄並發 herdr 通知。只裝在 Codex 0.177 以上。
+
+## Antigravity 用兩個以上的帳號
+
+使用者要在同一台電腦用另一個 Antigravity 帳號時（名稱自己取，例如 `csl`、`set`）：
+
+```
+acg agents agy-accounts setup --original <現在的帳號> --add <另一個帳號> --default <直接打 agy 時用哪個>
+acg agents agy-accounts
+acg agents agy-accounts remove
+```
+
+- 設定後開新的終端機，`agy <名稱>` 選帳號，直接打 `agy` 是預設的那個。新帳號第一次要由使用者自己登入。
+- 只有登入各自一份，設定、技能、外掛、MCP 和對話都共用，一個帳號開的對話另一個可以接。名稱只記在這台，不同步。
+- 不帶參數會列出每個帳號和額度；`remove` 拿掉名稱和函式，登入會留著。
+- 招小弟指定帳號用 `acg agents spawn agy --account <名稱>`。重開窗格、交接清空、`reopen` 都會留在原本的帳號；沒有 `/proc` 的系統（macOS、原生 Windows）分不出窗格用哪個帳號，有兩個以上帳號時不重開 agy 窗格。keepalive 每個帳號各喚醒一次。
+- 用哪個帳號由老大看額度決定（使用者 2026-12-24 同意）：招 agy 小弟前、或小弟額度用完時，先看 `acg agents agy-accounts` 的額度，選剩比較多的那個；已經開著的窗格用 `acg agents switch-account <窗格> --account <名稱>` 換，對話會接著走。換了要告訴使用者。
+- acg 不會像 Codex 那樣在背景自己換。Google 仍可能把頻繁切換當成避開額度而停權，所以工作需要才換，不要每件事都輪流。
+- 說「登入存在整台機器共用的地方」而沒有啟動，代表這版 agy 分不開帳號，照實告訴使用者，不要繞過。
 
 ## 封存拋棄式 Codex 對話
 

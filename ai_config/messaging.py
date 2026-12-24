@@ -42,6 +42,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Self, cast
 
+from . import shell_block as shell_block_file
 from .paths import HOME
 from .processes import pid_alive
 from .subproc import NATIVE
@@ -1424,66 +1425,18 @@ def rc_path() -> Path:
     return HOME / (".zshrc" if shell == "zsh" else ".bashrc")
 
 
-def _outside_block(text: str) -> str:
-    kept, inside = [], False
-    for line in text.splitlines(keepends=True):
-        if line.strip() == BLOCK_BEGIN:
-            inside = True
-        elif inside and line.strip() == BLOCK_END:
-            inside = False
-        elif not inside:
-            kept.append(line)
-    return "".join(kept)
-
-
 def install_shell_block(path: "Path | None" = None, windows: "bool | None" = None) -> "tuple[Path, bool]":
     """Write or refresh the block in the shell's startup file: (file, changed).
 
-    Everything outside the markers is left byte for byte, including a BOM,
-    and the file keeps its permissions. A symlinked file (dotfiles) is
-    written through the link. A file that is not UTF-8, or whose block has
-    a begin marker without its end, is refused rather than rewritten; the
-    caller then prints the block for the user to add.
+    A file that cannot be rewritten safely is refused; the caller then
+    prints the block for the user to add.
     """
     windows = os.name == "nt" if windows is None else windows
     path = path or rc_path()
-    target = path.resolve() if path.is_symlink() else path
-    raw = target.read_bytes() if target.exists() else b""
-    bom = b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b""
     try:
-        text = raw[len(bom):].decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise MessagingError(f"{path} 不是 UTF-8,沒有改它") from exc
-    if not _block_closed(text):
-        # 少了結尾標記時,開頭之後的每一行都會被當成區塊丟掉
-        raise MessagingError(f"{path} 的 acg msg 區塊少了結尾標記 {BLOCK_END},沒有改它")
-    head = _outside_block(text).rstrip("\n")
-    updated = (head + "\n\n" if head else "") + shell_block(windows) + "\n"
-    if updated == text:
-        return path, False
-    target.parent.mkdir(parents=True, exist_ok=True)
-    mode = None
-    if raw:
-        mode = target.stat().st_mode & 0o7777
-        backup = target.with_name(target.name + ".acg-bak")
-        backup.write_bytes(raw)
-        os.chmod(backup, mode)
-    staged = target.with_name(f".{target.name}.acg-new")
-    staged.write_bytes(bom + updated.encode("utf-8"))
-    if mode is not None:
-        os.chmod(staged, mode)
-    os.replace(staged, target)
-    return path, True
-
-
-def _block_closed(text: str) -> bool:
-    inside = False
-    for line in text.splitlines():
-        if line.strip() == BLOCK_BEGIN:
-            inside = True
-        elif inside and line.strip() == BLOCK_END:
-            inside = False
-    return not inside
+        return path, shell_block_file.write(path, BLOCK_BEGIN, BLOCK_END, shell_block(windows))
+    except ValueError as exc:
+        raise MessagingError(str(exc)) from exc
 
 
 def rc_paths() -> list:

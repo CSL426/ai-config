@@ -15,6 +15,7 @@ from secrets import choice
 from typing import TypeVar
 
 from . import (
+    agy_accounts,
     codex_archive,
     handoff,
     keepalive_limits,
@@ -283,12 +284,22 @@ def _prompt_args(kind: str, initial: str) -> "tuple[str, ...]":
     return ("-i", initial) if kind == "agy" else (initial,)
 
 
-def _start_helper(pane: str, terminal: str, kind: str, label: str, initial: str) -> None:
+def _start_helper(
+    pane: str, terminal: str, kind: str, label: str, initial: str, *, command: str = "",
+) -> None:
+    """Start the agent and give it its first prompt; `command` names one account to start it as."""
     agent_name = _managed_agent_name(terminal)
     start = ("agent", "start", agent_name, "--kind", kind, "--pane", pane)
     # 剛 split 出來的窗格,shell 還沒跑到提示字元前 herdr 會回 not an available shell
     deadline = time.monotonic() + _SHELL_READY_SECONDS
     while True:
+        if command:
+            # herdr 的 agent start 只會打 agy,那是預設帳號:指定帳號的一律自己打指令
+            code, reason = 1, _NOT_A_SHELL
+            if pane_driver.shell_ready(pane) or time.monotonic() > deadline:
+                break
+            time.sleep(_POLL_SECONDS)
+            continue
         code, out, err = pane_driver.run(*start, "--", *_prompt_args(kind, initial), timeout=35.0)
         reason = pane_driver.error_text(err or out) if code else ""
         if not (code and _NOT_A_SHELL in reason.casefold()) or time.monotonic() > deadline:
@@ -305,8 +316,9 @@ def _start_helper(pane: str, terminal: str, kind: str, label: str, initial: str)
     elif code and _NOT_A_SHELL in reason.casefold() and pane_driver.shell_ready(pane):
         # Windows 的 Git Bash 是啟動器底下再一個 bash,herdr 0.9.5 一直當成忙碌(2026-12-23 實測);
         # shell_ready 認得這個形狀,確認真的閒著就直接在 shell 打指令啟動
-        command = pane_agents.KINDS[kind].fresh_command()
-        pane_driver.type_into_shell(pane, command, None, terminal=terminal)
+        pane_driver.type_into_shell(
+            pane, command or pane_agents.KINDS[kind].fresh_command(), None, terminal=terminal,
+        )
         code, reason, fallback, typed = 0, "", True, True
 
     def check_hooks() -> None:
@@ -349,8 +361,10 @@ def _start_helper(pane: str, terminal: str, kind: str, label: str, initial: str)
 
 
 def spawn(kind: str, *, name: str = "", cwd: Path | None = None,
-          brief: Path | None = None, prompt: str = "", keep: bool = False) -> str:
+          brief: Path | None = None, prompt: str = "", keep: bool = False, account: str = "") -> str:
     """Offer idle helpers in the caller's tab, or start one in a new pane.
+
+    `account` picks an Antigravity account; without it agy starts as the default one.
 
     A new helper is for this one job and is closed after it reported, unless `keep`.
     """
@@ -358,6 +372,9 @@ def spawn(kind: str, *, name: str = "", cwd: Path | None = None,
 
     if kind not in _TOOL_NAMES:
         raise ValueError(f"不支援的 agent：{kind}")
+    if account and kind != "agy":
+        raise ValueError("--account 只適用於 agy;Codex 會自己挑額度剩最多的帳號")
+    chosen = agy_accounts.find(account) if account else None
     if brief is not None and prompt:
         raise ValueError("--brief 和 --prompt 只能擇一")
     if not os.environ.get("HERDR_PANE_ID"):
@@ -387,7 +404,10 @@ def spawn(kind: str, *, name: str = "", cwd: Path | None = None,
             lead = _field(caller, "pane_id")
             _field(caller, "tab_id")
             panes = _panes()
-            candidates = _idle_helpers(panes, caller, kind)
+            candidates = [
+                pane for pane in _idle_helpers(panes, caller, kind)
+                if chosen is None or _agy_home(_field(pane, "pane_id")) == str(chosen.home)
+            ]
             if candidates:
                 listing = "\n".join(
                     f"  {pane['pane_id']}  {pane.get('label') or _TOOL_NAMES[kind]}"
@@ -448,7 +468,14 @@ def spawn(kind: str, *, name: str = "", cwd: Path | None = None,
                 raise HelperError(f"{label} [{pane}] 的終端已變更")
             if kind == "codex" and best and os.name != "nt":
                 _prepare_codex_shell(pane, terminal, best)
-            _start_helper(pane, terminal, kind, label, initial)
+            if chosen is not None:
+                _prepare_agy(chosen)
+                _start_helper(
+                    pane, terminal, kind, label, initial,
+                    command=pane_agents.AGY.fresh_command(home=str(chosen.home)),
+                )
+            else:
+                _start_helper(pane, terminal, kind, label, initial)
     except (Exception, KeyboardInterrupt) as exc:
         if created is not None:
             try:
@@ -755,8 +782,58 @@ def _switch(
     return f"窗格 {pane} 已切換至 {new.name}，對話 ID 維持 {session}"
 
 
-def switch_account(pane: str, *, home: str = "") -> str:
-    """Resume a Codex conversation under another local account after the old process exits."""
+def _agy_home(pane: str) -> str:
+    pid = pane_agents.pane_pid(pane, pane_agents.AGY)
+    return pane_agents.account_env(pane_agents.AGY, pid).get("HOME", "")
+
+
+def _prepare_agy(account: agy_accounts.Account) -> None:
+    try:
+        agy_accounts.ensure(str(account.home))
+    except (agy_accounts.AccountError, OSError) as exc:
+        raise HelperError(str(exc)) from exc
+
+
+def _switch_agy(pane: str, account: str) -> str:
+    """Resume an Antigravity conversation as another account.
+
+    The lead agent or the user decides from the quota; no hook does this in
+    the background as for Codex, since frequent rotation can get the
+    accounts suspended.
+    """
+    from . import agents_restart
+
+    known = agy_accounts.accounts()
+    if len(known) < 2:
+        raise HelperError("這台只有一個 Antigravity 帳號;先用 acg agents agy-accounts setup 加第二個")
+    if pane == pane_driver.self_pane():
+        raise HelperError("這是目前所在的窗格;請從別的窗格切換")
+    current = _agy_home(pane)
+    if not current:
+        raise HelperError(f"讀不到窗格 {pane} 現在用哪個 Antigravity 帳號（需要 /proc），不換帳號")
+    others = [found for found in known if str(found.home) != current]
+    if not account and len(others) > 1:
+        raise HelperError(f"要換到哪個帳號?加 --account({'、'.join(found.name for found in others)})")
+    target = agy_accounts.find(account) if account else others[0]
+    if str(target.home) == current:
+        raise HelperError(f"窗格 {pane} 已經是 {target.name}")
+    if not agy_accounts.usage(target.home)[0]:
+        raise HelperError(f"{target.name} 還沒登入;先執行 agy {target.name} 登入")
+    _prepare_agy(target)
+    outcome = agents_restart.restart_pane(pane, agy_home=str(target.home))
+    if outcome.status != "restarted":
+        raise HelperError(outcome.detail)
+    if _agy_home(pane) != str(target.home):
+        raise HelperError(f"窗格 {pane} 接回了原本的對話,但確認不了是不是 {target.name};請到那格看")
+    return f"窗格 {pane} 已切換至 {target.name},對話不變"
+
+
+def switch_account(pane: str, *, home: str = "", account: str = "") -> str:
+    """Resume a conversation under another local account after the old process exits."""
+    if _pane(pane).get("agent") == "agy":
+        return _switch_agy(pane, account)
+    if account:
+        raise HelperError("--account 只適用於 Antigravity;Codex 會自己挑額度剩最多的帳號")
     homes: list[Path] = keepalive_runner.codex_homes()
     if len(homes) < 2:
         raise HelperError("這台機器至少要有兩個 Codex 帳號才能切換")

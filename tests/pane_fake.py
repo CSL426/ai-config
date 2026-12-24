@@ -20,11 +20,14 @@ BINARY = "/fake/bin/herdr"
 SOCKET = "/fake/herdr.sock"
 RULE = "─" * 20
 _RESUME = re.compile(
-    r"(?:^|\s)(?:claude -r (?P<claude>\S+)|codex resume (?P<codex>\S+)|agy --conversation=(?P<agy>\S+))"
+    r"(?:^|\s)(?:claude -r (?P<claude>\S+)|codex resume (?P<codex>\S+)"
+    r"|agy (?:--no-server )?--conversation=(?P<agy>\S+))"
 )
 # 不接回、開全新對話的啟動指令(換新版重開用)
-_FRESH = re.compile(r"^(?:\S+=\S+\s+)*(?:command\s+)?(?P<kind>claude|codex|agy)(?P<rc>\s+--rc)?\s*$")
-_ENV = re.compile(r"\b(CODEX_HOME|CODEX_SQLITE_HOME)=('[^']*'|\S+)")
+_FRESH = re.compile(
+    r"^(?:\w+=(?:'[^']*'|\S+)\s+)*(?:command\s+)?(?P<kind>claude|codex|agy)(?P<rc>\s+--rc)?(?:\s+--no-server)?\s*$"
+)
+_ENV = re.compile(r"\b(CODEX_HOME|CODEX_SQLITE_HOME|HOME)=('[^']*'|\S+)")
 
 
 class Clock:

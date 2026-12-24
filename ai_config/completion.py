@@ -57,8 +57,9 @@ MEMORY_COMMANDS = (
 )
 AGENTS_COMMANDS = (
     "list", "restart", "reload-plugins", "rc", "spawn", "send", "keep", "close", "reopen",
-    "switch-account", "remove-worktree", "prune-merged", "tidy",
+    "switch-account", "remove-worktree", "prune-merged", "tidy", "agy-accounts",
 )
+SPAWN_OPTIONS = ("--name", "--cwd", "--brief", "--prompt", "--keep", "--account")
 AUTOUPDATE_COMMANDS = (
     "status", "enable", "disable", "run", "restart-sessions", "reload-plugins", "tidy",
 )
@@ -75,6 +76,7 @@ def bash_completion() -> str:
     deploy_options = " ".join(DEPLOY_OPTIONS)
     memory_commands = " ".join(MEMORY_COMMANDS)
     agents_commands = " ".join(AGENTS_COMMANDS)
+    spawn_options = " ".join(SPAWN_OPTIONS)
     hooks_commands = " ".join(HOOKS_COMMANDS)
     autoupdate_commands = " ".join(AUTOUPDATE_COMMANDS)
     shells = " ".join(SHELLS)
@@ -141,13 +143,15 @@ def bash_completion() -> str:
             elif [[ "${{COMP_WORDS[2]}}" == restart ]]; then
                 COMPREPLY=( $(compgen -W '--stale --handoff --model --effort --dry-run' -- "$current") )
             elif [[ "${{COMP_WORDS[2]}}" == spawn ]]; then
-                COMPREPLY=( $(compgen -W 'claude codex agy --name --cwd --brief --prompt --keep' -- "$current") )
+                COMPREPLY=( $(compgen -W 'claude codex agy {spawn_options}' -- "$current") )
             elif [[ "${{COMP_WORDS[2]}}" == reload-plugins ]]; then
                 COMPREPLY=( $(compgen -W '--dry-run --wait' -- "$current") )
             elif (( COMP_CWORD == 3 )) && [[ "${{COMP_WORDS[2]}}" == rc ]]; then
                 COMPREPLY=( $(compgen -W 'status enable disable' -- "$current") )
             elif [[ "${{COMP_WORDS[2]}}" == tidy ]]; then
                 COMPREPLY=( $(compgen -W '--dry-run --yes --older-than-hours --json' -- "$current") )
+            elif [[ "${{COMP_WORDS[2]}}" == agy-accounts ]]; then
+                COMPREPLY=( $(compgen -W 'setup remove --original --add --default' -- "$current") )
             fi
             ;;
         apps)
@@ -189,6 +193,7 @@ def powershell_completion() -> str:
     deploy_options = ", ".join(f"'{value}'" for value in DEPLOY_OPTIONS)
     memory_commands = ", ".join(f"'{value}'" for value in MEMORY_COMMANDS)
     agents_commands = ", ".join(f"'{value}'" for value in AGENTS_COMMANDS)
+    spawn_options = ", ".join(f"'{value}'" for value in SPAWN_OPTIONS)
     hooks_commands = ", ".join(f"'{value}'" for value in HOOKS_COMMANDS)
     shells = ", ".join(f"'{value}'" for value in SHELLS)
     return f"""Register-ArgumentCompleter -CommandName @('ai-config', 'acg') -ScriptBlock {{
@@ -305,7 +310,7 @@ def powershell_completion() -> str:
                 $candidates = @('--stale', '--handoff', '--model', '--effort', '--dry-run')
             }}
             elseif ($arguments[1] -eq 'spawn') {{
-                $candidates = @('claude', 'codex', 'agy', '--name', '--cwd', '--brief', '--prompt', '--keep')
+                $candidates = @('claude', 'codex', 'agy', {spawn_options})
             }}
             elseif ($arguments[1] -eq 'reload-plugins') {{
                 $candidates = @('--dry-run', '--wait')
@@ -315,6 +320,9 @@ def powershell_completion() -> str:
             }}
             elseif ($arguments[1] -eq 'tidy') {{
                 $candidates = @('--dry-run', '--yes', '--older-than-hours', '--json')
+            }}
+            elseif ($arguments[1] -eq 'agy-accounts') {{
+                $candidates = @('setup', 'remove', '--original', '--add', '--default')
             }}
             else {{
                 $candidates = @()

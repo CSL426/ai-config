@@ -596,7 +596,7 @@ def _agy(monkeypatch: pytest.MonkeyPatch, replies: list) -> list:
     from ai_config import locking
 
     calls = []
-    monkeypatch.setattr(keepalive_runner, "_agy_listing", lambda: "gemini-3.8-flash-low\tFlash\n")
+    monkeypatch.setattr(keepalive_runner, "_agy_listing", lambda *_: "gemini-3.8-flash-low\tFlash\n")
     # 鎖檔放在暫存區,不碰這台真的 ~/.ai-config-backup
     monkeypatch.setattr(locking, "BACKUP_BASE", Path(keepalive_settings._state_dir()) / "locks")
 
@@ -717,7 +717,7 @@ def test_each_agy_group_keeps_its_own_conversation(
     state: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = _agy(monkeypatch, [(0, "f"), (0, "g"), (0, "c"), (0, "f"), (1, ""), (0, "c2"), (0, "c2")])
-    monkeypatch.setattr(keepalive_runner, "_agy_listing", lambda: (
+    monkeypatch.setattr(keepalive_runner, "_agy_listing", lambda *_: (
         "gemini-3.8-flash-low\tFlash\ngemini-4-argon-low\tArgon\ngpt-oss-120b-medium\tGPT\n"
     ))
 
@@ -772,7 +772,7 @@ def _quota_agy(monkeypatch: pytest.MonkeyPatch, state: Path) -> list:
 
     monkeypatch.setattr(locking, "BACKUP_BASE", state / "locks")
     monkeypatch.setattr(keepalive_runner, "_this_month", lambda: "2026-11")
-    monkeypatch.setattr(keepalive_runner, "_agy_listing", lambda: "gemini-4-argon-low\tArgon\n")
+    monkeypatch.setattr(keepalive_runner, "_agy_listing", lambda *_: "gemini-4-argon-low\tArgon\n")
     calls = []
 
     def run(argv, **kwargs):
