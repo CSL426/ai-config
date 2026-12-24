@@ -54,15 +54,10 @@ change.
 
 ## Verification
 
-Run before committing implementation changes:
-
-```bash
-python -m pytest
-ruff check ai_config tests
-pyright
-bash -n install.sh
-git diff --check
-```
+Run `scripts/check.sh` before committing implementation changes: ruff, pyright
+and every test file in parallel (a file name runs only that one). The `verify`
+skill (`.claude/skills/verify/SKILL.md`) says what else a change needs, such as
+a run in a real pane, and what counts as passed.
 
 Native Windows CI on Python 3.11 and 3.12 is required for path, Junction,
 PowerShell, encoding, and filesystem timestamp behavior.

@@ -18,7 +18,8 @@ trustedFolders.json
 /.worktree/
 /.hallmark/
 .antigravitycli/
-.claude/
+.claude/*
+!.claude/skills/
 .pytest_cache/
 
 # Editor files
