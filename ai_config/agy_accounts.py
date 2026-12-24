@@ -356,7 +356,7 @@ def _powershell_block() -> str:
         launch = " ".join(["& $exe", *flags(str(account.home)), "@rest"])
         cases.append(
             f"    {quoted(account.name)} {{\n"
-            f"      & {quoted(paths.HOME / '.local' / 'bin' / 'acg.exe')} __agy-prepare {account.name} "
+            f"      & {quoted(paths.standalone_install_path())} __agy-prepare {account.name} "
             f"{quoted(account.home)}\n"
             "      if ($LASTEXITCODE -ne 0) { return }\n"
             f"      {save}\n"

@@ -15,6 +15,7 @@ a nightly adopt that only 1.0.104 does. Pinned, /acg moves only when acg
 does. Antigravity installs from a local directory of this exact version.
 """
 
+import contextlib
 import copy
 import gzip
 import io
@@ -950,6 +951,58 @@ def _agy_plugin_dir(repository: str, ref: "str | None") -> Iterator[Path]:
         yield _download_plugin_source(repository, ref, Path(tmp))
 
 
+def _install_agy_plugin(agy: str, source: Path, home: "Path | None" = None) -> "subprocess.CompletedProcess[str]":
+    env = None if home is None else {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
+    return subprocess.run(
+        [agy, "plugin", "install", str(source)],
+        capture_output=True, text=True, **UTF8, timeout=_SUBPROCESS_TIMEOUT,
+        check=False, stdin=subprocess.DEVNULL, env=env,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+def _update_agy_plugin_in_place(agy: str, source: Path) -> str:
+    """Bring the installed plugin up to date file by file; '' when done, else why not.
+
+    agy swaps the whole folder, which Windows refuses while any Antigravity
+    holds it, so an editor left open kept the plugin versions behind
+    (2026-12-24: 1.0.182 under acg 1.0.196). agy writes the new copy into an
+    empty home instead, and only the files move over. The version file goes
+    last: an update that stopped halfway still counts as the old version.
+    """
+    root = _agy_plugin_root()
+    version_file = Path(".claude-plugin", "plugin.json")
+    if not _is_valid_plugin_dir(root, None, allowed_root=HOME):
+        return "還沒裝過,不能就地更新"
+    with tempfile.TemporaryDirectory(prefix="acg-agy-plugin-", ignore_cleanup_errors=True) as tmp:
+        home = Path(tmp)
+        done = _install_agy_plugin(agy, source, home)
+        fresh = home / ".gemini" / "config" / "plugins" / MARKETPLACE
+        if done.returncode != 0 or not _is_valid_plugin_dir(fresh, _plugin_version_in(source), allowed_root=home):
+            return _error_summary(done) or "agy 沒有產生新的外掛"
+        wanted = {path.relative_to(fresh) for path in fresh.rglob("*") if path.is_file()}
+        for relative in sorted(wanted, key=lambda path: (path == version_file, path)):
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            handle, staged = tempfile.mkstemp(prefix=".acg-", dir=target.parent)
+            os.close(handle)
+            try:
+                shutil.copyfile(fresh / relative, staged)
+                shutil.copymode(fresh / relative, staged)
+                os.replace(staged, target)
+            except BaseException:
+                os.unlink(staged)
+                raise
+    for path in sorted(root.rglob("*"), reverse=True):
+        relative = path.relative_to(root)
+        # .in_use 是 agy 記錄哪些行程在用這個外掛的地方
+        if relative.parts[0] == ".in_use" or relative in wanted:
+            continue
+        with contextlib.suppress(OSError):    # 刪不掉的舊檔不影響新版;資料夾只有空的刪得掉
+            path.rmdir() if path.is_dir() else path.unlink()
+    return ""
+
+
 def _ensure_agy(repository: str) -> None:
     agy = agy_binary()
     if agy is None:
@@ -962,18 +1015,12 @@ def _ensure_agy(repository: str) -> None:
         return
     try:
         with _agy_plugin_dir(repository, ref) as source_dir:
-            done = subprocess.run(
-                [agy, "plugin", "install", str(source_dir)],
-                capture_output=True, text=True, **UTF8, timeout=_SUBPROCESS_TIMEOUT,
-                check=False, stdin=subprocess.DEVNULL,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
+            done = _install_agy_plugin(agy, source_dir)
             if done.returncode != 0:
-                log_warn(
-                    f"Antigravity 沒有裝上 /acg:"
-                    f"{_error_summary(done) or f'exit {done.returncode}'}"
-                )
-                return
+                reason = _error_summary(done) or f"exit {done.returncode}"
+                if installed is None or (left := _update_agy_plugin_in_place(agy, source_dir)):
+                    log_warn(f"Antigravity 沒有裝上 /acg:{reason}" + (f";{left}" if installed else ""))
+                    return
             log_success("已在 Antigravity 裝上 acg plugin")
     except (
         OSError, ValueError, RuntimeError, subprocess.SubprocessError,

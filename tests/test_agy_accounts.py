@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -205,7 +206,8 @@ def test_the_powershell_function_restores_the_environment(two: Path, tmp_path: P
     # 用 cmd 內建的指令代替 agy.exe,印出它看到的環境
     body = agy_accounts._powershell_block().replace(
         "(Get-Command agy -CommandType Application | Select-Object -First 1).Source", "'Show-Env'",
-    ).replace(f"'{paths.HOME / '.local' / 'bin' / 'acg.exe'}'", "'Set-Ok'")
+    ).replace(f"'{paths.standalone_install_path()}'", "'Set-Ok'")
+    assert "Show-Env" in body and "Set-Ok" in body
     script.write_text(
         "function Show-Env { \"$env:HOME|$env:SSH_CONNECTION|$($args -join ',')\" }\n"
         "function Set-Ok { $global:LASTEXITCODE = 0 }\n"
@@ -219,6 +221,14 @@ def test_the_powershell_function_restores_the_environment(two: Path, tmp_path: P
     assert done.stdout.split() and done.stdout.splitlines() == [
         f"{two / '.agy-set'}|127.0.0.1 0 127.0.0.1 22|--no-server,usage", "before||usage", "before|",
     ], done.stderr
+
+
+def test_the_powershell_function_runs_the_program_the_installer_puts_there(two: Path) -> None:
+    """2026-12-24: it named acg.exe, which only ever is acg.cmd, so a plain `agy` failed in PowerShell."""
+    called = [line.split("'")[1] for line in agy_accounts._powershell_block().splitlines() if "__agy-prepare" in line]
+    assert called == [str(paths.standalone_install_path())]
+    installer = (REPO / "install.ps1").read_text(encoding="utf-8")
+    assert re.search(r"Join-Path \$BinDir '?ai-config\.exe", installer)
 
 
 def test_setup_and_remove_leave_the_rest_of_the_startup_file(home: Path) -> None:
