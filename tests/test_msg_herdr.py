@@ -844,3 +844,23 @@ def test_send_herdr_wait_zero_refuses_missing_or_mismatched_agent(
 
     with pytest.raises(messaging.MessagingError, match=pattern):
         messaging.send_herdr(peer, "body", "abc123", wait=0)
+
+
+# Claude 2.1.357 忙碌時的實際輸入框(herdr 擷取,2026-12-24):只有 ❯ 變暗,打進去的字照常
+_BUSY_MARKER = "\x1b[0m\x1b[2m\x1b[38;5;7m❯\xa0\x1b[0m"
+
+
+@pytest.mark.parametrize(("inside", "state", "draft"), [
+    (_BUSY_MARKER, "empty", ""),
+    (f"{_BUSY_MARKER}忙碌中的草稿", "draft", "忙碌中的草稿"),
+    (f"{_BUSY_MARKER}\x1b[38;5;12m/model\x1b[0m", "draft", "/model"),
+    (f"{_BUSY_MARKER}\n  第二行才有字", "draft", "第二行才有字"),
+    (f"{_BUSY_MARKER}\x1b[2m建議的下一句\x1b[0m", "empty", ""),
+    ("● 沒有提示符號,是選單", "no_prompt", ""),
+])
+def test_a_busy_claude_dims_its_prompt_marker_but_not_a_draft(inside: str, state: str, draft: str) -> None:
+    """2026-12-24: every message to a working Claude was refused, "no input box"."""
+    rule = "─" * 30
+    screen = f"✽ Roosting… (13s)\n{rule}\n{inside}\n{rule}\n  ⏵⏵ auto mode on · esc to interrupt\n"
+    assert messaging._input_state(screen, "claude") == state
+    assert messaging.draft_text(screen, "claude") == draft

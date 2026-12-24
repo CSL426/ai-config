@@ -1120,16 +1120,36 @@ def _input_state(screen: str, tool: str = "claude") -> str:
     """Inspect the recipient's input box: 'empty', 'draft', or 'no_prompt'."""
     markers = _PROMPT_MARKERS.get(tool, _ALL_MARKERS)
     raw_lines = _strip_ansi(screen).splitlines()
-    clean_lines = _strip_ansi(screen, drop_dim=True, drop_muted=True).splitlines()
+    clean_lines = _undimmed_lines(screen, tool)
     if tool == "codex":
         return _codex_input_state(raw_lines, clean_lines, markers)
     return _ruled_input_state(raw_lines, clean_lines, markers)
 
 
+def _undimmed_lines(screen: str, tool: str) -> list[str]:
+    """The screen without dimmed text, keeping a dimmed prompt marker.
+
+    Claude dims its `❯` for as long as it is working (2.1.357), while a draft
+    typed meanwhile keeps its normal colour. Dropped with the placeholder
+    text, the marker took the whole input box with it, and no message
+    reached a busy Claude.
+    """
+    clean = _strip_ansi(screen, drop_dim=True, drop_muted=True).splitlines()
+    if tool == "codex":
+        return clean
+    markers = _PROMPT_MARKERS.get(tool, _ALL_MARKERS)
+    raw = _strip_ansi(screen).splitlines()
+    for i, line in enumerate(raw[:len(clean)]):
+        marker = next((m for m in markers if line.lstrip().startswith(m)), None)
+        if marker is not None and not clean[i].lstrip().startswith(marker):
+            clean[i] = f"{marker} {clean[i].strip()}"
+    return clean
+
+
 def draft_text(screen: str, tool: str = "claude", limit: int = 60) -> str:
     """The first line of what sits in the input box, shortened, so a person can tell whose it is."""
     markers = _PROMPT_MARKERS.get(tool, _ALL_MARKERS)
-    lines = [line.strip() for line in _strip_ansi(screen, drop_dim=True, drop_muted=True).splitlines()]
+    lines = [line.strip() for line in _undimmed_lines(screen, tool)]
     start = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith(markers)), None)
     if start is None:
         return ""
