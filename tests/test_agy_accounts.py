@@ -17,6 +17,7 @@ from ai_config import (
     agy_accounts,
     config,
     handoff_restart,
+    helper_watch,
     keepalive_runner,
     keepalive_settings,
     pane_agents,
@@ -252,6 +253,139 @@ def test_acg_started_by_an_added_account_sees_the_real_home(two: Path) -> None:
     done = subprocess.run([sys.executable, "-c", code], env={**env, "HOME": str(stranger)}, capture_output=True,
                           text=True, check=True, encoding="utf-8")
     assert done.stdout.split() == [str(stranger), str(stranger)]
+
+
+# ─── what an independent review reproduced (2026-12-24) ───────
+
+
+@pytest.mark.parametrize("folder", ["", ".gemini", ".gemini/antigravity-cli", ".config"])
+def test_an_account_folder_that_is_a_link_is_never_used(two: Path, folder: str) -> None:
+    """Linked back, the two accounts would hold one and the same sign-in file."""
+    own = two / ".agy-set" / folder
+    shutil.move(own, two.parent / "moved")
+    own.symlink_to(two / folder, target_is_directory=True)
+    settings = two / ".gemini" / "antigravity-cli" / "settings.json"
+
+    with pytest.raises(agy_accounts.AccountError, match="是連結"):
+        agy_accounts.ensure(str(two / ".agy-set"))
+
+    assert not settings.is_symlink() and settings.read_text(encoding="utf-8") == "{}"
+
+
+def test_a_kept_copy_never_replaces_an_earlier_one(two: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class Noon(agy_accounts.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 1, 1)
+
+    monkeypatch.setattr(agy_accounts, "datetime", Noon)
+    link = two / ".agy-set" / ".gemini" / "antigravity-cli" / "settings.json"
+    for content in ("first", "second"):
+        link.unlink()
+        link.write_text(content, encoding="utf-8")
+        agy_accounts.prepare(agy_accounts.find("set"))
+    kept = sorted(path.read_text(encoding="utf-8") for path in link.parent.glob("settings.json.own-*"))
+    assert kept == ["first", "second"]
+
+
+def test_a_startup_file_is_never_written_through_a_link(tmp_path: Path) -> None:
+    rc, private = tmp_path / ".bashrc", tmp_path / "private"
+    rc.write_text("before\n", encoding="utf-8")
+    private.write_text("mine", encoding="utf-8")
+    try:
+        for name in ("..bashrc.acg-new", ".bashrc.acg-bak"):
+            (tmp_path / name).symlink_to(private)
+    except OSError as exc:
+        pytest.skip(f"cannot create symlinks here: {exc}")
+
+    assert shell_block.write(rc, "# >", "# <", "# >\nx\n# <")
+
+    assert private.read_text(encoding="utf-8") == "mine" and not rc.is_symlink()
+
+
+def test_settings_between_two_unfinished_blocks_are_not_dropped(tmp_path: Path) -> None:
+    rc = tmp_path / ".bashrc"
+    rc.write_text("a\n# >\nexport KEEP=1\n# >\nx\n# <\nb\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="少了結尾"):
+        shell_block.drop(rc, "# >", "# <")
+    assert "KEEP" in rc.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("said", ["cannot check sign in: offline", ""])
+def test_an_answer_agy_does_not_give_is_not_taken_for_signed_out(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, said: str,
+) -> None:
+    monkeypatch.setattr(
+        agy_accounts.subprocess, "run", lambda args, **_kw: subprocess.CompletedProcess(args, 2, said, ""))
+    with pytest.raises(agy_accounts.AccountError, match="看不懂"):
+        agy_accounts.usage(tmp_path)
+
+
+def test_a_name_never_changes_which_account_it_means(two: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(agy_accounts.AccountError, match="remove"):
+        agy_accounts.setup("set", ["csl"], "csl")
+    assert [account.name for account in agy_accounts.accounts()] == ["csl", "set"]
+
+    # 舊終端機裡的函式帶著它當時的資料夾
+    assert agy_accounts.run_prepare(["set", str(two / ".agy-old")]) == 1
+    assert "新的終端機" in capsys.readouterr().err
+
+
+def test_a_setup_or_removal_that_fails_changes_nothing(home: Path) -> None:
+    rc = shell_block.posix_rc()
+    rc.write_text(f"{agy_accounts.BLOCK_BEGIN}\nunfinished\n", encoding="utf-8")
+    with pytest.raises(agy_accounts.AccountError, match="少了結尾"):
+        agy_accounts.setup("csl", ["set"])
+    assert agy_accounts.accounts() == []
+
+    config.save_value(agy_accounts.CONFIG_KEY, {"original": "csl", "added": ["set"], "default": "csl"})
+    with pytest.raises(agy_accounts.AccountError, match="少了結尾"):
+        agy_accounts.remove()
+    assert len(agy_accounts.accounts()) == 2
+
+
+@posix_only
+@pytest.mark.parametrize("env", [{}, {"HOME": "/somewhere/else"}])
+def test_a_pane_of_unknown_account_is_not_exited(fake: pane_fake.FakeHerdr, env: dict) -> None:
+    fake.add("w1:p2", kind="agy", real=CONVERSATION, env=env)
+    outcome = agents_restart.restart_pane("w1:p2")
+    assert outcome.status == "skipped" and "分不出" in outcome.detail
+    assert fake.typed == []
+
+
+@posix_only
+def test_no_path_starts_an_added_account_that_is_not_separate(
+    fake: pane_fake.FakeHerdr, two: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake.add("w1:p2", kind="agy", real=CONVERSATION, env={"HOME": str(two / ".agy-set")})
+    monkeypatch.setattr(agy_accounts, "_binary_mark", lambda: "agy 2")
+    monkeypatch.setattr(agy_accounts, "usage", lambda home, **_: (True, "Weekly Limit Remaining 80%"))
+    monkeypatch.setattr(pane_agents, "pane_stale", lambda kind, pid, **_kw: True)
+    monkeypatch.setattr(handoff_restart, "_require_pending", lambda *a: None)
+    monkeypatch.setattr(helper_watch, "_closed", lambda: [
+        {"kind": "agy", "session": CONVERSATION, "cwd": str(two), "env": {"HOME": str(two / ".agy-set")}}])
+    monkeypatch.setattr(agent_helpers, "open_pane", lambda *a, **k: pytest.fail("must not open a pane"))
+
+    assert agents_restart.restart_pane("w1:p2").status == "skipped"
+    with pytest.raises(pane_driver.PaneError, match="沒有啟動"):
+        handoff_restart.restart("w1:p2", CONVERSATION, "一條線")
+    with pytest.raises(pane_driver.PaneError, match="沒有啟動"):
+        helper_watch.reopen(CONVERSATION)
+    assert fake.typed == []
+
+
+@posix_only
+def test_a_switch_that_does_not_come_up_returns_to_the_old_account(
+    fake: pane_fake.FakeHerdr, two: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(agy_accounts, "usage", lambda home, **_: (True, "Weekly Limit Remaining 80%"))
+    pane = fake.add("w1:p2", kind="agy", real=CONVERSATION, env={"HOME": str(two)})
+    fake.on_submit = lambda _pane, line: ".agy-set" in line   # 新帳號的 agy 起不來
+
+    with pytest.raises(pane_driver.PaneError, match="已用原本的帳號接回"):
+        agent_helpers.switch_account("w1:p2", account="set")
+
+    assert pane.kind == "agy" and pane.real == CONVERSATION and pane.env["HOME"] == str(two)
 
 
 # ─── panes ────────────────────────────────────────────────────

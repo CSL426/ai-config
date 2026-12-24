@@ -357,6 +357,22 @@ def _identity(pane: str, agent: dict, kind: pane_agents.Kind, pid: int) -> str:
     return pane_driver.current_session(pane, agent, kind, pid)
 
 
+def check_agy_account(home: str) -> None:
+    """Refuse, before anything is typed, to start agy where it could run as another account."""
+    try:
+        agy_accounts.ensure(home)
+    except (agy_accounts.AccountError, OSError) as exc:
+        raise PaneError(f"{exc};沒有動這格") from exc
+
+
+def account_env(kind: pane_agents.Kind, pid: int) -> dict:
+    """The account to bring this pane back on; raises when it cannot be told or must not start."""
+    env = pane_agents.account_env(kind, pid)
+    if kind == pane_agents.AGY and agy_accounts.accounts():
+        check_agy_account(env.get("HOME", ""))
+    return env
+
+
 def _resume_command(
     kind: pane_agents.Kind, session: str, cenv: dict, bridge: str, *, force_rc: bool = False,
 ) -> str:
@@ -574,7 +590,10 @@ def _restart_locked(pane: str, kind: pane_agents.Kind, agy_home: str = "") -> Re
         return RestartOutcome(pane, kind.name, "skipped", "讀不到 session id，無法安全重開")
 
     # 行程離開後 /proc/<pid>/environ 就讀不到了:帳號環境要在 /exit 之前記下
-    cenv = {"HOME": agy_home} if agy_home else pane_agents.account_env(kind, pid)
+    original = account_env(kind, pid)
+    if agy_home:
+        check_agy_account(agy_home)
+    cenv = {"HOME": agy_home} if agy_home else original
     try:
         printed = pane_driver.exit_agent(pane, kind, session, pid)
     except pane_driver.BackgroundWorkRunning as exc:
@@ -609,6 +628,14 @@ def _restart_locked(pane: str, kind: pane_agents.Kind, agy_home: str = "") -> Re
             clear_failure(pane)
             return RestartOutcome(pane, kind.name, "restarted", f"已重開並驗證 session {session}")
 
+    if agy_home:
+        # 換帳號沒成功:回到原本的帳號,對話還是同一段
+        resume_cmd = _resume_command(kind, session, original, bridge)
+        if not _before_retry(pane, kind, session) and not _resume_and_verify(
+            pane, kind, session, bridge, resume_cmd, pid, terminal,
+        ):
+            _restore_agent_name(pane, agent_name)
+            return RestartOutcome(pane, kind.name, "failed", f"沒有換成帳號：{last_error}；已用原本的帳號接回對話")
     _ensure_not_bare_shell(pane, resume_cmd, pid, terminal)
     return _fail(pane, kind.name, f"重試後仍失敗：{last_error}{note}")
 

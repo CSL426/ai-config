@@ -19,12 +19,14 @@ machine's acg config.json, which is never synced.
 """
 
 import contextlib
+import itertools
 import os
 import re
 import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from fnmatch import fnmatch
@@ -32,6 +34,7 @@ from pathlib import Path
 
 from . import AGY_ACCOUNT_MARKER, config, paths, shell_block
 from .autoupdate import state_dir
+from .locking import exclusive_lock
 from .subproc import UTF8, no_window
 
 CONFIG_KEY = "agy_accounts"
@@ -56,6 +59,8 @@ _OWN = (
     )),
 )
 _QUOTA_ROW = "Limit Remaining"
+_ASKS_TO_SIGN_IN = "please sign in to view account usage"
+_LOCK_WAIT = 10.0
 # agy 看到任一個 SSH 變數就把登入存成檔案(composite_token_storage: SSH session detected)
 _SSH_SESSION = {"SSH_CONNECTION": "127.0.0.1 0 127.0.0.1 22"}
 
@@ -75,9 +80,12 @@ class Account:
 def accounts() -> list[Account]:
     """This machine's accounts, the original first; empty when only one is in use."""
     try:
-        raw = config.load_config().get(CONFIG_KEY)
+        return _parse(config.load_config().get(CONFIG_KEY))
     except config.ConfigError:
         return []
+
+
+def _parse(raw: object) -> list[Account]:
     if not isinstance(raw, dict):
         return []
     original, added, default = raw.get("original"), raw.get("added"), raw.get("default")
@@ -138,17 +146,45 @@ def shell_argv(home: str, *args: str) -> list[str]:
 # ─── an added account's home ──────────────────────────────────
 
 
+def ensure(home: str) -> None:
+    """Raise unless agy may be started in this home as the account it belongs to."""
+    account = next((found for found in accounts() if str(found.home) == home), None)
+    if account is None:
+        raise AccountError("分不出這是哪一個 Antigravity 帳號")
+    if not account.original:
+        require_separate_sign_in()
+        for note in prepare(account):
+            from .shared_hooks import _log
+
+            _log("agy-accounts", note)
+
+
 def prepare(account: Account) -> list[str]:
     """Bring the links of an added account up to date; returns what a person should know."""
     if account.original:
         return []
+    deadline = time.monotonic() + _LOCK_WAIT
+    while True:
+        # 兩格同時啟動時一個一個來:一起搬同一個檔會把備份蓋掉
+        with exclusive_lock(".acg-agy-accounts.lock") as acquired:
+            if acquired:
+                return _prepare(account)
+        if time.monotonic() > deadline:
+            raise AccountError("另一個 acg 正在整理 Antigravity 帳號,請再試一次")
+        time.sleep(0.1)
+
+
+def _prepare(account: Account) -> list[str]:
     home, notes = account.home, []
-    if home.is_symlink():
-        raise AccountError(f"{home} 是連結,沒有動它")
-    for folder in (".config", _CLI):
-        (home / folder).mkdir(parents=True, exist_ok=True, mode=0o700)
+    for folder in ("", ".config", ".gemini", _CLI):
+        own = home / folder
+        # 這幾層要是帳號自己的資料夾:其中一層是連結的話,登入檔就跟原本的帳號是同一份
+        own.mkdir(parents=True, exist_ok=True, mode=0o700)
+        expected = Path(os.path.realpath(paths.HOME), home.name, folder)
+        if own.is_symlink() or os.path.normcase(os.path.realpath(own)) != os.path.normcase(expected):
+            raise AccountError(f"{own} 是連結,沒有動它")
     marker = home / AGY_ACCOUNT_MARKER
-    if not marker.is_file():
+    if not marker.is_file() or marker.read_text(encoding="utf-8").strip() != str(paths.HOME):
         marker.write_text(f"{paths.HOME}\n", encoding="utf-8")
     for folder, own in _OWN:
         source = paths.HOME / folder
@@ -170,7 +206,11 @@ def _link(source: Path, link: Path) -> list[str]:
         link.unlink()
     elif link.exists():
         # agy 存檔時可能把連結換成一般檔案,兩個帳號的設定就此分開:留備份、說一聲再接回
-        kept = link.with_name(f"{link.name}.own-{datetime.now():%Y%m%d%H%M%S}")
+        stamp = f"{link.name}.own-{datetime.now():%Y%m%d%H%M%S}"
+        kept = next(
+            path for path in (link.with_name(f"{stamp}{'-' * bool(n)}{n or ''}") for n in itertools.count())
+            if not os.path.lexists(path)
+        )
         os.replace(link, kept)
         notes.append(f"{link} 已經不是共用的連結;原檔留在 {kept},已重新接回共用的那份")
     with contextlib.suppress(FileExistsError):    # 同時開兩格時,另一格剛接好
@@ -184,6 +224,9 @@ def run_prepare(args: list[str]) -> int:
 
     try:
         account = find(args[0] if args else "")
+        if len(args) > 1 and args[1] != str(account.home):
+            # 開著的終端機還留著改名前的函式:照它啟動會是另一個帳號
+            raise AccountError(f"{account.name} 的設定改過了;請開新的終端機再執行 agy {account.name}")
         require_separate_sign_in()
         for note in prepare(account):
             print(f"acg:{note}", file=sys.stderr)
@@ -212,7 +255,7 @@ def usage(home: Path, *, timeout: float = 40.0) -> tuple[bool, str]:
     if rows:
         return True, "\n".join(rows)
     said = f"{done.stdout}\n{done.stderr}"
-    if "sign in" in said.lower():
+    if _ASKS_TO_SIGN_IN in said.lower():
         return False, "還沒登入"
     raise AccountError(f"看不懂 agy usage 的回答:{' '.join(said.split())[:200] or f'exit {done.returncode}'}")
 
@@ -225,7 +268,7 @@ def _binary_mark() -> str:
     if not found:
         raise AccountError("找不到 agy")
     stat = os.stat(found)
-    return f"{os.path.realpath(found)} {stat.st_size} {stat.st_mtime_ns}"
+    return f"{os.path.realpath(found)} {stat.st_size} {stat.st_mtime_ns} {stat.st_ino} {stat.st_ctime_ns}"
 
 
 def require_separate_sign_in() -> None:
@@ -259,11 +302,22 @@ def setup(original: str, added: list[str], default: str = "") -> list[str]:
     default = default or original
     if default not in names:
         raise AccountError(f"預設帳號 {default} 不在名單裡")
+    wanted = {"original": original, "added": added, "default": default}
+    known = {account.name: account.home for account in accounts()}
+    planned = _parse(wanted)
+    if moved := [account.name for account in planned if known.get(account.name, account.home) != account.home]:
+        raise AccountError(
+            f"{'、'.join(moved)} 會換成另一個帳號,開著的終端機還會照舊的對應啟動;"
+            "先執行 acg agents agy-accounts remove,關掉用到 agy 的終端機,再重新設定"
+        )
     require_separate_sign_in()
-    config.save_value(CONFIG_KEY, {"original": original, "added": added, "default": default})
+    for path in _block_files():
+        # 寫不進去的啟動檔先擋下來,不要設定到一半
+        _check_block(path)
     lines = []
-    for account in accounts():
+    for account in planned:
         lines += prepare(account)
+    config.save_value(CONFIG_KEY, wanted)
     for path, changed in install_blocks():
         lines.append(f"{path}:agy 函式{'已寫入,開新的終端機後生效' if changed else '已經是最新的'}")
     return lines
@@ -274,11 +328,11 @@ def remove() -> list[str]:
     known = accounts()
     if not known:
         return ["這台本來就只有一個 Antigravity 帳號"]
+    files = [*shell_block.startup_files(), *shell_block.powershell_profiles()]
+    for path in files:
+        _check_block(path)
+    lines = [f"{path}:已拿掉 agy 函式" for path in files if shell_block.drop(path, BLOCK_BEGIN, BLOCK_END)]
     config.save_value(CONFIG_KEY, None)
-    lines = [
-        f"{path}:已拿掉 agy 函式" for path in [*shell_block.startup_files(), *shell_block.powershell_profiles()]
-        if shell_block.drop(path, BLOCK_BEGIN, BLOCK_END)
-    ]
     kept = "、".join(str(account.home) for account in known if not account.original)
     return [*lines, f"登入還留在 {kept},不要了再自己刪(裡面其他都是連結)"]
 
@@ -302,7 +356,8 @@ def _powershell_block() -> str:
         launch = " ".join(["& $exe", *flags(str(account.home)), "@rest"])
         cases.append(
             f"    {quoted(account.name)} {{\n"
-            f"      & {quoted(paths.HOME / '.local' / 'bin' / 'acg.exe')} __agy-prepare {account.name}\n"
+            f"      & {quoted(paths.HOME / '.local' / 'bin' / 'acg.exe')} __agy-prepare {account.name} "
+            f"{quoted(account.home)}\n"
             "      if ($LASTEXITCODE -ne 0) { return }\n"
             f"      {save}\n"
             f"      try {{ {put}; {launch} }} finally {{ {back} }}\n"
@@ -338,7 +393,9 @@ def block() -> str:
     cases = []
     for account in known:
         launch = shlex.join(["agy", *flags(str(account.home))])
-        ready = "" if account.original else f"command acg __agy-prepare {account.name} && "
+        ready = "" if account.original else (
+            f"command acg __agy-prepare {account.name} {shlex.quote(str(account.home))} && "
+        )
         # Windows 上原本的帳號照平常的環境跑;別處寫明 HOME,從另一個帳號開的 shell 裡也換得回來
         env = "" if account.original and os.name == "nt" else f"{_posix_env(account.home)} "
         cases.append(f'    {account.name}) {ready}{env}command {launch} "$@" ;;')
@@ -364,9 +421,20 @@ def _write_block(path: Path) -> bool:
         raise AccountError(str(exc)) from exc
 
 
+def _block_files() -> list[Path]:
+    return [shell_block.posix_rc(), *shell_block.powershell_profiles()]
+
+
+def _check_block(path: Path) -> None:
+    try:
+        shell_block.check(path, BLOCK_BEGIN, BLOCK_END)
+    except ValueError as exc:
+        raise AccountError(str(exc)) from exc
+
+
 def install_blocks() -> list[tuple[Path, bool]]:
     """The function in the login shell's startup file, and on Windows in PowerShell's too."""
-    return [(path, _write_block(path)) for path in [shell_block.posix_rc(), *shell_block.powershell_profiles()]]
+    return [(path, _write_block(path)) for path in _block_files()]
 
 
 def refresh() -> list[str]:

@@ -289,7 +289,7 @@ def _send_agy(args: list, tool: str) -> int:
         for account in agy_accounts.accounts() or [None]:
             if account is not None and not account.original:
                 try:
-                    agy_accounts.require_separate_sign_in()
+                    agy_accounts.ensure(str(account.home))
                 except (agy_accounts.AccountError, OSError) as exc:
                     _append_log(f"{account.name}: skipped, {exc}", tool)
                     worst = 1

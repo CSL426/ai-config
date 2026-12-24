@@ -12,17 +12,16 @@ def _use_the_real_home() -> None:
     import, before any module works out its paths, and the processes acg
     starts get the real home too.
     """
-    home = os.environ.get("HOME", "") or (os.environ.get("USERPROFILE", "") if os.name == "nt" else "")
-    if not home:
-        return
-    try:
-        real = Path((Path(home) / AGY_ACCOUNT_MARKER).read_text(encoding="utf-8").strip())
-    except (OSError, ValueError):
-        return
-    if real.is_absolute() and real.is_dir() and Path(home).parent == real:
-        os.environ["HOME"] = str(real)
-        if os.name == "nt":
-            os.environ["USERPROFILE"] = str(real)
+    for name in ("HOME", "USERPROFILE") if os.name == "nt" else ("HOME",):
+        home = Path(os.environ.get(name) or ".")
+        if not home.is_absolute() or not home.name.startswith(".agy-"):
+            continue
+        try:
+            real = Path((home / AGY_ACCOUNT_MARKER).read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            continue
+        if real.is_absolute() and real.is_dir() and home.parent == real:
+            os.environ[name] = str(real)
 
 
 _use_the_real_home()

@@ -558,8 +558,10 @@ def reopen(session: str = "") -> str:
         key: saved[key] for key in (("HOME",) if kind == pane_agents.AGY else ("CODEX_HOME", "CODEX_SQLITE_HOME"))
         if isinstance(saved.get(key), str)
     } if isinstance(saved, dict) else {}
-    from .agents_restart import _resume_command
+    from .agents_restart import _resume_command, check_agy_account
 
+    if kind == pane_agents.AGY and env:
+        check_agy_account(env.get("HOME", ""))
     # 會改到 Codex 狀態的解封放最後:id 不對、不在 herdr 裡都要先被擋下
     pane = helpers.open_pane(
         kind.name, cwd, str(row.get("label") or f"接回的 {kind.name}"),

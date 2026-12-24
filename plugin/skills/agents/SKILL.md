@@ -198,7 +198,8 @@ acg agents agy-accounts remove
 - 只有登入各自一份，設定、技能、外掛、MCP 和對話都共用，一個帳號開的對話另一個可以接。名稱只記在這台，不同步。
 - 不帶參數會列出每個帳號和額度；`remove` 拿掉名稱和函式，登入會留著。
 - 招小弟指定帳號用 `acg agents spawn agy --account <名稱>`。重開窗格、交接清空、`reopen` 都會留在原本的帳號；沒有 `/proc` 的系統（macOS、原生 Windows）分不出窗格用哪個帳號，有兩個以上帳號時不重開 agy 窗格。keepalive 每個帳號各喚醒一次。
-- 使用者要把某一格換帳號時用 `acg agents switch-account <窗格> --account <名稱>`。**只在使用者開口時做**：Antigravity 不像 Codex 會自動換，輪流用帳號避開額度可能被停權。
+- 用哪個帳號由老大看額度決定（使用者 2026-12-24 同意）：招 agy 小弟前、或小弟額度用完時，先看 `acg agents agy-accounts` 的額度，選剩比較多的那個；已經開著的窗格用 `acg agents switch-account <窗格> --account <名稱>` 換，對話會接著走。換了要告訴使用者。
+- acg 不會像 Codex 那樣在背景自己換。Google 仍可能把頻繁切換當成避開額度而停權，所以工作需要才換，不要每件事都輪流。
 - 說「登入存在整台機器共用的地方」而沒有啟動，代表這版 agy 分不開帳號，照實告訴使用者，不要繞過。
 
 ## 封存拋棄式 Codex 對話

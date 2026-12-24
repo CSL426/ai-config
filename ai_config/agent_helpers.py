@@ -788,16 +788,18 @@ def _agy_home(pane: str) -> str:
 
 
 def _prepare_agy(account: agy_accounts.Account) -> None:
-    if not account.original:
-        agy_accounts.require_separate_sign_in()
-        agy_accounts.prepare(account)
+    try:
+        agy_accounts.ensure(str(account.home))
+    except (agy_accounts.AccountError, OSError) as exc:
+        raise HelperError(str(exc)) from exc
 
 
 def _switch_agy(pane: str, account: str) -> str:
-    """Resume an Antigravity conversation as another account; only ever because someone asked for it.
+    """Resume an Antigravity conversation as another account.
 
-    There is no automatic switch like Codex's: rotating accounts to get
-    around a quota can get them suspended.
+    The lead agent or the user decides from the quota; no hook does this in
+    the background as for Codex, since frequent rotation can get the
+    accounts suspended.
     """
     from . import agents_restart
 

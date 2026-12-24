@@ -951,9 +951,12 @@ quota; `remove` drops the names and the function and keeps the sign-ins.
 account (without `/proc` the account cannot be read, so with several accounts
 an agy pane is not restarted), `agents spawn agy --account <name>` picks one,
 and keepalive wakes each. `agents switch-account <pane> --account <name>`
-continues an agy conversation as another account. That only happens when the
-user asks: never rotate Antigravity accounts by yourself to get around a quota,
-which can get them suspended.
+continues an agy conversation as another account. The lead decides: read the
+quota with `agents agy-accounts` before recruiting an agy helper or when one
+runs out, and pick the account with more left. Nothing switches in the
+background the way Codex does. Google may still take frequent switching for a
+way around the quota and suspend the accounts, so switch when the work needs
+it, not on every task.
 
 The switch also happens by itself. Where it can work (two or more Codex
 accounts and `/proc`), `apply` gives Codex a built-in `PostModelRequest`

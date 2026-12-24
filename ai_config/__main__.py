@@ -169,7 +169,7 @@ def usage() -> None:
     print("                  move a Codex out of quota to another account, same session")
     print("                  (with two accounts and /proc this also happens by itself:")
     print("                  a PostModelRequest hook switches and types 繼續);")
-    print("                  an agy pane moves to --account, only when asked")
+    print("                  an agy pane moves to --account (never by itself)")
     print("  agents agy-accounts [setup --original <name> --add <name> [--default <name>] | remove]")
     print("                  several Antigravity accounts on this machine: `agy <name>` picks one;")
     print("                  settings, skills, plugins and conversations stay shared, only the")

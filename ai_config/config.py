@@ -237,15 +237,21 @@ def save_data_repo(
 
 def save_value(key: str, value: object, path: "Path | None" = None) -> Path:
     """Set one key of this machine's configuration, or drop it with None."""
+    # locking 要用到 paths,而 paths 要先讀這份設定
+    from .locking import exclusive_lock
+
     target = path or config_path()
-    # 讀不懂的檔不能蓋掉:裡面還有資料庫的位置
-    current = load_config(target)
-    if value is None:
-        current.pop(key, None)
-    else:
-        current[key] = value
-    target.parent.mkdir(parents=True, exist_ok=True)
-    return _write(target, current)
+    with exclusive_lock(".acg-config.lock") as acquired:
+        if not acquired:
+            raise ConfigError("另一個 acg 正在改這台的設定,請再試一次")
+        # 讀不懂的檔不能蓋掉:裡面還有資料庫的位置
+        current = load_config(target)
+        if value is None:
+            current.pop(key, None)
+        else:
+            current[key] = value
+        target.parent.mkdir(parents=True, exist_ok=True)
+        return _write(target, current)
 
 
 def _write(target: Path, current: "dict[str, Any]") -> Path:

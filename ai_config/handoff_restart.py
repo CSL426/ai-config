@@ -602,7 +602,7 @@ def _relaunch(
     terminal = str(pane_driver.pane_info(pane).get("terminal_id") or "")
     if not terminal:
         raise RestartError(f"讀不到窗格 {pane} 的終端 id;沒有重開")
-    cenv = pane_agents.account_env(kind, pid)
+    cenv = agents_restart.account_env(kind, pid)
     bridge = agents_restart._bridge(kind, pid)
     rc = kind == pane_agents.CLAUDE and (bool(bridge) or rc_autostart.enabled())
     agent_name = agents_restart._valid_agent_name(agent)
