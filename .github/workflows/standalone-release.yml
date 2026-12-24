@@ -16,6 +16,7 @@ on:
       - "install.sh"
       - "install.ps1"
       - "launcher/**"
+      - "hook/**"
       - ".github/workflows/standalone-release.yml"
   workflow_dispatch:
     inputs:
@@ -51,6 +52,14 @@ jobs:
 
       - name: Install test dependencies
         run: python -m pip install pytest PyYAML ruff==0.16.0
+
+      # 沒有它 tests/test_hook_gate.py 會整份略過;指名路徑,編不出來就是失敗
+      - name: Build and test the hook gate
+        shell: bash
+        run: |
+          cargo test --manifest-path hook/Cargo.toml
+          cargo build --release --manifest-path hook/Cargo.toml
+          echo "ACG_HOOK_BIN=hook/target/release/acg-hook${{ runner.os == 'Windows' && '.exe' || '' }}" >> "$GITHUB_ENV"
 
       - name: Run tests
         run: python -m pytest tests/
@@ -206,6 +215,13 @@ jobs:
         if: runner.os == 'Windows'
         run: cargo build --release --manifest-path launcher/Cargo.toml
 
+      # 跟主程式放在同一個目錄,一起打包、更新、退版(ai_config/versions.py)
+      - name: Build the hook gate into the application directory
+        shell: bash
+        run: |
+          cargo build --release --manifest-path hook/Cargo.toml
+          cp "hook/target/release/acg-hook${{ runner.os == 'Windows' && '.exe' || '' }}" dist/ai-config/
+
       - name: Package release assets
         env:
           ASSET: ${{ matrix.asset }}
@@ -260,6 +276,7 @@ jobs:
           else:
               entry = share.parent / "ai-config"
               entry.symlink_to(version / "ai-config")
+              (share.parent / "acg-hook").symlink_to(version / "acg-hook")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write(f"share={share}\nentry={entry}\n")
 
@@ -276,6 +293,15 @@ jobs:
           print(result.stdout)
           print(result.stderr)
           raise SystemExit(result.returncode)
+
+      # 裝好的樣子下,常跑的 hook 由 acg-hook 回答;該擋的仍由 Python 擋下。
+      # 順便量同一個 hook 走 Python 和走 acg-hook 各要多久
+      - name: Verify and time the hook gate
+        env:
+          AI_CONFIG_SHARE_DIR: ${{ steps.layout.outputs.share }}
+          ENTRY: ${{ steps.layout.outputs.entry }}
+        run: python scripts/time_hooks.py "$ENTRY"
+        shell: bash
 
       # 用真的執行檔開瀏覽器模式:頁面有打包進去、代碼換得到 token、bridge 叫得動。
       # macOS 沒有實機,這是它的 desktop 唯一的實測

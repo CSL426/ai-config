@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from ai_config import hooks, memory_paths
+from ai_config import hooks, memory_paths, versions
 from ai_config.commands.hooks import run_hooks
 from ai_config.tools.claude import filter_claude_settings, merge_claude_settings
 
@@ -221,3 +221,54 @@ def test_hooks_enable_handoff_reminder_installs_the_statusline_wrapper_too(
     assert run_hooks(["disable", "handoff-reminder"]) == 0
     assert not remind.status()["enabled"]
     assert "__handoff-statusline" not in json.dumps(_settings(home).get("statusLine", {}))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the launcher picks the gate on Windows")
+def test_busy_hooks_run_the_gate_and_go_back_without_it(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AI_CONFIG_BIN_DIR", str(tmp_path / "bin"))
+    monkeypatch.setenv("AI_CONFIG_SHARE_DIR", str(tmp_path / "share"))
+    for version, names in (("1.0.98", ["ai-config"]), ("1.0.99", ["ai-config", versions.HOOK_GATE])):
+        app = versions.version_dir(version) / versions.APP_DIR
+        app.mkdir(parents=True)
+        for name in names:
+            (app / name).touch(mode=0o755)
+    acg, gate = str(versions.stable_path()), str(versions.hook_link())
+
+    def commands() -> dict:
+        found = {}
+        for rows in _settings(home)["hooks"].values():
+            for row in rows:
+                for entry in row["hooks"]:
+                    found[entry["statusMessage"]] = entry["command"]
+        return {hook.name: found[hook.marker] for hook in hooks.REGISTRY.values()}
+
+    versions.activate("1.0.98")
+    for hook in hooks.REGISTRY.values():
+        hooks.configure(hook, True)
+    assert set(commands().values()) == {acg}
+
+    # 升到有 acg-hook 的版本:只有常跑的那幾個改走它,參數不變
+    versions.activate("1.0.99")
+    assert hooks.refresh_detail() == {
+        name: {"command"} for name in ("handoff-reminder", "commit-style", "command-guard")
+    }
+    assert commands() == {
+        "memory-entry": acg, "handoff-reminder": gate, "commit-style": gate, "command-guard": gate,
+    }
+    assert hooks.refresh_detail() == {}
+
+    versions.activate("1.0.98")
+    hooks.refresh_detail()
+    assert set(commands().values()) == {acg}
+
+
+def test_the_launcher_and_the_gate_know_the_same_hooks() -> None:
+    gated = {hook.command for hook in hooks.REGISTRY.values() if hook.gated}
+    root = Path(__file__).resolve().parents[1]
+    launcher = (root / "launcher/src/main.rs").read_text(encoding="utf-8")
+    listed = launcher.split("const GATED_HOOKS", 1)[1].split("= [", 1)[1].split("]", 1)[0]
+    assert {name.strip().strip('"') for name in listed.split(",")} == gated
+    gate = (root / "hook/src/main.rs").read_text(encoding="utf-8")
+    assert all(f'"{command}"' in gate for command in gated)

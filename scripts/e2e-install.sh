@@ -20,6 +20,9 @@ check "install from archive exits 0" '[[ $rc -eq 0 ]]'
 target="$(readlink "$bin/ai-config")"
 check "PATH entry is a symlink into versions" '[[ "$target" == "$versions/"*"/ai-config" ]]'
 check "version dir is onedir under app/" '[[ "$target" == */app/ai-config && -d "$(dirname "$target")/_internal" ]]'
+check "acg-hook link leads into the same version" '[[ "$(readlink "$bin/acg-hook")" == "$(dirname "$target")/acg-hook" ]]'
+hook_answers() { printf '%s' '{"session_id":"e2e","cwd":"/","hook_event_name":"Stop"}' | "$bin/acg-hook" __handoff-reminder; }
+check "acg-hook answers" 'hook_answers'
 v="$("$bin/acg" --version)"; echo "  $v"
 check "acg --version runs" '[[ "$v" == *"ai-config (acg)"* ]]'
 check "help runs" '"$bin/acg" help >/dev/null 2>&1'
@@ -61,6 +64,8 @@ fi
 # 新版切到磁碟上已有的版本:只換連結,不下載
 "$versions/$installed/app/ai-config" update "$old" >"$root/switch.log" 2>&1
 check "new code switches to a version on disk without download" 'grep -q "已切換到" "$root/switch.log" && ! grep -q "Fetching installer" "$root/switch.log" && "$bin/acg" --version | grep -qF "$old"'
+# 上一個版本可能還沒有 acg-hook:連結要跟著走,已經開著的 session 才不會每次都報錯
+check "acg-hook still answers after going back" 'hook_answers && [[ "$(readlink "$bin/acg-hook")" != *"/$installed/"* ]]'
 check "no staging or aside dirs left" '! ls -a "$versions" | grep -q "^\.[0-9]"'
 
 # 重裝同一版會整個換掉版本目錄

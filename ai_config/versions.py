@@ -24,6 +24,12 @@ that runs the version named in versions/active. Switching is rewriting
 that one line; nothing running is overwritten. Before the launcher it was
 a copy of the real executable, replaced in place — a running onefile build
 reads its own modules from that path, and died reading the new file.
+
+Beside ai-config in app/ sits acg-hook (hook/ in this repository), which
+answers Claude Code's busiest hooks without starting Python. Windows
+reaches it through the launcher; elsewhere it has a link of its own:
+
+    ~/.local/bin/acg-hook           -> ../share/ai-config/versions/1.0.99/app/acg-hook
 """
 
 import hashlib
@@ -35,6 +41,7 @@ from .paths import HOME, NATIVE_WINDOWS
 
 VERSIONS_DIR_NAME = "versions"
 APP_DIR = "app"
+HOOK_GATE = "acg-hook"
 KEEP_VERSIONS = 5
 
 
@@ -75,6 +82,61 @@ def version_binary(version: str) -> Path:
 def stable_path() -> Path:
     """The name on PATH — a link on POSIX, the launcher on Windows."""
     return bin_dir() / executable_name()
+
+
+def hook_link() -> Path:
+    return bin_dir() / HOOK_GATE
+
+
+def hook_gate() -> "str | None":
+    """What the busy hooks run instead of ai-config, when this machine has it.
+
+    None on Windows, where the launcher picks it, and whenever the link does
+    not lead into the same version as the stable path: an older release's
+    installer moves that one and knows nothing about this.
+    """
+    if NATIVE_WINDOWS:
+        return None
+    link = hook_link()
+    try:
+        gate = link.resolve()
+        if not link.is_symlink() or gate.name != HOOK_GATE or not os.access(gate, os.X_OK):
+            return None
+        return str(link) if gate.parent == stable_path().resolve().parent else None
+    except OSError:
+        return None
+
+
+def _link(path: Path, target: str) -> None:
+    staged = path.with_name(f".{path.name}.new")
+    if os.path.lexists(staged):
+        os.unlink(staged)
+    os.symlink(target, staged)
+    os.replace(staged, path)
+
+
+def _link_hook_gate(binary: Path) -> None:
+    """Keep the hook link leading somewhere that works, whatever the version.
+
+    Going back to a release without the gate, it leads to ai-config, which
+    takes the same arguments: a session already open keeps the command it
+    read at its start, and a dangling one would fail on every tool call.
+    """
+    link = hook_link()
+    if os.path.lexists(link) and not link.is_symlink():
+        return  # 不是我們放的
+    gate = binary.with_name(HOOK_GATE)
+    target = _relative(gate, link.parent) if gate.is_file() else executable_name()
+    if not link.is_symlink() or os.readlink(link) != target:
+        _link(link, target)
+
+
+def _relative(target: Path, start: Path) -> str:
+    # 相對連結:家目錄搬走或被掛到別的位置時仍然指得到
+    try:
+        return os.path.relpath(target, start)
+    except ValueError:
+        return str(target)
 
 
 def is_managed(running: Path) -> bool:
@@ -163,6 +225,7 @@ def activate(version: str) -> bool:
     path = stable_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     if active_version() == version and not NATIVE_WINDOWS:
+        _link_hook_gate(binary)
         return False
     if NATIVE_WINDOWS:
         if not is_launcher(path):
@@ -175,16 +238,8 @@ def activate(version: str) -> bool:
             os.replace(staged, path)
         _record_active(version)
         return True
-    staged = path.with_name(f".{path.name}.new")
-    if os.path.lexists(staged):
-        os.unlink(staged)
-    # 相對連結:家目錄搬走或被掛到別的位置時仍然指得到
-    try:
-        target = os.path.relpath(binary, path.parent)
-    except ValueError:
-        target = str(binary)
-    os.symlink(target, staged)
-    os.replace(staged, path)
+    _link(path, _relative(binary, path.parent))
+    _link_hook_gate(binary)
     _record_active(version)
     return True
 

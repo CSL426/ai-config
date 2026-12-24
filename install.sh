@@ -110,7 +110,18 @@ activate_version() {
     [[ -x "$VERSIONS_DIR/$1/app/ai-config" ]] && target="$VERSIONS_DIR/$1/app/ai-config"
     ln -sfn "$target" "$staged_link"
     mv -f "$staged_link" "$destination"
+    link_hook_gate "$(dirname "$target")"
     prune_versions
+}
+
+link_hook_gate() {
+    # 裝那三個常跑的 hook 時指向這裡(ai_config/versions.py 的 hook_gate)。
+    # 這一版沒有 acg-hook 就連到 ai-config,參數一樣,已開著的 session 不會壞
+    local gate_link="$BIN_DIR/acg-hook" target="ai-config"
+    [[ -e "$gate_link" && ! -L "$gate_link" ]] && return 0
+    [[ -x "$1/acg-hook" ]] && target="$1/acg-hook"
+    ln -sfn "$target" "$gate_link.new.$$"
+    mv -f "$gate_link.new.$$" "$gate_link"
 }
 
 install_binary() {
