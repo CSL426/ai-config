@@ -205,6 +205,43 @@ def test_the_status_probe_closes_the_card_even_when_it_finds_nothing(
     assert [key for _p, key in fake.keys][-1] == "Esc"
 
 
+# --- a busy agent whose input box is off the screen for a moment ----------
+
+_BOXES = {
+    "back": f"{pane_fake.RULE}\n❯ \n{pane_fake.RULE}\n",
+    "draft": f"{pane_fake.RULE}\n❯ 打到一半\n{pane_fake.RULE}\n",
+    "never": "● Bash(pytest)\n  ⎿  Running…\n",
+}
+
+
+@pytest.mark.parametrize(("then", "refused"), [("back", ""), ("draft", "草稿"), ("never", "找不到輸入框")])
+def test_a_message_waits_for_a_busy_agents_input_box(
+    fake: pane_fake.FakeHerdr, then: str, refused: str,
+) -> None:
+    """2026-12-23: every helper's first report failed while its lead was running a tool."""
+    pane = fake.add("w1:p1", kind="claude", status="working", real="cl-1", session="cl-1")
+    started = fake.clock.now
+    pane.screen_override = lambda _p: _BOXES["never" if fake.clock.now - started < 4 else then]
+
+    if refused:
+        with pytest.raises(pane_driver.PaneNotReady, match=refused):
+            pane_driver.type_into_agent("w1:p1", "claude", "", "PONG", allow_working=True)
+        assert fake.typed == [] and fake.keys == []
+        assert fake.clock.now - started <= pane_driver.BOX_WAIT + 2
+    else:
+        pane_driver.type_into_agent("w1:p1", "claude", "", "PONG", allow_working=True)
+        assert [text for _p, text in fake.typed] == ["PONG"]   # 只送一次
+
+
+def test_only_messages_wait_for_the_input_box(fake: pane_fake.FakeHerdr) -> None:
+    pane = fake.add("w1:p1", kind="claude", real="cl-1", session="cl-1")
+    pane.screen_override = lambda _p: _BOXES["never"]
+    started = fake.clock.now
+    with pytest.raises(pane_driver.PaneNotReady):
+        pane_driver.type_into_agent("w1:p1", "claude", "cl-1", "/clear")
+    assert fake.clock.now - started < 1
+
+
 # --- Claude's "Background work is running" question -----------------------
 
 # Claude 2.1.353 在有背景 shell 時打 /exit 的實際畫面(tmux 擷取)

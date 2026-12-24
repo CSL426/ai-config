@@ -77,6 +77,8 @@ _BACKGROUND_COUNT = re.compile(
     r"(?:^|·)\s*[1-9]\d*\s+(?:(?:background\s+)?shells?|background\s+tasks?)\s*(?:·|$)", re.IGNORECASE,
 )
 _BOX_RULE = re.compile(r"^\s*─{10,}\s*$")
+# 送訊息時,忙碌中的 agent 可能正在重畫,畫面上暫時沒有輸入框(2026-12-23,Windows)
+BOX_WAIT = 15.0
 # 按 Esc 之後等確認框收起來的時間
 BACKGROUND_DIALOG_CLOSE = 10.0
 _CODEX_NEW_PROMPT = "where should the new conversation run?"
@@ -105,6 +107,10 @@ class PaneNotReady(PaneError):
     Flows that wait for a state change may retry it until their deadline;
     anything else that is refused is a plain PaneError and ends the flow.
     """
+
+
+class BoxNotShown(PaneNotReady):
+    """No input box on the screen right now; nothing was typed."""
 
 
 class BackgroundWorkRunning(PaneNotReady):
@@ -499,7 +505,7 @@ def _check_box(pane: str, kind: str, machine: str, *, idle: bool = True) -> None
         seen = f"「{draft}」" if draft else ""
         raise PaneNotReady(f"窗格 {pane} 的輸入框裡有還沒送出的草稿{seen};沒有打字,免得黏在草稿後面")
     if state != "empty":
-        raise PaneNotReady(f"在窗格 {pane} 的畫面找不到輸入框(可能在選單或確認畫面);沒有打字")
+        raise BoxNotShown(f"在窗格 {pane} 的畫面找不到輸入框(可能在選單或確認畫面);沒有打字")
 
 
 def _send(pane: str, line: str, machine: str) -> None:
@@ -539,11 +545,21 @@ def type_into_agent(
     `session` pins the conversation ('' = the caller does not pin one, as a
     message does); `pid` pins the process (required to pin a Codex thread).
     `allow_working` is only for messages, which an agent queues while busy.
+    A busy agent redraws, so its box can be missing for a moment: a message
+    waits a little for it, with every check made again before typing.
     """
     name = _kind(kind)
     with pane_lock(pane, machine=machine):
-        status = _check_agent(pane, name, session, pid, allow_working, machine)
-        _check_box(pane, name, machine, idle=status in STOPPED)
+        deadline = time.monotonic() + (BOX_WAIT if allow_working else 0.0)
+        while True:
+            status = _check_agent(pane, name, session, pid, allow_working, machine)
+            try:
+                _check_box(pane, name, machine, idle=status in STOPPED)
+                break
+            except BoxNotShown:
+                if time.monotonic() >= deadline:
+                    raise
+            time.sleep(POLL_SECONDS)
         _send(pane, line, machine)
 
 

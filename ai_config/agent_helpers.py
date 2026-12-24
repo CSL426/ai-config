@@ -404,7 +404,10 @@ def spawn(kind: str, *, name: str = "", cwd: Path | None = None,
                 f"依照交辦範圍完成工作，用 acg msg send {lead} 回報。"
             )
             if not keep:
-                initial += "這是一次性的工作，回報後這個窗格會自動關閉，所以要交的檔案先存好，結果寫在回報裡。"
+                initial += (
+                    "這是一次性的工作，回報後這個窗格會自動關閉，所以要交的檔案先存好，結果寫在回報裡。"
+                    "回報不要加 --wait，加了算提問、不算回報。"
+                )
             if brief:
                 # 路徑原樣放在「」裡:json 的跳脫會讓 Windows 路徑變成雙反斜線
                 initial += f" 請讀取交辦檔「{brief}」並照做。"

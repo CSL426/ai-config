@@ -151,6 +151,24 @@ def footer(sender: str, target: str) -> str:
     return ""
 
 
+def unreported(sender: str, target: str) -> str:
+    """What to tell a one-shot helper that just asked its lead something with --wait.
+
+    Agents add --wait to a report on their own; it counts as a question, so
+    without a word the pane would stay open and its lead be told that nothing
+    was reported (Windows, 2026-12-23).
+    """
+    if _any_helpers():
+        with contextlib.suppress(*_HARMLESS):
+            _, record, _ = _reporting(sender, target)
+            if record:
+                return (
+                    "這則帶了 --wait,算提問、不算回報;"
+                    f'工作做完時請再執行 acg msg send {target} "<結果>"(不加 --wait)'
+                )
+    return ""
+
+
 def note_asked(target: str) -> None:
     """Something is about to be sent to this pane: if it is a helper, its last report is no longer the last word."""
     if target and _any_helpers():

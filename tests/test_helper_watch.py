@@ -307,15 +307,37 @@ def test_a_question_is_not_a_report_and_an_awaited_answer_is(
     monkeypatch.setattr(messaging, "send_herdr", lambda peer, body, tag, wait: sent.append(body) or "答案")
 
     monkeypatch.setenv("HERDR_PANE_ID", HELPER)
-    messaging.send(LEAD, "要用哪個版本?", wait=60)
+    _, reply = messaging.send(LEAD, "要用哪個版本?", wait=60)
     assert "自動關閉" not in sent[0]
     assert watch._stamp(scene.path, "reported")["order"] == 0
+    # 小弟自己替回報加了 --wait(2026-12-23,Windows):要當場告訴它這不算
+    assert reply.startswith("答案") and "不算回報" in reply and f"acg msg send {LEAD}" in reply
 
     monkeypatch.setenv("HERDR_PANE_ID", LEAD)
-    messaging.send(HELPER, "補充問一下", wait=60)
+    assert messaging.send(HELPER, "補充問一下", wait=60)[1] == "答案"
     scene.wait(watch.CLOSE_AFTER + 60)
     assert scene.told == []                       # 答案已經拿到,不是「沒有回報」
     assert not scene.open
+
+
+def test_a_question_nobody_answered_in_time_still_says_it_is_no_report(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lead = messaging.Peer("claude", LEAD, "a", "herdr", "/w", "idle", via="herdr", pane=LEAD)
+    monkeypatch.setattr(messaging, "resolve", lambda target: lead)
+
+    def late(*_args):
+        raise messaging.MessagingError("等了 15 秒還沒回完")
+
+    monkeypatch.setattr(messaging, "send_herdr", late)
+    monkeypatch.setenv("HERDR_PANE_ID", HELPER)
+    with pytest.raises(messaging.MessagingError, match=r"(?s)15 秒.*不算回報"):
+        messaging.send(LEAD, "PONG", wait=15)
+
+    monkeypatch.setenv("HERDR_PANE_ID", LEAD)
+    with pytest.raises(messaging.MessagingError) as caught:
+        messaging.send(LEAD, "PONG", wait=15)
+    assert "不算回報" not in str(caught.value)
 
 
 @pytest.mark.parametrize("thread", [CONVERSATION, "11111111-2222-3333-4444-555555555555"])
