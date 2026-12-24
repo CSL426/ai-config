@@ -1248,6 +1248,12 @@ stale readings are skipped. PreCompact only resets the reminder state; it
 does not ask the model to write or delay compaction. The reminder itself
 never writes a handoff: use `memory handoff write` or `/acg handoff` to save
 the current work and next steps. Reminder settings and readings stay local.
+At 90% (`{entrypoint} memory handoff remind force [percentage|off]`, per machine) writing
+one is no longer optional: a tool call past that point asks Claude to stop at a
+safe place and write it, and a turn does not end until this conversation has a
+handoff, at most two refusals in a row. Once written, a turn that made further
+progress is asked once to update it. Nothing is cleared or restarted, so
+the conversation goes on and `/clear` is safe at any time.
 `write` refuses a thread another session has claimed, since rewriting it
 would reopen the thread and drop the claim; the session that claimed it can
 write it again, and `--force` overrides.

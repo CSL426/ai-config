@@ -6,10 +6,11 @@ import shlex
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from ai_config import cli, locking, memory_paths
+from ai_config import cli, handoff_restart, locking, memory_paths, transcripts
 from ai_config import handoff_reminder as remind
 from ai_config.commands import memory as command
 from ai_config.commands import memory_lifecycle
@@ -286,3 +287,85 @@ def test_written_handoff_matches_this_session_only(settings, monkeypatch):
     assert remind._written_handoff("sess-1") == "mine"
     assert remind._written_handoff("sess-2") == ""
     assert remind._written_handoff("") == ""
+
+
+# ─── near the limit a handoff is required ─────────────────────
+
+
+@pytest.fixture
+def full(settings, tmp_path, monkeypatch):
+    """A conversation at 92%; `notes` are its handoffs, `moved` whether it went on since."""
+    monkeypatch.setenv("AI_CONFIG_CONFIG", str(tmp_path / "config.json"))
+    world = SimpleNamespace(notes=[], moved=False)
+    monkeypatch.setattr(handoff_restart, "left_by", lambda session: world.notes)
+    monkeypatch.setattr(transcripts, "moved_on_since", lambda session, moment: world.moved)
+    remind.configure(True)
+    remind.record(payload(92), 70)
+    return world
+
+
+def _wrote(name="一條線"):
+    return SimpleNamespace(thread=name, updated="2026-12-24T20:00:00+08:00")
+
+
+def _stop(**extra):
+    return remind.force({**payload(event="Stop"), **extra})
+
+
+def test_a_turn_does_not_end_before_the_handoff_is_written(full):
+    first = _stop()
+    assert first["decision"] == "block" and "acg memory handoff write" in first["reason"]
+    full.notes = [_wrote()]
+    assert _stop(stop_hook_active=True) is None
+
+
+def test_a_handoff_that_cannot_be_written_does_not_trap_the_conversation(full):
+    answers = [_stop(stop_hook_active=n > 0) for n in range(4)]
+    assert [bool(answer) for answer in answers] == [True, True, False, False]
+    remind.record(payload(93), 70)      # 狀態列更新不會把次數歸零
+    assert _stop() is None
+
+
+def test_an_outdated_handoff_is_asked_for_once_a_turn(full):
+    full.notes, full.moved = [_wrote()], True
+    assert "「一條線」" in _stop()["reason"]
+    assert _stop(stop_hook_active=True) is None
+    assert _stop()["decision"] == "block"
+
+
+def test_a_long_turn_is_told_once_before_it_ends(full):
+    said = remind.force(payload())["hookSpecificOutput"]
+    assert said["hookEventName"] == "PostToolUse" and "停下來寫" in said["additionalContext"]
+    assert remind.force(payload()) is None and remind.reminder(payload()) is None
+    assert _stop()["decision"] == "block"
+
+
+@pytest.mark.parametrize("case", ["below", "off", "disabled", "subagent", "compacted"])
+def test_nothing_is_forced_when_it_should_not_be(full, case):
+    extra = {}
+    if case == "below":
+        remind.record(payload(89), 70)
+    elif case == "off":
+        assert command.run_memory(["handoff", "remind", "force", "off"]) == 0
+    elif case == "disabled":
+        remind.configure(False)
+    elif case == "subagent":
+        extra = {"agent_id": "child"}
+    else:
+        remind.reminder(payload(event="PreCompact"))
+    assert _stop(**extra) is None
+
+
+def test_the_limit_can_be_changed(full):
+    assert command.run_memory(["handoff", "remind", "force", "95"]) == 0
+    assert remind.force_percent() == 95 and _stop() is None
+    assert command.run_memory(["handoff", "remind", "force"]) == 0
+    assert remind.force_percent() == 90
+    with pytest.raises(ValueError, match="1 到 99"):
+        remind.set_force(100)
+
+
+def test_the_hook_prints_the_refusal(full, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload(event="Stop"))))
+    assert remind.run_hook([]) == 0
+    assert json.loads(capsys.readouterr().out)["decision"] == "block"

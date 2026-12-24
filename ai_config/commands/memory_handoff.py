@@ -11,10 +11,10 @@ _HANDOFF_USAGE = (
     f"Usage: {ENTRYPOINT} memory handoff "
     "[list [專案路徑] | write <線> <內容> | restart [線] [--model <id>] [--effort <level>] | "
     "name <名稱> | claim [線] | done <線> | "
-    "remind [status|enable [百分比]|disable]]"
+    "remind [status|enable [百分比]|disable|force [百分比|off]]]"
 )
 _REMIND_USAGE = (
-    f"Usage: {ENTRYPOINT} memory handoff remind [status|enable [百分比]|disable]"
+    f"Usage: {ENTRYPOINT} memory handoff remind [status|enable [百分比]|disable|force [百分比|off]]"
 )
 
 
@@ -236,6 +236,9 @@ def _handoff_remind(args: list[str]) -> int:
         state = remind.configure(True, threshold)
     elif action == "disable" and not rest:
         state = remind.configure(False)
+    elif action == "force" and len(rest) <= 1:
+        remind.set_force(0 if rest == ["off"] else int(rest[0]) if rest else remind.DEFAULT_FORCE)
+        state = remind.status()
     else:
         log_error(_REMIND_USAGE)
         return 1
@@ -245,7 +248,16 @@ def _handoff_remind(args: list[str]) -> int:
         log_warn("交接提醒安裝不完整，請重新執行 handoff remind enable")
     else:
         log_info("Claude 交接提醒未啟用")
-    log_info("只提醒，不自動寫入交接；使用新會話確認 hooks 生效")
+    percent = remind.force_percent()
+    if not percent:
+        log_info("不強制寫交接（開啟：acg memory handoff remind force）")
+    elif state["enabled"]:
+        log_info(
+            f"用到 {percent}% 時一定要先寫好交接才會結束回覆，不會清空對話"
+            "（關閉：acg memory handoff remind force off）"
+        )
+    else:
+        log_info("提醒關閉時也不會強制寫交接")
     return 0
 
 

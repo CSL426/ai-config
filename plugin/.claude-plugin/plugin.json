@@ -1,7 +1,7 @@
 {
   "name": "acg",
   "displayName": "acg",
-  "version": "1.0.197",
+  "version": "1.0.198",
   "description": "Slash commands for the acg CLI: sync Claude Code, Codex and Antigravity settings, skills and shared memory across machines, and hand a work thread to the next session. Requires the acg CLI.",
   "author": {
     "name": "CSL426",

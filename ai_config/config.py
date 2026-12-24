@@ -24,6 +24,7 @@ MEMORY_SETTINGS = frozenset({
     "memory_handoff_done_grace_hours",
     "memory_handoff_stale_archive_days",
     "memory_handoff_archive_keep_days",
+    "memory_handoff_force_percent",
     "memory_note_size_warn_kb",
 })
 

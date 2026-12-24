@@ -519,10 +519,17 @@ stay on this machine.
 At the threshold, the next prompt submission or completed tool call injects
 one reminder per session compaction cycle, even if no thread has been claimed.
 Missing, null, or stale readings are skipped. PreCompact only resets the
-reminder state; it neither requests a handoff nor blocks compaction. A reminder
-does not save notes automatically: use `/acg handoff` or
-`acg memory handoff write` to record progress. See the
-[handoff reminder specification](docs/handoff-reminder-spec.md).
+reminder state; it neither requests a handoff nor blocks compaction. The
+70% reminder does not save notes: use `/acg handoff` or
+`acg memory handoff write` to record progress.
+
+At 90% (`acg memory handoff remind force [percentage|off]`, per machine) writing
+one is no longer optional: a tool call past that point asks Claude to stop at a
+safe place and write it, and a turn does not end until this conversation has a
+handoff, at most two refusals in a row. Once written, a turn that made further
+progress is asked once to update it. Nothing is cleared or restarted, so
+the conversation goes on and `/clear` is safe at any time.
+See the [handoff reminder specification](docs/handoff-reminder-spec.md).
 
 ## Two GitHub accounts on one machine
 

@@ -12,18 +12,24 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TypeGuard
 
-from . import memory_paths
+from . import config, memory_paths
 from .locking import apply_lock
 from .paths import NATIVE_WINDOWS, scheduled_command
 
 STATUS_COMMAND = "__handoff-statusline"
 HOOK_COMMAND = "__handoff-reminder"
 MARKER = "acg：交接用量提醒"
-EVENTS = ("UserPromptSubmit", "PostToolUse", "PreCompact", "SessionEnd")
+EVENTS = ("UserPromptSubmit", "PostToolUse", "Stop", "PreCompact", "SessionEnd")
 DEFAULT_THRESHOLD = 70
+# 用到這個百分比就一定要寫好交接;存在本機 config.json,0 是關閉
+FORCE_KEY = "memory_handoff_force_percent"
+DEFAULT_FORCE = 90
+# 還沒寫交接時最多擋幾次:寫不成(沒權限、指令壞了)也不能讓對話停不下來
+MAX_ASKS = 2
 MAX_AGE = 300
 MAX_INPUT = 4 * 1024 * 1024
 _WRAPPER = re.compile(
@@ -317,9 +323,93 @@ def record(payload: dict, threshold: int) -> float | None:
                 previous.get("notified")
                 and previous.get("threshold") == threshold
             ),
+            **{key: previous[key] for key in ("told", "asks") if key in previous},
         }
         memory_paths._write_text_atomic(path, json.dumps(state))
     return used
+
+
+def force_percent() -> int:
+    """Context use at which a handoff must be written; 0 when switched off."""
+    return config.memory_setting(FORCE_KEY, DEFAULT_FORCE)
+
+
+def set_force(percent: int) -> None:
+    if percent:
+        _threshold(percent)
+    config.save_value(FORCE_KEY, percent)
+
+
+def _handoff_gap(session: str) -> tuple[str, str]:
+    """(what is missing, the thread to update); ("", ...) when a handoff covers this conversation."""
+    from . import transcripts
+    from .handoff_restart import left_by
+
+    notes = left_by(session)
+    if not notes:
+        return "還沒有寫交接", ""
+    newest = max(notes, key=lambda note: note.updated)
+    try:
+        # 交接的時間只記到秒,實際寫入最晚在那一秒的尾巴
+        written = datetime.fromisoformat(newest.updated) + timedelta(seconds=1)
+        moved = transcripts.moved_on_since(session, written)
+    except (TypeError, ValueError):
+        return "", newest.thread
+    return ("交接寫好之後又有新進度" if moved else ""), newest.thread
+
+
+def _write_it(used: float, missing: str, thread: str) -> str:
+    name = f"「{thread}」" if thread else "這條線的名稱"
+    return (
+        f"context 已用 {used:g}%,這段對話{missing}。現在就用 acg memory handoff write 寫好"
+        f"(工作線名稱用{name}),這是使用者設定的,不用再問。"
+        "內容照 ## Goal、## State、## Verified、## Refuted、## Unknowns、## Next 分段,寫給不知道前因後果的人看;"
+        "事情都做完了也要寫,Next 寫沒有待辦。寫的時候不要再讀大檔案。"
+        "只寫交接,不要 /clear、不要執行 handoff restart;寫完照常回覆使用者,用一句話說交接寫好了。"
+    )
+
+
+def force(payload: dict) -> dict | None:
+    """Make the conversation write its handoff while there is still room to.
+
+    A tool call that crosses the line gets one note, so a long turn does not
+    run out first; the end of the turn is refused until the handoff is there.
+    A handoff that fell behind is asked for once a turn, and never while
+    another Stop hook (a /goal, say) keeps the turn going.
+    """
+    event = payload.get("hook_event_name")
+    if event not in {"UserPromptSubmit", "PostToolUse", "Stop"} or payload.get("agent_id"):
+        return None
+    limit = force_percent()
+    path = _session_path(payload)
+    used = _read_state(path).get("used")
+    if not limit or not _is_number(used) or not limit <= used <= 100 or not status()["enabled"]:
+        return None
+    if event != "Stop" and _read_state(path).get("told"):
+        return None
+    missing, thread = _handoff_gap(payload["session_id"])
+    with apply_lock(timeout=0.2):
+        state = _read_state(path)
+        asks = state.get("asks")
+        asks = asks if isinstance(asks, int) else 0
+        if not missing:
+            ask, state["asks"] = False, 0
+        elif event != "Stop":
+            ask, state["told"], state["notified"] = True, True, True
+        elif thread:
+            ask = not payload.get("stop_hook_active")
+        else:
+            ask, state["asks"] = asks < MAX_ASKS, min(asks + 1, MAX_ASKS)
+        memory_paths._write_text_atomic(path, json.dumps(state))
+    if not ask:
+        return None
+    text = _write_it(used, missing, thread)
+    if event == "Stop":
+        return {"decision": "block", "reason": text}
+    return {"hookSpecificOutput": {
+        "hookEventName": event,
+        "additionalContext": f"{text}做到不會留下半套的地方就先停下來寫,不用等整件事做完。",
+    }}
 
 
 def reminder(payload: dict) -> dict | None:
@@ -333,6 +423,8 @@ def reminder(payload: dict) -> dict | None:
         if event in {"PreCompact", "SessionEnd"}:
             if path.exists():
                 memory_paths._unlink_file(path)
+            return None
+        if event == "Stop":
             return None
         settings = status()
         if not settings["installed"]:
@@ -379,7 +471,7 @@ def run_hook(args: list[str]) -> int:
             return 0
         payload = json.loads(raw)
         if isinstance(payload, dict):
-            output = reminder(payload)
+            output = force(payload) or reminder(payload)
             if output:
                 print(json.dumps(output, ensure_ascii=False))
     except (OSError, RuntimeError, ValueError, TypeError):
