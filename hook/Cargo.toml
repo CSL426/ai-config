@@ -1,0 +1,18 @@
+[package]
+name = "acg-hook"
+version = "1.0.0"
+edition = "2021"
+description = "Answers the hooks that fire on every tool call, or hands them to ai-config"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "acg-hook"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "unwind"
+strip = true

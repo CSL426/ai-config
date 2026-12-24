@@ -14,6 +14,7 @@ import contextlib
 import json
 import os
 import re
+import secrets
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -283,7 +284,9 @@ class _Owed:
     """
 
     def __init__(self, pane: str, thread: str, author: str = "") -> None:
-        self.path = _owed_dir() / f"{time.time_ns()}-{re.sub(r'[^A-Za-z0-9]', '_', pane)}.json"
+        # Windows 的時鐘一格十幾毫秒,只靠時間會同名,後一筆就蓋掉前一筆
+        name = f"{time.time_ns()}-{re.sub(r'[^A-Za-z0-9]', '_', pane)}-{secrets.token_hex(4)}"
+        self.path = _owed_dir() / f"{name}.json"
         self.entry = {
             "pane": pane, "at": time.time(), "threads": _waiting_threads(thread, author),
             "cleared": False, "typed": False, "reason": "",

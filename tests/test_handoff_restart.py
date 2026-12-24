@@ -629,6 +629,15 @@ def test_another_clear_in_the_pane_or_an_unreadable_note_keeps_the_notice(
     assert hr.missed_pickups() == expected
 
 
+def test_two_clears_within_one_clock_tick_keep_both_records(left_thread, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows CI 2026-12-24: the clock had not moved, and the second record replaced the first."""
+    monkeypatch.setattr(hr.time, "time_ns", lambda: 1)
+    for _ in range(2):
+        with hr._pickup_owed("w1:p1", ""):
+            pass
+    assert len(_owed_files()) == 2
+
+
 def test_panes_clearing_at_the_same_time_keep_their_own_records(left_thread) -> None:
     with (
         pytest.raises(hr.RestartError),

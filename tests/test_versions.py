@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -290,3 +291,82 @@ def test_a_onedir_exe_is_never_copied_away_from_its_runtime(
     with pytest.raises(versions.NeedsInstaller):
         versions.activate("1.0.99")
     assert versions.stable_path().read_bytes() == b"old onefile copy"
+
+
+def _build(version: str, *, gate: bool) -> Path:
+    app = versions.version_dir(version) / versions.APP_DIR
+    app.mkdir(parents=True)
+    for name in ("ai-config", *([versions.HOOK_GATE] if gate else [])):
+        (app / name).write_text(f"{name} {version}", encoding="utf-8")
+        (app / name).chmod(0o755)
+    return app
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the launcher picks the gate on Windows")
+def test_the_hook_link_follows_the_active_version(layout: Path) -> None:
+    for version in ("1.0.98", "1.0.99"):
+        _build(version, gate=True)
+        versions.activate(version)
+        assert versions.hook_link().read_text() == f"acg-hook {version}"
+        assert versions.hook_gate() == str(versions.hook_link())
+
+    # 被刪掉或沒建過的連結,再啟用同一版就補回來
+    versions.hook_link().unlink()
+    assert versions.hook_gate() is None
+    assert versions.activate("1.0.99") is False
+    assert versions.hook_gate() == str(versions.hook_link())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the launcher picks the gate on Windows")
+def test_a_version_without_the_gate_leaves_no_broken_command(layout: Path) -> None:
+    """A session that is already open keeps calling the link it was given."""
+    _build("1.0.99", gate=True)
+    versions.activate("1.0.99")
+    _build("1.0.98", gate=False)
+    versions.activate("1.0.98")
+
+    assert versions.hook_link().read_text() == "ai-config 1.0.98"
+    assert versions.hook_gate() is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the launcher picks the gate on Windows")
+def test_a_hook_link_into_another_version_is_not_used(layout: Path) -> None:
+    """An older release's installer moves ai-config and leaves this link behind."""
+    _build("1.0.98", gate=True)
+    app = _build("1.0.99", gate=True)
+    versions.activate("1.0.99")
+    versions.stable_path().unlink()
+    versions.stable_path().symlink_to(app.parents[1] / "1.0.98" / "app" / "ai-config")
+
+    assert versions.hook_gate() is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the launcher picks the gate on Windows")
+def test_someone_elses_acg_hook_is_left_alone(layout: Path) -> None:
+    versions.hook_link().write_text("mine", encoding="utf-8")
+    versions.hook_link().chmod(0o755)
+    _build("1.0.99", gate=True)
+    versions.activate("1.0.99")
+
+    assert versions.hook_link().read_text() == "mine"
+    assert versions.hook_gate() is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="install.sh is for Unix")
+@pytest.mark.parametrize("gate", [True, False])
+def test_the_installer_makes_the_same_hook_link(layout: Path, gate: bool) -> None:
+    app = _build("1.0.99", gate=gate)
+    script = (Path(__file__).resolve().parents[1] / "install.sh").read_text(encoding="utf-8")
+    function = script[script.index("link_hook_gate() {"):]
+    function = function[:function.index("\n}\n") + 3]
+    versions.activate("1.0.99")
+    expected = versions.hook_link().resolve()
+    versions.hook_link().unlink()
+    for _ in range(2):
+        subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", f'{function}\nlink_hook_gate "$1"', "install", str(app)],
+            env={**os.environ, "BIN_DIR": str(versions.bin_dir())}, check=True,
+        )
+
+    assert versions.hook_link().resolve() == expected
+    assert (versions.hook_gate() is not None) == gate

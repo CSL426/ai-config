@@ -102,6 +102,20 @@ PSModulePath,載不到 `Get-FileHash`、`Expand-Archive`(CI 實際踩到)。
 第一階段做完再量。hook 仍明顯拖慢的話,把 statusline、memory-entry
 等高頻小指令移進啟動器,其餘照舊交給 Python。
 
+做法改成獨立的小程式 `acg-hook`(`hook/`),放在每個版本的 `app/` 裡,
+跟主程式一起打包、更新、退版。它只回答「確定沒事」,其餘(可能要擋、
+要提醒、規則檔壞了、看不懂的正則或輸入)一律原封不動交給旁邊的
+`ai-config`。擋下與否、訊息怎麼寫、狀態檔怎麼改都只有 Python 一份。
+
+- 走它的是每次呼叫工具都會跑的三個:指令禁用規則、commit 訊息風格、
+  交接用量提醒(`ai_config/hooks.py` 裡 `gated=True` 的)。
+- 專案日誌入口(memory-entry)每則訊息只跑一次,而且每次都真的有事做,
+  statusline 也還沒動,兩者照舊是 Python。
+- Windows 由啟動器轉給 `acg-hook.exe`,settings.json 不變;其他平台的 hook
+  指向 `~/.local/bin/acg-hook` 連結。退回沒有它的版本時,連結改指 `ai-config`。
+- 改了 `command_guard.py`、`commit_style.py` 或 `handoff_reminder.py` 的判斷,
+  `hook/src/` 要跟著改;`tests/test_hook_gate.py` 會拿兩邊對照。
+
 ### macOS
 
 目前 macOS 有建置但沒有 GUI。onedir 之後加上 GUI 只需要在建置時帶入

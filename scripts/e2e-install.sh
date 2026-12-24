@@ -20,6 +20,9 @@ check "install from archive exits 0" '[[ $rc -eq 0 ]]'
 target="$(readlink "$bin/ai-config")"
 check "PATH entry is a symlink into versions" '[[ "$target" == "$versions/"*"/ai-config" ]]'
 check "version dir is onedir under app/" '[[ "$target" == */app/ai-config && -d "$(dirname "$target")/_internal" ]]'
+check "acg-hook link leads into the same version" '[[ "$(readlink "$bin/acg-hook")" == "$(dirname "$target")/acg-hook" ]]'
+hook_answers() { printf '%s' '{"session_id":"e2e","cwd":"/","hook_event_name":"Stop"}' | "$bin/acg-hook" __handoff-reminder; }
+check "acg-hook answers" 'hook_answers'
 v="$("$bin/acg" --version)"; echo "  $v"
 check "acg --version runs" '[[ "$v" == *"ai-config (acg)"* ]]'
 check "help runs" '"$bin/acg" help >/dev/null 2>&1'
@@ -34,9 +37,17 @@ installed="$(printf "%s" "$target" | sed -E "s#.*/versions/([^/]+)/.*#\1#")"
 
 # 退回上一個已發布的版本(走那一版自己的安裝腳本),再切回來。以前固定退到 1.0.97
 # 測單一執行檔升 onedir,所有機器都已是 onedir 之後那條路沒人走,只剩下載很舊的版本會斷線
-old="$(curl -fsSL "https://api.github.com/repos/CSL426/ai-config/releases?per_page=5" 2>/dev/null \
-    | grep -oE '"tag_name": *"v[0-9.]+"' | sed -E 's/.*"v([0-9.]+)"/\1/' | grep -vx "$installed" | head -1)"
-[ -n "$old" ] || old="1.0.173"
+# 只挑真的有這個平台檔案的:macOS 檔常晚幾小時才補上,拿還沒補的那版來測一定失敗
+releases="$root/releases.json"
+for wait in 0 10 30; do
+    sleep "$wait"
+    # 沒帶憑證時,整個機房共用一個查詢額度,常被擋
+    curl -fsSL ${E2E_GITHUB_TOKEN:+-H "Authorization: Bearer $E2E_GITHUB_TOKEN"} -o "$releases" \
+        "https://api.github.com/repos/CSL426/ai-config/releases?per_page=20" 2>"$root/releases.log" && break
+done
+old="$(grep -oE "releases/download/v[0-9.]+/$(basename "$archive")\"" "$releases" 2>/dev/null \
+    | sed -E 's#.*/v([0-9.]+)/.*#\1#' | grep -vx "$installed" | head -1)"
+if [ -z "$old" ]; then echo "FAIL no earlier release to go back to"; cat "$root/releases.log"; exit 1; fi
 echo "  downgrade target: $old"
 "$bin/acg" update "$old" >"$root/down.log" 2>&1
 # 這一步要從網路下載那一版,CI 偶爾在這裡斷線;只重試這一步,而且只一次
@@ -61,6 +72,8 @@ fi
 # 新版切到磁碟上已有的版本:只換連結,不下載
 "$versions/$installed/app/ai-config" update "$old" >"$root/switch.log" 2>&1
 check "new code switches to a version on disk without download" 'grep -q "已切換到" "$root/switch.log" && ! grep -q "Fetching installer" "$root/switch.log" && "$bin/acg" --version | grep -qF "$old"'
+# 上一個版本可能還沒有 acg-hook:連結要跟著走,已經開著的 session 才不會每次都報錯
+check "acg-hook still answers after going back" 'hook_answers && [[ "$(readlink "$bin/acg-hook")" != *"/$installed/"* ]]'
 check "no staging or aside dirs left" '! ls -a "$versions" | grep -q "^\.[0-9]"'
 
 # 重裝同一版會整個換掉版本目錄

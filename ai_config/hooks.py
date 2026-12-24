@@ -19,7 +19,7 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from . import memory_paths
+from . import memory_paths, versions
 from .paths import CLAUDE_HOME, scheduled_command
 
 PREFIX = "acg："
@@ -40,6 +40,8 @@ class Hook:
     extra_args: tuple[str, ...] = field(default_factory=tuple)
     # 有些參數要在安裝當下才算得出來(例如這台的資料庫路徑)
     dynamic_args: "Callable[[], tuple[str, ...]] | None" = None
+    # 每次呼叫工具都會跑的,先問 acg-hook(hook/):確定沒事就不必啟動 Python
+    gated: bool = False
 
 
 REGISTRY: dict[str, Hook] = {}
@@ -66,6 +68,7 @@ HANDOFF_REMINDER = register(Hook(
     events=("UserPromptSubmit", "PostToolUse", "Stop", "PreCompact", "SessionEnd"),
     command="__handoff-reminder",
     timeout=15,
+    gated=True,
     summary="context 用量到門檻時提醒整理交接,快滿時一定要寫好(需 statusLine,由 handoff remind 管)",
 ))
 
@@ -75,6 +78,7 @@ COMMIT_STYLE = register(Hook(
     events=("PreToolUse",),
     command="__commit-style",
     matcher="Bash",
+    gated=True,
     summary="git commit 主旨不符 type(scope): description 就擋下並說明",
 ))
 
@@ -86,6 +90,7 @@ COMMAND_GUARD = register(Hook(
     # Agent(舊版 Task):審查這類子代理要指定的 model 也由同一份規則檔檢查
     matcher="Bash|Agent|Task",
     timeout=10,
+    gated=True,
     summary="Bash 指令或子代理違反資料庫 claude/command-guard.json 的規則就擋下並說明",
     # 規則放在資料庫裡跟著同步;hook 只認這台的資料庫路徑
     dynamic_args=lambda: (str(memory_paths.SCRIPT_DIR),),
@@ -229,6 +234,8 @@ def hook_entry(hook: Hook) -> dict:
     # sys.executable 可能是 versions/<版號>/ 裡的實體檔;那個目錄會被清掉,
     # hook 就指向不存在的檔案。固定入口每次更新都會換成新版。
     argv = scheduled_command()
+    if hook.gated and argv == [str(versions.stable_path())]:
+        argv = [versions.hook_gate() or argv[0]]
     entry = {
         "type": "command", "command": argv[0],
         "args": [

@@ -5,9 +5,13 @@
 //! place on every update. A PyInstaller onefile build reads its own modules
 //! from that path while it runs, and after the swap it read the new file at
 //! the old offsets ("Error -3 while decompressing data"). This launcher
-//! never changes between releases: an update writes a new version directory
+//! rarely changes between releases: an update writes a new version directory
 //! and rewrites the one-line `active` record, and nothing that is running
 //! is ever overwritten.
+//!
+//! The hooks Claude Code calls on every tool use go to `acg-hook` in the same
+//! version directory (hook/ in this repository), which only starts ai-config
+//! when there may be something to do.
 //!
 //! On Unix the stable path stays a symlink; this builds there so the same
 //! resolution is tested on every platform, and it execs instead of waiting.
@@ -22,6 +26,13 @@ use std::process::{self, Command};
 const EXECUTABLE: &str = "ai-config.exe";
 #[cfg(not(windows))]
 const EXECUTABLE: &str = "ai-config";
+
+#[cfg(windows)]
+const HOOK_GATE: &str = "acg-hook.exe";
+#[cfg(not(windows))]
+const HOOK_GATE: &str = "acg-hook";
+/// Mirrors the hooks marked `gated` in `ai_config.hooks`.
+const GATED_HOOKS: [&str; 3] = ["__command-guard", "__commit-style", "__handoff-reminder"];
 
 /// Where the installers keep `versions/`; mirrors `ai_config.versions.store_dir`.
 fn share_dir() -> Option<PathBuf> {
@@ -94,6 +105,17 @@ fn resolve(versions: &Path) -> Result<Resolved, String> {
     }
 }
 
+/// The version's hook gate when this call is one it answers and it is there.
+fn program_for(executable: PathBuf, first: Option<&OsString>) -> PathBuf {
+    if first.is_some_and(|name| GATED_HOOKS.iter().any(|hook| name == hook)) {
+        let gate = executable.with_file_name(HOOK_GATE);
+        if gate.is_file() {
+            return gate;
+        }
+    }
+    executable
+}
+
 fn main() {
     let arguments: Vec<OsString> = env::args_os().skip(1).collect();
     let Some(share) = share_dir() else {
@@ -109,13 +131,14 @@ fn main() {
             resolved.executable.display()
         );
     }
-    let mut command = Command::new(&resolved.executable);
+    let program = program_for(resolved.executable, arguments.first());
+    let mut command = Command::new(&program);
     command.args(&arguments);
     // 主程式靠它認出:掛在同一個主控台上的另一個行程是自己的啟動器,不是 shell
     if let Ok(launcher) = env::current_exe() {
         command.env("AI_CONFIG_LAUNCHER", launcher);
     }
-    run(command, &resolved.executable);
+    run(command, &program);
 }
 
 #[cfg(unix)]
@@ -254,6 +277,24 @@ mod tests {
         // 記錄壞掉時,onedir 的版本一樣算得上「最新的一版」
         fs::write(dir.path().join("active"), "").unwrap();
         assert_eq!(resolve(dir.path()).unwrap().executable, app.join(EXECUTABLE));
+    }
+
+    #[test]
+    fn busy_hooks_go_to_the_gate_when_the_version_has_one() {
+        let dir = layout(&["1.0.99"]);
+        let executable = dir.path().join("1.0.99").join(EXECUTABLE);
+        let guard = OsString::from("__command-guard");
+        assert_eq!(program_for(executable.clone(), Some(&guard)), executable);
+
+        let gate = executable.with_file_name(HOOK_GATE);
+        fs::write(&gate, b"exe").unwrap();
+        for hook in GATED_HOOKS {
+            assert_eq!(program_for(executable.clone(), Some(&hook.into())), gate);
+        }
+        for other in ["__memory-project-entry", "status", ""] {
+            assert_eq!(program_for(executable.clone(), Some(&other.into())), executable);
+        }
+        assert_eq!(program_for(executable.clone(), None), executable);
     }
 
     #[test]
