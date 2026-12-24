@@ -688,6 +688,30 @@ def test_a_stale_claude_without_a_name_keeps_the_clear(
     assert fake.typed_lines("w1:p2")[-2:] == ["/clear", "/acg:pickup"]
 
 
+@pytest.mark.parametrize(("work", "asked"), [
+    (["shell · sleep 300"], []),
+    # 狀態列沒列出來的:問了才知道,按 Esc 取消後照樣清空
+    (["workflow · review"], ["/exit"]),
+])
+def test_a_stale_claude_with_background_work_is_cleared_at_once(
+    fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch, work: list, asked: list,
+) -> None:
+    """2026-12-23: waiting for CI in the background kept the handoff stuck, asking to exit every minute."""
+    _stale(monkeypatch, True)
+    told: list[str] = []
+    monkeypatch.setattr(pane_driver, "notify", told.append)
+    pane = fake.add("w1:p2", kind="claude", real="s1", session="s1", name="n", background=list(work))
+    pid, started = pane.pid, fake.clock.now
+    pane_driver.claim_schedule("w1:p2")
+
+    assert handoff_restart.run_detached(["w1:p2", "s1", ""]) == 0
+
+    assert fake.typed_lines("w1:p2") == [*asked, "/clear", "/acg:pickup"]
+    assert pane.pid == pid and pane.background == work
+    assert fake.clock.now - started < 60
+    assert len(told) == 1 and "沒有換成新版" in told[0] and "acg agents restart w1:p2" in told[0]
+
+
 def test_a_relaunch_that_does_not_come_up_resumes_the_old_conversation(
     fake: pane_fake.FakeHerdr, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -234,6 +234,8 @@ def test_the_command_lists_and_reports_errors(
     assert "沒有找到" in capsys.readouterr().out
     assert run_msg(["send", "不存在", "嗨"]) == 1
     assert run_msg(["bogus"]) == 1
+    assert run_msg(["send", "--help"]) == 0
+    assert run_msg(["send", "不存在", "--help"]) == 1   # 訊息內容,不是要看用法
 
 
 def test_a_sent_message_names_the_tool_without_a_stray_space(

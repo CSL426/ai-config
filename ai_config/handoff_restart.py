@@ -528,11 +528,17 @@ def restart(
             _require_latest(pane, author)
         name = _relaunch_name(kind, pid, thread)
         recorded = str(pane_agents.claude_session_record(pid).get("sessionId") or "")
+        kept_old = False
         with _pickup_owed(pane, thread, author) as owed:
             if name is not None and pid is not None:
                 # 窗格跑的是舊版:/clear 只換對話、不換程式。結束它,用新版開全新的對話再接手
-                _relaunch(pane, kind, agent, session, pid, thread, name, owed, setup)
-                return
+                try:
+                    _relaunch(pane, kind, agent, session, pid, thread, name, owed, setup)
+                    return
+                except pane_driver.BackgroundWorkRunning:
+                    # 使用者要的是清空接手,換版只是順便:為了換版等背景工作,會卡住半小時、
+                    # 反覆跳出離開確認(2026-12-23)。/clear 不影響背景工作(2.1.357 實測)
+                    kept_old = True
             pane_driver.type_into_agent(pane, kind, session, kind.new_command, pid=pid)
             owed.save(cleared=True)
             if kind == pane_agents.CODEX:
@@ -543,6 +549,12 @@ def restart(
             _apply_setup(pane, fresh, pid, setup)
             # 清空後使用者可能馬上開始打字:草稿會跟 pickup 黏成同一則送出,type_into_agent 會拒絕
             pane_driver.type_into_agent(pane, kind, fresh, pickup, pid=pid)
+    if kept_old:
+        report_failure(
+            COMMAND,
+            f"窗格 {pane} 已清空並接手,但還有背景工作在跑,這次沒有換成新版;"
+            f"背景工作做完後執行 acg agents restart {pane} 就會換",
+        )
 
 
 def _relaunch_name(kind: pane_agents.Kind, pid: "int | None", thread: str) -> "str | None":
@@ -656,33 +668,6 @@ def _put_back(
     return "已接回原本的對話"
 
 
-def _restart_after_background(pane: str, session: str, thread: str, setup: Setup = KEEP) -> None:
-    """`restart`, tried again while the old Claude will not exit for its background work.
-
-    Only the relaunch of an old binary types /exit; when Claude asks about
-    its background work the question is cancelled, nothing else was typed,
-    so trying the whole step again later is safe. The work is never stopped.
-    """
-    from . import agents_restart
-
-    deadline: float | None = None
-    while True:
-        try:
-            restart(pane, session, thread, setup)
-            return
-        except pane_driver.BackgroundWorkRunning as exc:
-            now = time.monotonic()
-            if deadline is None:
-                deadline = now + agents_restart.BACKGROUND_WAIT_LIMIT
-            if now + agents_restart.BACKGROUND_RETRY_SECONDS > deadline:
-                raise RestartError(
-                    f"{exc};等了 {int(agents_restart.BACKGROUND_WAIT_LIMIT // 60)} 分鐘背景工作還沒做完,"
-                    "沒有換版也沒有清空,窗格維持原狀"
-                ) from exc
-            pane_driver.renew_schedule(pane)
-            time.sleep(agents_restart.BACKGROUND_RETRY_SECONDS)
-
-
 def run_detached(args: list[str]) -> int:
     """The detached half: wait for the turn to end, then clear and pick up."""
     # 1.0.190 以前只傳三個:更新的當下可能正好是舊版排的、新版來跑
@@ -692,7 +677,7 @@ def run_detached(args: list[str]) -> int:
     if Setup(model, effort).problem():
         return 1
     try:
-        _restart_after_background(pane, session, thread, Setup(model, effort))
+        restart(pane, session, thread, Setup(model, effort))
     except RestartError as exc:
         report_failure(COMMAND, str(exc))
         return 1
@@ -775,7 +760,7 @@ def _ready(pane: str, *, redraw: bool) -> tuple[str, str, str]:
 
 def _require_latest(pane: str, session: str) -> "list[Handoff]":
     """The handoffs this conversation left, once nothing in it is newer than any of them."""
-    if pane_driver.background_shells_shown(pane):
+    if pane_driver.background_work_shown(pane):
         raise RestartError("還有背景工作在跑")
     notes = left_by(session)
     if not notes:

@@ -42,7 +42,7 @@ project, status, pull, push, and sync.
 | `keepalive <status\\|enable [HH:MM ...]\\|disable\\|send> [tool]` | anchor this machine's usage window for claude, codex or agy; off by default, settings stay local |
 | `memguard <status\\|check\\|run\\|disable>` / `memguard enable [--threshold-gib N \\| --threshold-pct P] [--interval S] [--consecutive N] [--live \\| --dry-run] [--gpu-memory on\\|off]` | Linux only: a systemd user service that stops containers labelled `acg.memguard` when free memory stays low; unlabelled containers are never touched; starts in dry-run; settings stay local |
 | `autoupdate <status\\|enable [hour]\\|disable\\|run\\|restart-sessions [status\\|enable\\|disable]\\|reload-plugins [status\\|enable\\|disable]>` | update acg, Claude Code, Codex, Antigravity and herdr nightly, before the memory push; off by default; `restart-sessions` optionally runs `agents restart --stale` afterwards, and `reload-plugins` refreshes idle panes when an acg plugin version changes |
-| `agents list \\| restart (<pane> \\| --stale) [--dry-run]` | list local herdr panes running claude/codex/agy with versions and staleness, or safely restart idle panes in place while preserving sessions; a Claude pane whose background work is still running is waited on (its /exit question is cancelled with Esc, never answered, so the work keeps running) up to 30m, then skipped |
+| `agents list \\| restart (<pane> \\| --stale) [--dry-run]` | list local herdr panes running claude/codex/agy with versions and staleness, or safely restart idle panes in place while preserving sessions; a Claude pane whose background work is still running is waited on up to 30m, then skipped (`/exit` is not typed while its status line counts such work; a question that still appears is cancelled with Esc, never answered, so the work keeps running) |
 | `agents restart <pane>... --handoff [--model <id>] [--effort <level>] [--dry-run]` | idle Claude panes that already wrote a handoff: clear, switch model then effort, pick the thread up; panes that are not ready are skipped with the reason |
 | `agents reload-plugins [--dry-run] [--wait]` | refresh idle empty-box herdr panes after an acg plugin update (`/reload-plugins` for Claude; in-place restart for Codex/agy); busy/draft panes are waited on up to 30m, then Claude gets `/reload-plugins` and Codex/agy an `acg msg` herdr notice |
 | `agents rc [status\\|enable\\|disable]` | auto-enable Claude Remote Control inside herdr panes (default off; synced via `claude/remote-control.json` as `remote_control: always`) |
@@ -665,7 +665,10 @@ fresh conversation on the new binary (Claude with `--rc` when Remote Control
 was on or `agents rc` is enabled; Codex on the same `CODEX_HOME`), restores
 the pane name and the name someone gave the Claude session (`/rename`; never a
 title Claude made up), then picks up; if the new binary does not come up it resumes the old
-conversation and reports, leaving the thread unclaimed. `claude --resume`
+conversation and reports, leaving the thread unclaimed. While that Claude still
+runs background work (a command waiting for CI, say) it is not exited:
+`/clear` is used after all, the work keeps running, and a herdr notification
+says the pane is still on the old version. `claude --resume`
 applies an update but keeps the context, so it never replaces this. It refuses outside herdr, for unsupported agents, when Codex/Antigravity omits
 a thread name, when Codex's own thread id (`CODEX_THREAD_ID`) or foreground
 process cannot be found, when Antigravity's live presence lock cannot be read
@@ -865,7 +868,8 @@ helper its own `.worktree/` directory. The CLI offers idle, up-to-date helpers
 in the same tab first (skipping stale helpers and panes holding open handoffs). If there is no available helper, it splits a new pane or,
 when the tab already holds five panes, opens a tab in the same workspace.
 The initial prompt tells the helper who recruited it and where to send its
-report using `{entrypoint} msg send <lead pane>`. If herdr cannot pass the
+report using `{entrypoint} msg send <lead pane>`; with `--wait` a message to
+the lead is a question, not a report, and acg says so. If herdr cannot pass the
 prompt at launch, acg sends it once the new agent's input box is empty.
 The task label uses up to 12 characters. With `--brief` and no `--name`,
 it comes from the filename stem. A failed spawn closes the new pane and

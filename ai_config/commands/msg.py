@@ -130,7 +130,8 @@ def _profile_blocked() -> bool:
 
 def run_msg(args: list) -> int:
     action = args[0] if args else "list"
-    if action in {"--help", "-h"}:
+    # 只看子指令後的第一個詞:訊息內容本身可以提到 --help
+    if action in {"--help", "-h"} or args[1:2] in (["--help"], ["-h"]):
         log_info(_USAGE.format(entry=ENTRYPOINT))
         return 0
     try:

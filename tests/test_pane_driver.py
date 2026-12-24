@@ -205,6 +205,43 @@ def test_the_status_probe_closes_the_card_even_when_it_finds_nothing(
     assert [key for _p, key in fake.keys][-1] == "Esc"
 
 
+# --- a busy agent whose input box is off the screen for a moment ----------
+
+_BOXES = {
+    "back": f"{pane_fake.RULE}\n❯ \n{pane_fake.RULE}\n",
+    "draft": f"{pane_fake.RULE}\n❯ 打到一半\n{pane_fake.RULE}\n",
+    "never": "● Bash(pytest)\n  ⎿  Running…\n",
+}
+
+
+@pytest.mark.parametrize(("then", "refused"), [("back", ""), ("draft", "草稿"), ("never", "找不到輸入框")])
+def test_a_message_waits_for_a_busy_agents_input_box(
+    fake: pane_fake.FakeHerdr, then: str, refused: str,
+) -> None:
+    """2026-12-23: every helper's first report failed while its lead was running a tool."""
+    pane = fake.add("w1:p1", kind="claude", status="working", real="cl-1", session="cl-1")
+    started = fake.clock.now
+    pane.screen_override = lambda _p: _BOXES["never" if fake.clock.now - started < 4 else then]
+
+    if refused:
+        with pytest.raises(pane_driver.PaneNotReady, match=refused):
+            pane_driver.type_into_agent("w1:p1", "claude", "", "PONG", allow_working=True)
+        assert fake.typed == [] and fake.keys == []
+        assert fake.clock.now - started <= pane_driver.BOX_WAIT + 2
+    else:
+        pane_driver.type_into_agent("w1:p1", "claude", "", "PONG", allow_working=True)
+        assert [text for _p, text in fake.typed] == ["PONG"]   # 只送一次
+
+
+def test_only_messages_wait_for_the_input_box(fake: pane_fake.FakeHerdr) -> None:
+    pane = fake.add("w1:p1", kind="claude", real="cl-1", session="cl-1")
+    pane.screen_override = lambda _p: _BOXES["never"]
+    started = fake.clock.now
+    with pytest.raises(pane_driver.PaneNotReady):
+        pane_driver.type_into_agent("w1:p1", "claude", "cl-1", "/clear")
+    assert fake.clock.now - started < 1
+
+
 # --- Claude's "Background work is running" question -----------------------
 
 # Claude 2.1.353 在有背景 shell 時打 /exit 的實際畫面(tmux 擷取)
@@ -236,22 +273,44 @@ def test_the_background_work_question_is_recognised_only_at_the_bottom() -> None
     ("  ⏸ manual mode on · 1 shell · ↓ to manage", True),
     ("  ⏵⏵ accept edits on · 3 shells · ↓ to manage", True),
     ("  2 background shells · ↓ to manage", True),
+    # shell 混著子代理時換一種寫法,子代理清單還會排在狀態列下面(2.1.357 實測)
+    ("  ⏵⏵ auto mode on · 2 background tasks · ← 4 agents · ↓ to manage\n"
+     "  ● main\n  ◯ general-purpose  Sleep 100 seconds   21s · ↓ 61.7k tokens\n"
+     "  ◯ general-purpose  Sleep 45 seconds   2s · ↓ 61.4k tokens", True),
+    ("  ⏵⏵ auto mode on (shift+tab to cycle) · ← 4 agents · ↓ to manage", False),
     ("  ⏸ manual mode on · ↓ to manage", False),
     ("  ⏸ manual mode on · 0 shells", False),
     ("  ? for shortcuts", False),
 ])
-def test_the_status_line_tells_when_background_shells_run(
+def test_the_status_line_tells_when_background_work_runs(
     fake: pane_fake.FakeHerdr, footer: str, shown: bool,
 ) -> None:
     pane = fake.add("w1:p1", kind="claude", real="cl-1", session="cl-1")
     pane.screen_override = lambda _p: f"{pane_fake.RULE}\n❯ \n{pane_fake.RULE}\n{footer}\n"
-    assert pane_driver.background_shells_shown("w1:p1") is shown
+    assert pane_driver.background_work_shown("w1:p1") is shown
 
 
-def test_exit_with_a_background_shell_cancels_the_question_and_leaves_claude_running(
+def test_text_in_the_conversation_is_not_the_status_line(fake: pane_fake.FakeHerdr) -> None:
+    pane = fake.add("w1:p1", kind="claude", real="cl-1", session="cl-1")
+    pane.screen_override = lambda _p: f"● 狀態列寫著\n  · 1 shell ·\n{pane_fake.RULE}\n❯ \n{pane_fake.RULE}\n"
+    assert pane_driver.background_work_shown("w1:p1") is False
+
+
+def test_exit_is_not_typed_while_the_status_line_counts_background_work(fake: pane_fake.FakeHerdr) -> None:
+    """2026-12-23: the question popped up in the user's pane once a minute, only to be cancelled."""
+    pane = fake.add("w1:p1", kind="claude", real="cl-1", session="cl-1", background=["shell · sleep 300"])
+
+    with pytest.raises(pane_driver.BackgroundWorkRunning, match="沒有打 /exit"):
+        pane_driver.exit_agent("w1:p1", pane_agents.CLAUDE, "cl-1", pane.pid)
+
+    assert fake.typed == [] and fake.keys == []
+
+
+def test_exit_with_unlisted_background_work_cancels_the_question_and_leaves_claude_running(
     fake: pane_fake.FakeHerdr,
 ) -> None:
-    pane = fake.add("w1:p1", kind="claude", real="cl-1", session="cl-1", background=["shell · sleep 300"])
+    # 狀態列沒有列出來的背景工作:打了 /exit 才知道
+    pane = fake.add("w1:p1", kind="claude", real="cl-1", session="cl-1", background=["workflow · review"])
     pid = pane.pid
 
     with pytest.raises(pane_driver.BackgroundWorkRunning, match="Esc"):
@@ -261,7 +320,7 @@ def test_exit_with_a_background_shell_cancels_the_question_and_leaves_claude_run
     assert [key for _pane, key in fake.keys] == ["Enter", "Escape"]   # Enter 是送出 /exit
     assert fake.typed_lines("w1:p1") == ["/exit"]
     assert pane.kind == "claude" and pane.pid == pid and not pane.exit_dialog
-    assert pane.background == ["shell · sleep 300"]
+    assert pane.background == ["workflow · review"]
 
 
 def test_exit_without_background_work_never_presses_esc(fake: pane_fake.FakeHerdr) -> None:
@@ -271,7 +330,7 @@ def test_exit_without_background_work_never_presses_esc(fake: pane_fake.FakeHerd
 
 
 def test_a_question_that_will_not_close_is_left_for_the_user(fake: pane_fake.FakeHerdr) -> None:
-    pane = fake.add("w1:p1", kind="claude", real="cl-1", session="cl-1", background=["shell · sleep 300"])
+    pane = fake.add("w1:p1", kind="claude", real="cl-1", session="cl-1", background=["workflow · review"])
     real_keys = fake._keys
 
     def deaf_to_esc(target: pane_fake.Pane, key: str) -> None:

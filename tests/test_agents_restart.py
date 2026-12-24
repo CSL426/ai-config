@@ -740,8 +740,8 @@ def test_restart_with_a_background_shell_is_skipped_not_failed(fake: pane_fake.F
 
     assert outcome.status == "skipped" and outcome.background, outcome.detail
     assert "背景工作" in outcome.detail
-    assert fake.typed_lines("w1:p1") == ["/exit"] and _resumes(fake, "w1:p1") == []
-    assert "Escape" in [key for _p, key in fake.keys]
+    # 狀態列看得出來就不打 /exit:確認框跳出來也只會被取消
+    assert fake.typed == [] and fake.keys == []
     assert pane.kind == "claude" and pane.pid == pid and pane.status == "idle"
     assert pane.background == ["shell · sleep 300"]
     assert "w1:p1" not in agents_restart.failures()
@@ -757,8 +757,7 @@ def test_restart_waits_for_background_work_and_then_restarts(
     outcomes = agents_restart.restart_panes(["w1:p1"], on_wait=said.append)
 
     assert [(o.pane, o.status) for o in outcomes] == [("w1:p1", "restarted")], outcomes
-    # 狀態列還數得到背景 shell 時不再打 /exit,做完後才再試一次
-    assert fake.typed_lines("w1:p1") == ["/exit", "/exit", "claude -r cl-1"]
+    assert fake.typed_lines("w1:p1") == ["/exit", "claude -r cl-1"]
     assert said and "w1:p1" in said[0] and "不會停掉背景工作" in said[0]
 
 
@@ -786,7 +785,7 @@ def test_background_work_that_never_ends_is_skipped_and_reported(
     out = capsys.readouterr()
     text = out.out + out.err
     assert "略過 w1:p1 (claude)" in text and "背景工作還在跑" in text and "沒有被停掉" in text
-    assert fake.typed_lines("w1:p1") == ["/exit"]
+    assert fake.typed == []
     assert pane.kind == "claude" and pane.background == ["shell · npm run dev"]
     assert "w1:p1" not in agents_restart.failures()
 

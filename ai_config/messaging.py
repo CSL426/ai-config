@@ -1288,7 +1288,16 @@ def send(
         text = f"{text}\n\n{note}"
     # 先記下「又派了工作」再送:送出到記錄之間,小弟可能剛好被當成做完而關掉
     helper_watch.note_asked(there)
-    delivered = _deliver(peer, target, text, wait, sender)
+    question = helper_watch.unreported(here, there) if here and there and wait > 0 else ""
+    try:
+        delivered = _deliver(peer, target, text, wait, sender)
+    except MessagingError as exc:
+        # 等不到回覆時訊息多半已經送到:小弟不知道這不算回報,就會停在這裡
+        if question:
+            raise MessagingError(f"{exc}\n{question}") from exc
+        raise
+    if question:
+        delivered = (delivered[0], f"{delivered[1]}\n\n({question})".strip())
     if reporting:
         helper_watch.note_reported(here, there)
     elif there and delivered[1]:

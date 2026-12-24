@@ -645,11 +645,11 @@ def wait_out_background(
     deadline: float,
     on_wait: "Callable[[str], None] | None" = None,
 ) -> list[RestartOutcome]:
-    """Retry the panes whose /exit was cancelled for background work, until it is done.
+    """Retry the panes that could not exit for background work, until it is done.
 
     Each retry waits `BACKGROUND_RETRY_SECONDS`; a pane whose status line
-    still counts background shells is not asked again, so the question does
-    not pop up for nothing. Panes still busy at the deadline, or after
+    still counts background work is not asked, so the question does not pop
+    up for nothing. Panes still busy at the deadline, or after
     `BACKGROUND_WAIT_LIMIT`, are skipped and say so: they are left exactly as
     they were and the next round tries again. Background work is never stopped.
     """
@@ -668,7 +668,7 @@ def wait_out_background(
         still: list[int] = []
         for i in pending:
             pane = result[i].pane
-            if pane_driver.background_shells_shown(pane) or time.monotonic() > deadline:
+            if pane_driver.background_work_shown(pane) or time.monotonic() > deadline:
                 still.append(i)
                 continue
             result[i] = retry(pane)
@@ -680,7 +680,7 @@ def wait_out_background(
         item = result[i]
         result[i] = RestartOutcome(
             item.pane, item.kind, "skipped",
-            f"背景工作還在跑(等了 {waited}),已取消 /exit、窗格維持原狀,"
+            f"背景工作還在跑(等了 {waited}),沒有離開、窗格維持原狀,"
             "背景工作沒有被停掉;這次沒有重開,下次再試",
             background=True,
         )
