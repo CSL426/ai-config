@@ -1,4 +1,4 @@
-"""Check and time the busy hooks of an installed layout: with and without acg-hook.
+"""Check and time the busy hooks and the status line of an installed layout: with and without acg-hook.
 
 Usage: time_hooks.py <entry>
 <entry> is the ai-config on PATH: the launcher on Windows, the link elsewhere
@@ -7,6 +7,7 @@ where its versions are. CI runs this on every build; it writes only to a
 temporary directory and, for one moment, moves the gate out of the way.
 """
 
+import base64
 import json
 import os
 import statistics
@@ -17,6 +18,7 @@ import time
 from pathlib import Path
 
 RUNS = 15
+SHOWN = {"__handoff-statusline": ["model | t | Context 71% · 建議準備 /acg handoff", "bar"]}
 
 
 def main() -> int:
@@ -31,22 +33,25 @@ def main() -> int:
     # Windows 由啟動器挑;其他平台 hook 直接指向旁邊的連結
     fast = entry if os.name == "nt" else entry.with_name("acg-hook")
 
-    work = Path(tempfile.mkdtemp())
+    # macOS 的暫存目錄在 /var 這個連結底下,狀態列不往連結底下寫東西
+    work = Path(tempfile.mkdtemp()).resolve()
     rules = work / "claude" / "command-guard.json"
     rules.parent.mkdir()
     rules.write_text(json.dumps({
         "rules": [{"name": "gh", "command": r"gh\s+auth\s+switch\b", "reason": "E2E-REASON"}],
     }), encoding="utf-8")
-    env = {**os.environ, "HOME": str(work), "USERPROFILE": str(work)}
+    env = {**os.environ, "HOME": str(work), "USERPROFILE": str(work), "AI_CONFIG_REPO": str(work)}
+    own_line = base64.urlsafe_b64encode(
+        json.dumps({"type": "command", "command": "printf 'model | t\\nbar\\n'"}).encode()).decode()
 
     def payload(command: str) -> bytes:
         return json.dumps({
             "session_id": "e2e", "cwd": str(work), "hook_event_name": "PostToolUse",
-            "tool_name": "Bash", "tool_input": {"command": command},
+            "tool_name": "Bash", "tool_input": {"command": command}, "context_window": {"used_percentage": 71},
         }).encode()
 
     def run(program: Path, hook: str, command: str) -> subprocess.CompletedProcess:
-        arguments = [str(work)] if hook == "__command-guard" else []
+        arguments = {"__command-guard": [str(work)], "__handoff-statusline": [own_line, "70"]}.get(hook, [])
         return subprocess.run(
             [str(program), hook, *arguments], input=payload(command), capture_output=True, env=env, timeout=60,
             check=False,
@@ -59,10 +64,14 @@ def main() -> int:
             start = time.perf_counter()
             done = run(program, hook, command)
             taken.append((time.perf_counter() - start) * 1000)
-            assert (done.returncode, done.stdout, done.stderr) == (0, b"", b""), done
+            shown = done.stdout.decode().splitlines()
+            assert (done.returncode, done.stderr, shown) == (0, b"", SHOWN.get(hook, [])), done
         return statistics.median(taken)
 
-    hooks = {"__command-guard": "git status", "__commit-style": "git status", "__handoff-reminder": "x"}
+    hooks = {
+        "__command-guard": "git status", "__commit-style": "git status", "__handoff-reminder": "x",
+        "__handoff-statusline": "x",
+    }
     with_gate = {hook: timed(fast, hook, command) for hook, command in hooks.items()}
     blocked = run(fast, "__command-guard", "ls; gh auth switch")
     bad_subject = run(fast, "__commit-style", "git commit -m wip")

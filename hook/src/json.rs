@@ -236,6 +236,10 @@ impl Reader<'_> {
         if whole == 0 || (first == Some(b'0') && whole > 1) {
             return Err(Unsure);
         }
+        // Python 不把這麼長的整數讀成數字(sys.get_int_max_str_digits)
+        if whole > 4300 {
+            return Err(Unsure);
+        }
         let mut integer = true;
         if self.take(b'.').is_ok() {
             integer = false;

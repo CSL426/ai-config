@@ -26,7 +26,16 @@ from pathlib import Path
 
 import pytest
 
-from ai_config import command_guard, commit_style, config, handoff_reminder, locking, memory_paths
+from ai_config import (
+    command_guard,
+    commit_style,
+    config,
+    handoff_reminder,
+    keepalive_settings,
+    keepalive_window,
+    locking,
+    memory_paths,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 NAME = "acg-hook.exe" if os.name == "nt" else "acg-hook"
@@ -392,6 +401,279 @@ def test_a_conversation_with_room_left_needs_no_python(gate, reminder, monkeypat
     for event in ("UserPromptSubmit", "PostToolUse", "Stop"):
         text = json.dumps({"session_id": "s", "cwd": str(tmp_path), "hook_event_name": event})
         assert not _asks(gate, "__handoff-reminder", [], text, **environment)
+
+
+# ─── status line ───────────────────────────────────────────────────────
+
+NOTES = {
+    "mine": "---\nthread: 一條: 線 \nstate: open\nauthor: s-1\nupdated: 2026-01-02\n---\nbody\n",
+    "done": "---\nthread: 做完的\nstate: done\nauthor: s-1\n---\n",
+    "claimed": "---\nthread: 舊狀態\nstate: claimed\nauthor: s-1\n---\n",
+    "other": "---\nthread: 別人的\nstate: open\nauthor: s-2\nclaimed_by: s-1\n---\n",
+    "crlf": "\ufeff---\r\nthread: 換行\r\nstate: open\r\nauthor: s-1\r\n---\r\n",
+    "torn": "---\nthread: 沒有結尾\nauthor: s-1\n",
+    "plain": "s-1 出現在內文\n",
+    "noname": "---\nstate: open\nauthor: s-1\n---\n",
+}
+
+
+def _files(root: Path) -> dict:
+    """What a call left under a home, without the lock both sides create."""
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*")) if path.is_file() and ".ai-config-backup" not in path.parts
+    }
+
+
+@pytest.fixture
+def status_line(gate, tmp_path, monkeypatch, capsys):
+    """Runs one call through both sides, each under a home prepared the same way."""
+    homes = [tmp_path / "rust", tmp_path / "python"]
+    monkeypatch.setattr(memory_paths, "CLAUDE_HOME", homes[1] / ".claude")
+    monkeypatch.setattr(memory_paths, "SCRIPT_DIR", homes[1] / "data")
+    monkeypatch.setattr(locking, "BACKUP_BASE", homes[1] / ".ai-config-backup")
+    monkeypatch.setattr(keepalive_settings, "HOME", homes[1])
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+
+    def both(arguments: list, text: str, files: dict) -> "tuple[bool, str]":
+        """(whether Rust answered, what is shown); raises when the two differ."""
+        for home in homes:
+            shutil.rmtree(home, ignore_errors=True)
+            for name, content in files.items():
+                (home / name).parent.mkdir(parents=True, exist_ok=True)
+                (home / name).write_bytes(content.encode())
+        before = _files(homes[0])
+        done = subprocess.run(
+            [str(gate), handoff_reminder.STATUS_COMMAND, *arguments], input=text.encode(), capture_output=True,
+            check=False, timeout=30,
+            env={**os.environ, "HOME": str(homes[0]), config.DATA_REPO_ENV: str(homes[0] / "data")},
+        )
+        if done.returncode:
+            assert b"acg-hook" in done.stderr and done.stdout == b"", done
+            assert _files(homes[0]) == before, "交給 Python 之前就先寫了東西"
+            return False, ""
+        monkeypatch.setattr("sys.stdin", io.StringIO(text))
+        assert handoff_reminder.run_statusline(arguments) == 0
+        shown = capsys.readouterr().out
+        assert done.stdout.decode().replace("\r\n", "\n") == shown
+        assert done.stderr == b""
+        left, right = _files(homes[0]), _files(homes[1])
+        assert left.keys() == right.keys()
+        for name in left:
+            if name.endswith(".json") and left[name] != right[name]:
+                ours, theirs = json.loads(left[name]), json.loads(right[name])
+                assert list(ours) == list(theirs), name
+                if "time" in ours and name.startswith(".claude"):
+                    assert abs(ours.pop("time") - theirs.pop("time")) < 60
+                assert repr(ours) == repr(theirs), name   # 連 66 和 66.0、1 和 true 都要一樣
+            else:
+                assert left[name] == right[name], name
+        return True, shown
+
+    return both
+
+
+def _status_payload(tmp_path: Path, used: object = 40, **extra) -> dict:
+    return {
+        "session_id": "s-1", "cwd": str(tmp_path), "context_window": {"used_percentage": used, "current_usage": {}},
+        **extra,
+    }
+
+
+def _state_file(session: str = "s-1") -> str:
+    return f".claude/.acg-handoff-reminder/{hashlib.sha256(session.encode()).hexdigest()}.json"
+
+
+def test_status_lines_agree(status_line, tmp_path):
+    pick = random.Random(f"{SEED} status")  # noqa: S311 — 要能重現
+    answered = noted = 0
+    cases = max(CASES // 5, 200)    # 每次都要開兩個 shell,比其他的慢
+    for _ in range(cases):
+        used = pick.choice([0, 1, 40, 69, 70, 71, 85, 90, 99, 100] * 3 + [83.5, 12.25, 101, -1, None, "80", True])
+        window: object = {"used_percentage": used, "current_usage": pick.choice([{}, {}, {}, None])}
+        window = pick.choice([window] * 20 + [None, {"remaining_percentage": 20}, {"used_percentage": 75}])
+        payload = {
+            "session_id": pick.choice(["s-1"] * 40 + ["", None, "é", "x" * 513, " s-1 "]),
+            "cwd": pick.choice([str(tmp_path), str(tmp_path / '中 "x"')] * 15 + ["rel", 3]), "context_window": window,
+            "model": {"display_name": "中文"},
+        }
+        if pick.random() < 0.7:
+            reset = pick.choice([1798113600, 1798113601] * 10 + [None, "2026-12-25T00:00:00Z", 1.5, True, -5])
+            limits = {"five_hour": {"resets_at": reset}}
+            payload["rate_limits"] = pick.choice([limits] * 6 + [{}, None, {"five_hour": 1}])
+        files = {}
+        if pick.random() < 0.6:
+            state = {
+                "cwd": "/old", "used": 10, "time": 5.5, "threshold": pick.choice([70, 70, 60, 70.0, None, "70", 85]),
+                "notified": pick.choice([True, True, False, 1]),
+            }
+            for key, choices in {"told": [True, False], "asks": [0, 1, 2, 0, 1, 2, "x", 1.5]}.items():
+                if pick.random() < 0.4:
+                    state[key] = pick.choice(choices)
+            text = json.dumps(state)
+            files[_state_file()] = pick.choice([text] * 20 + ["{", "[]", "", text + " " * 9000])
+        if pick.random() < 0.6:
+            files[".local/state/acg/window-claude.json"] = pick.choice(
+                ['{"resets_at": 1798113600}\n', '{"resets_at": 1}'] * 5 + ["[]", "{", '{"resets_at": 1798113600.0}'])
+        for name in pick.sample(sorted(NOTES), pick.choice([0, 0, 1, 1, 2])):
+            files[f"data/memory/handoff/{name}{pick.choice(['.md'] * 15 + ['.conflict-pc-20260101.md'])}"] = NOTES[name]
+        command = pick.choice([
+            "printf 'model | t\\nbar\\n'", "printf 'one line'", "cat", "true", "exit 3", "echo err >&2; echo out",
+            "printf 'a\\r\\nb'", "printf '\\377x'",
+        ])
+        original = pick.choice([{"type": "command", "command": command}] * 9 + [None])
+        ran, shown = status_line(
+            [handoff_reminder._encode(original), pick.choice(["70", "70", "85", "1"])], json.dumps(payload), files)
+        answered += ran
+        noted += "建議準備" in shown or "交接已寫好" in shown
+    assert answered > cases / 3
+    assert noted > cases / 15
+
+
+@pytest.mark.parametrize("used", [10, 66, 70, 83, 90, 100])
+@pytest.mark.parametrize("note", [None, "mine"])
+def test_an_ordinary_status_line_needs_no_python(status_line, tmp_path, used, note):
+    payload = _status_payload(tmp_path, used, rate_limits={"five_hour": {"resets_at": 1798113600}})
+    files = {f"data/memory/handoff/{note}.md": NOTES[note]} if note else {}
+    original = {"type": "command", "command": "printf 'model | t\\nbar\\n'", "padding": 2}
+    ran, shown = status_line([handoff_reminder._encode(original), "70"], json.dumps(payload), files)
+    assert ran
+    assert shown.endswith("\nbar\n") and ("建議準備" in shown) == (used >= 70 and not note)
+
+
+def test_the_reading_reaches_the_ninety_percent_rule(gate, reminder, tmp_path, monkeypatch):
+    """The Rust reading, and what Python stored beside it, are what force() decides on."""
+    environment, states, local = reminder
+    local.write_text(json.dumps({"data_repo": str(tmp_path / "data")}), encoding="utf-8")
+    arguments = [handoff_reminder._encode(None), "70"]
+
+    def redraw(used: int) -> None:
+        assert not _asks_status(gate, arguments, _status_payload(tmp_path, used), environment)
+
+    stop = {**_status_payload(tmp_path), "hook_event_name": "Stop"}
+    redraw(89)
+    assert handoff_reminder.force(stop) is None
+    redraw(90)
+    answer = handoff_reminder.force(stop)
+    assert answer and answer["decision"] == "block"
+    redraw(91)
+    assert json.loads(next(states.glob("*.json")).read_text(encoding="utf-8"))["asks"] == 1
+    assert handoff_reminder.force(stop) is not None
+    redraw(92)
+    assert handoff_reminder.force(stop) is None    # 最多擋兩次,重畫狀態列不會重新計算
+
+
+def _asks_status(gate: Path, arguments: list, payload: dict, environment: dict) -> bool:
+    done = subprocess.run(
+        [str(gate), handoff_reminder.STATUS_COMMAND, *arguments], input=json.dumps(payload).encode(),
+        capture_output=True, check=False, timeout=30,
+        env={**os.environ, **{key: str(value) for key, value in environment.items()}},
+    )
+    return done.returncode == 1
+
+
+def test_a_taken_lock_leaves_the_reading_alone(status_line, gate, tmp_path):
+    """Python gives up after 0.2 s and shows the line without a note; so does Rust."""
+    home = tmp_path / "locked"
+    (home / ".claude").mkdir(parents=True)
+    arguments = [handoff_reminder._encode({"type": "command", "command": "printf shown"}), "70"]
+    environment = {**os.environ, "HOME": str(home), config.DATA_REPO_ENV: str(home / "data")}
+
+    def draw() -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [str(gate), handoff_reminder.STATUS_COMMAND, *arguments], capture_output=True, check=False, timeout=30,
+            input=json.dumps(_status_payload(tmp_path, 80)).encode(), env=environment,
+        )
+
+    locking.BACKUP_BASE = home / ".ai-config-backup"
+    with locking.apply_lock():
+        held = draw()
+    assert (held.returncode, held.stdout) == (0, b"shown")
+    assert not (home / ".claude/.acg-handoff-reminder").exists()
+    assert "建議準備" in draw().stdout.decode()
+
+
+def test_a_status_command_that_hangs_is_cut_off(status_line, tmp_path):
+    arguments = [handoff_reminder._encode({"type": "command", "command": "printf early; exec sleep 20"}), "70"]
+    started = time.monotonic()
+    ran, shown = status_line(arguments, json.dumps(_status_payload(tmp_path)), {})
+    assert ran and shown == ""
+    # Windows 的 Git Bash 底下還有一層,只結束得了外面那個:兩邊都要等到指令自己做完
+    assert os.name == "nt" or time.monotonic() - started < 12
+
+
+@pytest.mark.skipif(os.name == "nt", reason="建立連結要權限")
+def test_a_reading_is_never_written_through_a_link(gate, tmp_path):
+    home, elsewhere = tmp_path / "home", tmp_path / "elsewhere"
+    (home / ".claude").mkdir(parents=True)
+    elsewhere.mkdir()
+    (home / ".claude/.acg-handoff-reminder").symlink_to(elsewhere)
+    environment = {"HOME": home, config.DATA_REPO_ENV: home / "data"}
+    assert _asks_status(gate, [handoff_reminder._encode(None), "70"], _status_payload(tmp_path), environment)
+    assert list(elsewhere.iterdir()) == []
+
+
+# 以下是獨立審查重現出來的(2026-12-25)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="建立連結要權限")
+def test_a_folder_swapped_while_waiting_for_the_lock_is_noticed(gate, tmp_path, monkeypatch):
+    home, elsewhere = tmp_path / "home", tmp_path / "elsewhere"
+    states = home / ".claude/.acg-handoff-reminder"
+    states.mkdir(parents=True)
+    elsewhere.mkdir()
+    monkeypatch.setattr(locking, "BACKUP_BASE", home / ".ai-config-backup")
+    with locking.apply_lock():
+        started = subprocess.Popen(
+            [str(gate), handoff_reminder.STATUS_COMMAND, handoff_reminder._encode(None), "70"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env={**os.environ, "HOME": str(home), config.DATA_REPO_ENV: str(home / "data")},
+        )
+        assert started.stdin
+        started.stdin.write(json.dumps(_status_payload(tmp_path, 93)).encode())
+        started.stdin.close()
+        time.sleep(0.08)    # 它最多等 0.2 秒
+        states.rename(home / "aside")
+        states.symlink_to(elsewhere)
+    started.stdin = None
+    assert started.wait(timeout=20) == 1
+    started.communicate()
+    assert list(elsewhere.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="建立連結要權限")
+def test_the_reset_time_is_never_written_through_a_link(gate, tmp_path, monkeypatch):
+    home, target = tmp_path / "home", tmp_path / "mine.json"
+    target.write_text("{}", encoding="utf-8")
+    path = home / ".local/state/acg/window-claude.json"
+    path.parent.mkdir(parents=True)
+    path.symlink_to(target)
+    payload = _status_payload(tmp_path, 93, rate_limits={"five_hour": {"resets_at": 123}})
+    environment = {"HOME": home, config.DATA_REPO_ENV: home / "data", "XDG_STATE_HOME": ""}
+    assert _asks_status(gate, [handoff_reminder._encode(None), "70"], payload, environment)
+    monkeypatch.setattr(keepalive_settings, "HOME", home)
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    keepalive_window.record_window(payload)
+    assert target.read_text(encoding="utf-8") == "{}"
+    path.unlink()
+    keepalive_window.record_window(payload)
+    assert json.loads(path.read_text(encoding="utf-8")) == {"resets_at": 123}
+    assert [entry.name for entry in path.parent.iterdir()] == [path.name]
+
+
+@pytest.mark.parametrize("odd", ["number", "name", "zero"])
+def test_odd_input_ends_up_the_same_on_both_sides(status_line, tmp_path, odd):
+    arguments, files = [handoff_reminder._encode(None), "70"], {}
+    text = json.dumps(_status_payload(tmp_path, 93))
+    if odd == "number":
+        text = text[:-1] + ', "x": ' + "9" * 4301 + "}"
+    elif odd == "name":
+        files = {"data/memory/handoff/.md": NOTES["mine"]}
+    else:
+        text = text.replace("93", "-0")
+    ran, shown = status_line(arguments, text, files)
+    assert ran == (odd != "number")
+    assert ("交接已寫好" in shown) == (odd == "name")
 
 
 # ─── handing over, and staying in step with Python ─────────────────────

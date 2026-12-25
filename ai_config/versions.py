@@ -37,7 +37,7 @@ import os
 import shutil
 from pathlib import Path
 
-from .paths import HOME, NATIVE_WINDOWS
+from .paths import HOME, NATIVE_WINDOWS, scheduled_command
 
 VERSIONS_DIR_NAME = "versions"
 APP_DIR = "app"
@@ -107,6 +107,14 @@ def hook_gate() -> "str | None":
         return None
 
 
+def gated_command() -> list[str]:
+    """What runs the busy hooks and the status line: acg-hook where there is one, else acg itself."""
+    argv = scheduled_command()
+    if argv == [str(stable_path())]:
+        return [hook_gate() or argv[0]]
+    return argv
+
+
 def _link(path: Path, target: str) -> None:
     staged = path.with_name(f".{path.name}.new")
     if os.path.lexists(staged):
@@ -126,7 +134,7 @@ def _link_hook_gate(binary: Path) -> None:
     if os.path.lexists(link) and not link.is_symlink():
         return  # 不是我們放的
     gate = binary.with_name(HOOK_GATE)
-    target = _relative(gate, link.parent) if gate.is_file() else executable_name()
+    target = _relative(gate, link.parent) if gate.is_file() and os.access(gate, os.X_OK) else executable_name()
     if not link.is_symlink() or os.readlink(link) != target:
         _link(link, target)
 

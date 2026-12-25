@@ -1,6 +1,7 @@
 """What the log says about the usage window: when it started, how far it drifted."""
 
 import json
+import os
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -52,6 +53,8 @@ def record_window(payload: dict) -> None:
         return
     stamp = int(reset.timestamp())
     path = window_path()
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        return  # 不是我們放的;寫下去會改到連結指到的檔案
     try:
         if json.loads(path.read_text(encoding="utf-8")).get("resets_at") == stamp:
             return
@@ -59,7 +62,9 @@ def record_window(payload: dict) -> None:
         pass
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"resets_at": stamp}) + "\n", encoding="utf-8")
+        staged = path.with_name(f".{path.name}.{os.getpid()}")
+        staged.write_text(json.dumps({"resets_at": stamp}) + "\n", encoding="utf-8")
+        os.replace(staged, path)
     except OSError:
         pass
 

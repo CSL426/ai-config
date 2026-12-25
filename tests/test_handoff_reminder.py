@@ -232,7 +232,7 @@ def test_a_windows_launcher_does_not_bounce_between_two_writers(settings, monkey
     launcher = ["C:\\Users\\someone\\.local\\bin\\ai-config.exe"]
     monkeypatch.setattr(hooks, "CLAUDE_HOME", settings.parent)
     monkeypatch.setattr(hooks, "scheduled_command", lambda: list(launcher))
-    monkeypatch.setattr(remind, "scheduled_command", lambda: list(launcher))
+    monkeypatch.setattr(remind.versions, "scheduled_command", lambda: list(launcher))
     remind.configure(True)
 
     assert hooks.refresh_detail() == {}
