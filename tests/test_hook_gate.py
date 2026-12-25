@@ -676,17 +676,6 @@ def test_odd_input_ends_up_the_same_on_both_sides(status_line, tmp_path, odd):
     assert ("交接已寫好" in shown) == (odd == "name")
 
 
-@pytest.mark.skipif(os.name != "nt", reason="只有 Windows 會找不到 bash")
-def test_without_git_bash_in_its_usual_place_python_looks_for_a_shell(gate, tmp_path):
-    environment = {
-        "HOME": tmp_path, config.DATA_REPO_ENV: tmp_path / "data", "PROGRAMFILES": tmp_path / "none",
-        "CLAUDE_CODE_GIT_BASH_PATH": "",
-    }
-    original = {"type": "command", "command": "echo shown"}
-    assert _asks_status(gate, [handoff_reminder._encode(original), "70"], _status_payload(tmp_path), environment)
-    assert not (tmp_path / ".claude").exists()
-
-
 # ─── handing over, and staying in step with Python ─────────────────────
 
 

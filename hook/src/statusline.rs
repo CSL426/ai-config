@@ -405,11 +405,15 @@ fn shells() -> Sure<Vec<OsString>> {
     }
     if cfg!(windows) {
         let programs = std::env::var_os("ProgramFiles").unwrap_or_else(|| "C:/Program Files".into());
-        let bash = Path::new(&programs).join("Git").join("bin").join("bash.exe");
-        // Git 裝在別處、或只有 PowerShell 時,由 Python 去找
-        return if bash.is_file() { Ok(vec![bash.into()]) } else { Err(Unsure) };
+        return git_bash(Path::new(&programs)).map(|bash| vec![bash]);
     }
     Ok(vec!["bash".into(), "sh".into()])
+}
+
+/// Git in another place, or a machine with only PowerShell: Python looks for a shell there.
+fn git_bash(programs: &Path) -> Sure<OsString> {
+    let bash = programs.join("Git").join("bin").join("bash.exe");
+    if bash.is_file() { Ok(bash.into()) } else { Err(Unsure) }
 }
 
 /// Its output; empty when it cannot run or takes over three seconds.
@@ -484,6 +488,17 @@ mod tests {
         assert_eq!(open_thread_of(&note("done"), "s-1"), Ok(None));
         assert_eq!(open_thread_of(&note("open"), "s-2"), Ok(None));
         assert_eq!(open_thread_of("author: s-1\n", "s-1"), Ok(None));
+    }
+
+    #[test]
+    fn git_bash_is_only_used_where_it_is() {
+        let programs = std::env::temp_dir().join(format!("acg-hook-{}", std::process::id()));
+        assert_eq!(git_bash(&programs), Err(Unsure));
+        let bash = programs.join("Git").join("bin").join("bash.exe");
+        fs::create_dir_all(bash.parent().unwrap()).unwrap();
+        fs::write(&bash, b"").unwrap();
+        assert_eq!(git_bash(&programs), Ok(bash.into()));
+        fs::remove_dir_all(&programs).unwrap();
     }
 
     #[test]
