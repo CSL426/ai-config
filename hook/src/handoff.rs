@@ -18,7 +18,7 @@ use crate::{Sure, Unsure};
 const DEFAULT_FORCE: f64 = 90.0;
 /// Python stops at 300 seconds; the margin covers the time until it looks.
 const MAX_AGE: f64 = 310.0;
-const MAX_STATE: u64 = 8192;
+pub const MAX_STATE: u64 = 8192;
 
 pub fn nothing_to_do(arguments: &[OsString], input: &str) -> Sure<bool> {
     if !arguments.is_empty() {
@@ -79,12 +79,12 @@ fn state_is_quiet(state: &Value, payload: &Value, event: &str) -> Sure<bool> {
     Ok(!due)
 }
 
-fn set(name: &str) -> Option<OsString> {
+pub fn set(name: &str) -> Option<OsString> {
     env::var_os(name).filter(|value| !value.is_empty())
 }
 
 /// `paths.HOME`: `$HOME`, else where the system says the user's home is.
-fn home() -> Sure<PathBuf> {
+pub fn home() -> Sure<PathBuf> {
     let home = match env::var_os("HOME") {
         Some(home) => home,
         None if cfg!(windows) => set("USERPROFILE").ok_or(Unsure)?,
@@ -94,7 +94,7 @@ fn home() -> Sure<PathBuf> {
 }
 
 /// Python expands `~` in some of these; none of them normally holds one.
-fn plain(path: OsString) -> Sure<PathBuf> {
+pub fn plain(path: OsString) -> Sure<PathBuf> {
     if path.is_empty() || path.to_string_lossy().starts_with('~') {
         return Err(Unsure);
     }
@@ -102,7 +102,7 @@ fn plain(path: OsString) -> Sure<PathBuf> {
 }
 
 /// `config.config_path`.
-fn config_path() -> Sure<PathBuf> {
+pub fn config_path() -> Sure<PathBuf> {
     if let Some(path) = set("AI_CONFIG_CONFIG") {
         return plain(path);
     }

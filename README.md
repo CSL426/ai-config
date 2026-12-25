@@ -69,8 +69,9 @@ runs the version recorded in `versions/active`. `acg update <version>`
 switches back to a version still on disk without downloading it.
 
 Each version also carries `acg-hook`, a small Rust program (`hook/`) that
-Claude Code's per-tool-call hooks run first. When a hook has nothing to say it
-answers by itself in a few milliseconds; anything else, including every
+Claude Code's per-tool-call hooks and the status line run first. When a hook has
+nothing to say it answers by itself in a few milliseconds, and it draws the
+whole status line; anything else, including every
 blocked command, is handed to `ai-config` unchanged. On Linux and macOS
 `~/.local/bin/acg-hook` links to it, and on Windows the launcher picks it. A
 version without it runs the same hooks in Python.

@@ -109,8 +109,11 @@ PSModulePath,載不到 `Get-FileHash`、`Expand-Archive`(CI 實際踩到)。
 
 - 走它的是每次呼叫工具都會跑的三個:指令禁用規則、commit 訊息風格、
   交接用量提醒(`ai_config/hooks.py` 裡 `gated=True` 的)。
-- 專案日誌入口(memory-entry)每則訊息只跑一次,而且每次都真的有事做,
-  statusline 也還沒動,兩者照舊是 Python。
+- 狀態列也走它,而且整件事都由它做:記下 context 用量與重置時間、跑使用者自己的
+  狀態列指令、接上交接的提示。不一樣的是它會寫檔,所以看不懂的輸入一定在寫任何
+  東西之前就交給 Python;兩邊用同一把鎖。改 `run_statusline` 要一起改
+  `hook/src/statusline.rs`。
+- 專案日誌入口(memory-entry)每則訊息只跑一次,而且每次都真的有事做,照舊是 Python。
 - Windows 由啟動器轉給 `acg-hook.exe`,settings.json 不變;其他平台的 hook
   指向 `~/.local/bin/acg-hook` 連結。退回沒有它的版本時,連結改指 `ai-config`。
 - 改了 `command_guard.py`、`commit_style.py` 或 `handoff_reminder.py` 的判斷,

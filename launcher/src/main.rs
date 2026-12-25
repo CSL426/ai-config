@@ -31,8 +31,9 @@ const EXECUTABLE: &str = "ai-config";
 const HOOK_GATE: &str = "acg-hook.exe";
 #[cfg(not(windows))]
 const HOOK_GATE: &str = "acg-hook";
-/// Mirrors the hooks marked `gated` in `ai_config.hooks`.
-const GATED_HOOKS: [&str; 3] = ["__command-guard", "__commit-style", "__handoff-reminder"];
+/// Mirrors the hooks marked `gated` in `ai_config.hooks`, and the status line.
+const GATED_HOOKS: [&str; 4] =
+    ["__command-guard", "__commit-style", "__handoff-reminder", "__handoff-statusline"];
 
 /// Where the installers keep `versions/`; mirrors `ai_config.versions.store_dir`.
 fn share_dir() -> Option<PathBuf> {

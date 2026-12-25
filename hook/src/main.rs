@@ -12,8 +12,11 @@
 //!   way Python does, it runs the `ai-config` beside it with the same
 //!   arguments and input, and passes its output and exit code through.
 //!
-//! So `ai_config/` stays the one place that blocks, words a message or
-//! writes state. A mistake towards "not sure" costs time; a mistake
+//! The status line (`statusline.rs`) is the exception: it always has work, so
+//! that work is done here, and only what it cannot read for sure goes on.
+//!
+//! For the hooks `ai_config/` stays the one place that blocks, words a
+//! message or writes state. A mistake towards "not sure" costs time; a mistake
 //! towards "nothing to do" would let a ruled-out command run, which is
 //! what `tests/test_hook_gate.py` checks against the Python functions.
 
@@ -24,6 +27,7 @@ mod json;
 mod pyre;
 mod sha256;
 mod shell;
+mod statusline;
 mod text;
 
 use std::ffi::OsString;
@@ -46,8 +50,8 @@ pub struct Unsure;
 
 pub type Sure<T> = Result<T, Unsure>;
 
-/// Whether the hook certainly has nothing to say, print or write.
-fn nothing_to_do(arguments: &[OsString], input: &[u8]) -> Sure<bool> {
+/// What to print instead of starting Python; nothing at all for a hook that has nothing to do.
+fn answer(arguments: &[OsString], input: &[u8]) -> Sure<Vec<u8>> {
     let Some((hook, rest)) = arguments.split_first() else {
         return Err(Unsure);
     };
@@ -55,12 +59,14 @@ fn nothing_to_do(arguments: &[OsString], input: &[u8]) -> Sure<bool> {
         return Err(Unsure);
     }
     let input = std::str::from_utf8(input).map_err(|_| Unsure)?;
-    match hook.to_str() {
-        Some("__command-guard") => guard::nothing_to_do(rest, input),
-        Some("__commit-style") => commit::nothing_to_do(rest, input),
-        Some("__handoff-reminder") => handoff::nothing_to_do(rest, input),
-        _ => Err(Unsure),
-    }
+    let nothing_to_do = match hook.to_str() {
+        Some("__handoff-statusline") => return statusline::run(rest, input),
+        Some("__command-guard") => guard::nothing_to_do(rest, input)?,
+        Some("__commit-style") => commit::nothing_to_do(rest, input)?,
+        Some("__handoff-reminder") => handoff::nothing_to_do(rest, input)?,
+        _ => false,
+    };
+    if nothing_to_do { Ok(Vec::new()) } else { Err(Unsure) }
 }
 
 fn main() {
@@ -69,10 +75,11 @@ fn main() {
     let read = std::io::stdin().read_to_end(&mut input).is_ok();
     // 判斷途中 panic 也算「不確定」,交給 Python;訊息不印,免得變成 hook 的輸出
     panic::set_hook(Box::new(|_| {}));
-    let silent = read
-        && panic::catch_unwind(|| nothing_to_do(&arguments, &input)).ok() == Some(Ok(true));
-    if silent {
-        return;
+    if read {
+        if let Ok(Ok(shown)) = panic::catch_unwind(|| answer(&arguments, &input)) {
+            let _ = std::io::stdout().write_all(&shown);
+            return;
+        }
     }
     process::exit(hand_over(&arguments, &input));
 }

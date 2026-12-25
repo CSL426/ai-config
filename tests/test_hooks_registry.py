@@ -2,11 +2,12 @@
 
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
 
-from ai_config import hooks, memory_paths, versions
+from ai_config import handoff_reminder, hooks, memory_paths, versions
 from ai_config.commands.hooks import run_hooks
 from ai_config.tools.claude import filter_claude_settings, merge_claude_settings
 
@@ -244,10 +245,15 @@ def test_busy_hooks_run_the_gate_and_go_back_without_it(
                     found[entry["statusMessage"]] = entry["command"]
         return {hook.name: found[hook.marker] for hook in hooks.REGISTRY.values()}
 
+    def status_line() -> str:
+        return _settings(home)["statusLine"]["command"].split(" __handoff-statusline ")[0]
+
     versions.activate("1.0.98")
+    handoff_reminder.configure(True)
     for hook in hooks.REGISTRY.values():
         hooks.configure(hook, True)
     assert set(commands().values()) == {acg}
+    assert status_line() == acg
 
     # 升到有 acg-hook 的版本:只有常跑的那幾個改走它,參數不變
     versions.activate("1.0.99")
@@ -258,17 +264,21 @@ def test_busy_hooks_run_the_gate_and_go_back_without_it(
         "memory-entry": acg, "handoff-reminder": gate, "commit-style": gate, "command-guard": gate,
     }
     assert hooks.refresh_detail() == {}
+    handoff_reminder.refresh()
+    assert status_line() == gate and handoff_reminder.status()["installed"]
 
     versions.activate("1.0.98")
+    handoff_reminder.refresh()
+    assert status_line() == acg
     hooks.refresh_detail()
     assert set(commands().values()) == {acg}
 
 
 def test_the_launcher_and_the_gate_know_the_same_hooks() -> None:
-    gated = {hook.command for hook in hooks.REGISTRY.values() if hook.gated}
+    gated = {hook.command for hook in hooks.REGISTRY.values() if hook.gated} | {handoff_reminder.STATUS_COMMAND}
     root = Path(__file__).resolve().parents[1]
     launcher = (root / "launcher/src/main.rs").read_text(encoding="utf-8")
-    listed = launcher.split("const GATED_HOOKS", 1)[1].split("= [", 1)[1].split("]", 1)[0]
-    assert {name.strip().strip('"') for name in listed.split(",")} == gated
+    listed = re.search(r"const GATED_HOOKS: [^=]*=\s*\[(.*?)\];", launcher, re.DOTALL)
+    assert listed and set(re.findall(r'"([^"]+)"', listed[1])) == gated
     gate = (root / "hook/src/main.rs").read_text(encoding="utf-8")
     assert all(f'"{command}"' in gate for command in gated)

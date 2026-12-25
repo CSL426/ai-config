@@ -233,9 +233,7 @@ def write_settings(document: dict) -> None:
 def hook_entry(hook: Hook) -> dict:
     # sys.executable 可能是 versions/<版號>/ 裡的實體檔;那個目錄會被清掉,
     # hook 就指向不存在的檔案。固定入口每次更新都會換成新版。
-    argv = scheduled_command()
-    if hook.gated and argv == [str(versions.stable_path())]:
-        argv = [versions.hook_gate() or argv[0]]
+    argv = versions.gated_command() if hook.gated else scheduled_command()
     entry = {
         "type": "command", "command": argv[0],
         "args": [

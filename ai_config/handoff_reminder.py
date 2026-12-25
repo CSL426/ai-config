@@ -16,9 +16,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TypeGuard
 
-from . import config, memory_paths
+from . import config, memory_paths, versions
 from .locking import apply_lock
-from .paths import NATIVE_WINDOWS, scheduled_command
+from .paths import NATIVE_WINDOWS
 
 STATUS_COMMAND = "__handoff-statusline"
 HOOK_COMMAND = "__handoff-reminder"
@@ -242,7 +242,7 @@ def _with_settings(document: dict, enabled: bool, threshold: int) -> dict:
 
     # 固定入口,不是 sys.executable:後者可能是會被清掉的版本目錄。
     # statusLine 是交給 shell 的字串,Windows 路徑要換成正斜線
-    argv = [str(part).replace("\\", "/") for part in scheduled_command()]
+    argv = [str(part).replace("\\", "/") for part in versions.gated_command()]
     result["statusLine"] = {
         **(original or {}), "type": "command",
         "command": _shell_command([
