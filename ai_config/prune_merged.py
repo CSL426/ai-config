@@ -14,6 +14,8 @@ from .console import log_error
 from .subproc import UTF8
 
 _LIMIT = 10000
+# SHA-1, or SHA-256: GitHub offers it for new repositories and Git 3.0 makes it the default
+_OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _TIMEOUT = 120
 _CACHE_DIRS = {"__pycache__", ".pytest_cache", ".ruff_cache", "node_modules", ".venv"}
 
@@ -110,7 +112,7 @@ def _pulls(repo: Path, slug: str, state: str) -> list[dict]:
     for row in rows:
         if not isinstance(row, dict) or not all(
             isinstance(row.get(key), str) and row[key] for key in ("headRefName", "baseRefName", "headRefOid")
-        ) or not re.fullmatch(r"[0-9a-f]{40}", row["headRefOid"]):
+        ) or not _OBJECT_ID.fullmatch(row["headRefOid"]):
             raise RuntimeError(f"{state} PR 欄位不完整")
     return rows
 
@@ -142,7 +144,7 @@ def _github(repo: Path) -> Pulls:
         base, number, commit = row["baseRefName"], row["number"], row["mergeCommit"]
         if base not in bases or commit is None:
             continue
-        if type(number) is not int or number < 1 or not re.fullmatch(r"[0-9a-f]{40}", commit["oid"]):
+        if type(number) is not int or number < 1 or not _OBJECT_ID.fullmatch(commit["oid"]):
             raise RuntimeError("無法辨識合併 PR 的編號或 SHA")
         key = row["headRefName"], row["headRefOid"]
         merged.setdefault(key, []).append((number, base, commit["oid"]))
