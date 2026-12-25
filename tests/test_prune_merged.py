@@ -149,6 +149,30 @@ def test_preview_and_squash(repo, monkeypatch, capsys):
     assert repo.tip in capsys.readouterr().out
 
 
+@pytest.fixture
+def sha256(monkeypatch):
+    # Asked for before `repo`, so every repository it creates uses the format Git 3.0 makes the default.
+    monkeypatch.setenv("GIT_DEFAULT_HASH", "sha256")
+
+
+def test_sha256_repository(sha256, repo, capsys):
+    assert len(repo.tip) == 64
+    assert repo.run("--yes") == 0
+    assert not repo.clean.exists() and repo.branches() == ["main"]
+    assert repo.tip in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("oid", ["a" * 39, "a" * 41, "a" * 63, "a" * 65, "A" * 40, "a" * 40 + "\n"])
+@pytest.mark.parametrize("field", ["head", "merge"])
+def test_an_id_of_any_other_length_deletes_nothing(repo, oid, field):
+    if field == "head":
+        repo.merged[0]["headRefOid"] = oid
+    else:
+        repo.merged[0]["mergeCommit"] = {"oid": oid}
+    assert repo.run("--yes") == 1
+    assert repo.clean.exists() and "topic" in repo.branches()
+
+
 def test_integration_missing_head_and_wrong_base(repo):
     git(repo.repo, "branch", "fresh", repo.base)
     other = repo.tree("other")
