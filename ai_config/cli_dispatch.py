@@ -409,6 +409,11 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
 
         return run_repos(args[1:])
 
+    if cmd == "site":
+        from .commands.site import run_site
+
+        return run_site(args[1:])
+
     if cmd == "ignore-skills":
         if len(args) > 2:
             log_error(f"Usage: {ENTRYPOINT} ignore-skills [tool]")

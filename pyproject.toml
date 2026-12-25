@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ai-config"
-version = "1.0.200"
+version = "1.0.201"
 description = "Cross-AI tool configuration manager (Claude Code / Codex / Antigravity)"
 requires-python = ">=3.11"
 
@@ -19,7 +19,7 @@ acg = "ai_config.cli:console_main"
 packages = ["ai_config", "ai_config.commands", "ai_config.tools"]
 
 [tool.setuptools.package-data]
-ai_config = ["gui_assets/**/*"]
+ai_config = ["gui_assets/**/*", "site_assets/**/*"]
 
 [tool.ruff]
 target-version = "py311"

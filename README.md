@@ -484,7 +484,7 @@ the marketplace follows `main`, and a tool can refresh `/acg` ahead of the CLI.
 
 Each subcommand is its own entry (`/acg:status`, `/acg:sync`, `/acg:save`,
 `/acg:share`, `/acg:skills`, `/acg:hooks`, `/acg:memory`, `/acg:keepalive`, `/acg:memguard`,
-`/acg:autoupdate`, `/acg:repos`, `/acg:msg`, and three for session handoff:
+`/acg:autoupdate`, `/acg:repos`, `/acg:site`, `/acg:msg`, and three for session handoff:
 `/acg:handoff` records where a work thread got to, `/acg:handoffs` lists
 waiting threads, and `/acg:pickup` claims the threads this session left, all
 of them at once, and reads their notes back; Codex lists them as

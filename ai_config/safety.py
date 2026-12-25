@@ -270,7 +270,7 @@ SECRET_PATTERN = re.compile(
     + _IN_CODE_SPAN + rb"|"
     rb"(?:" + _IN_PROSE + _SECRET_KEYS + rb"(?![ \t]*[\x80-\xff]))|"
     rb"(?:authorization\s*[:=]\s*[\"']?bearer\s+\S+)|"
-    rb"(?:-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)|"
+    rb"(?:-----BEGIN (?:[A-Z]+ ){0,2}PRIVATE KEY(?: BLOCK)?-----)|"
     # 真的 token 本體是隨機字元,一定混有大寫或數字;全是小寫加連字號的是英文:
     # 記憶檔名 ask-peer-session-for-windows 裡的 sk-peer-session-for-windows 曾把
     # 一整份交接留在本機。前面接什麼字不管,黏在單字後面的真 token 照樣要抓

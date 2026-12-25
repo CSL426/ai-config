@@ -119,7 +119,10 @@ Write-Host '== switching versions'
 # Downgrade to the newest other release (through that release's own installer) and back.
 # This used to download 1.0.97 to test the onefile-to-onedir migration; every machine has
 # migrated and that release was pruned (the Linux script changed the same way in #106).
-$releases = Invoke-RestMethod -UseBasicParsing -Uri 'https://api.github.com/repos/CSL426/ai-config/releases?per_page=5'
+# Without a token the limit is counted per address, and CI machines share theirs with strangers
+$apiHeaders = @{}
+if ($env:E2E_GITHUB_TOKEN) { $apiHeaders['Authorization'] = "Bearer $($env:E2E_GITHUB_TOKEN)" }
+$releases = Invoke-RestMethod -UseBasicParsing -Headers $apiHeaders -Uri 'https://api.github.com/repos/CSL426/ai-config/releases?per_page=5'
 $old = @($releases | ForEach-Object { $_.tag_name -replace '^v', '' } | Where-Object { $_ -ne $Active })[0]
 Write-Host "  downgrade target: $old"
 # The local build is installed through these for the whole script; the downgrade must download

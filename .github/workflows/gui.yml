@@ -55,6 +55,9 @@ jobs:
       - name: Run layout regression tests
         run: pnpm test
 
+      - name: Run notes site tests
+        run: pnpm test:reader
+
       - name: Upload failure traces
         if: failure()
         uses: actions/upload-artifact@v4

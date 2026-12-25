@@ -25,6 +25,7 @@ COMMANDS = (
     "memguard",
     "apps",
     "repos",
+    "site",
     "gui",
     "desktop",
     "skill",

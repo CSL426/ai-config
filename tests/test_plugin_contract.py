@@ -32,6 +32,7 @@ READ_ONLY = (
     "autoupdate reload-plugins status",
     "update channel",
     "repos list",
+    "site status",
     "msg list",
     "msg list --remote",
     "agents list",

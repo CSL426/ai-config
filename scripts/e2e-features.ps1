@@ -257,6 +257,22 @@ if (-not $UseScheduler) {
     }
 }
 
+Write-Host '== notes site'
+New-Item -ItemType Directory -Force -Path "$Root\s\home", "$Root\s\data\claude", "$Root\s\notes" | Out-Null
+Write-Utf8 "$Root\s\notes\a.md" "# first note`n`nhello`n"
+Use-Home 's'
+$rc = Invoke-Acg 's' 'site-add' @('site', 'add', "$Root\s\notes")
+Check 'site add exits 0' { $rc -eq 0 }
+$rc = Invoke-Acg 's' 'site-build' @('site', 'build', '--out', "$Root\s\site")
+Check 'site build exits 0' { $rc -eq 0 }
+Check 'the packaged reader is in the site' { (Test-Path "$Root\s\site\index.html") -and (Test-Path "$Root\s\site\assets\*.js") }
+Check 'the note is in the site' {
+    $pages = @((Read-Utf8 "$Root\s\site\data\index.json" | ConvertFrom-Json).pages)
+    $pages.Count -eq 1 -and $pages[0].title -eq 'first note'
+}
+$rc = Invoke-Acg 's' 'site-publish' @('site', 'publish')
+Check 'site publish refuses before setup' { $rc -ne 0 }
+
 Write-Host "RESULT: $script:Fails failure(s)"
 if ($script:Fails -eq 0) { Remove-Item -Recurse -Force $Root -ErrorAction SilentlyContinue; exit 0 }
 Write-Host "kept $Root"

@@ -1,8 +1,8 @@
 ---
 name: acg
 description: 用 acg 管理跨機器、跨工具(Claude Code、Codex、Antigravity)的 AI 設定、技能、共用記憶與工作線交接。使用者打 /acg 或 /acg <子指令> 時使用;也在使用者說「交接」「收工」「context 快滿了」「要 clear 了」「接手」「接著做」「上次做到哪」「同步設定」「把設定存起來」「分享技能給 Codex」「傳話給 Codex」「招小弟」「給 agy」「讓 agy 審」「讓 agy 修」「交給 Gemini」「交給 Codex 做」「交給 sonnet」「寫 spec 給小弟做」「切換 Codex 帳號」「昨晚排程有沒有跑成功」時使用。
-argument-hint: '[status|sync|save|share|skills|hooks|memory|keepalive|memguard|apps|autoupdate|repos|agents|msg|handoff|handoffs|pickup]'
-allowed-tools: Read(~/.claude/plugins/cache/acg/**), Bash(acg status:*), Bash(ai-config status:*), Bash(acg hooks list), Bash(ai-config hooks list), Bash(acg memory status), Bash(ai-config memory status), Bash(acg memguard status), Bash(ai-config memguard status), Bash(acg memory handoff:*), Bash(ai-config memory handoff:*), Bash(acg keepalive status), Bash(ai-config keepalive status), Bash(acg autoupdate status), Bash(ai-config autoupdate status), Bash(acg memory autopush status), Bash(ai-config memory autopush status), Bash(acg repos list), Bash(ai-config repos list), Bash(acg msg list), Bash(ai-config msg list), Bash(acg agents list), Bash(ai-config agents list), Bash(acg skill), Bash(ai-config skill)
+argument-hint: '[status|sync|save|share|skills|hooks|memory|keepalive|memguard|apps|autoupdate|repos|site|agents|msg|handoff|handoffs|pickup]'
+allowed-tools: Read(~/.claude/plugins/cache/acg/**), Bash(acg status:*), Bash(ai-config status:*), Bash(acg hooks list), Bash(ai-config hooks list), Bash(acg memory status), Bash(ai-config memory status), Bash(acg memguard status), Bash(ai-config memguard status), Bash(acg memory handoff:*), Bash(ai-config memory handoff:*), Bash(acg keepalive status), Bash(ai-config keepalive status), Bash(acg autoupdate status), Bash(ai-config autoupdate status), Bash(acg memory autopush status), Bash(ai-config memory autopush status), Bash(acg repos list), Bash(ai-config repos list), Bash(acg site status), Bash(ai-config site status), Bash(acg msg list), Bash(ai-config msg list), Bash(acg agents list), Bash(ai-config agents list), Bash(acg skill), Bash(ai-config skill)
 ---
 
 # acg
@@ -34,6 +34,7 @@ acg 是跨機器、跨工具的 AI 設定管理 CLI。私人資料庫是設定�
 | `apps` | `../apps/SKILL.md` | 讓跑不了 acg 的 app(Muse)讀同一套規則、技能和共用記憶 |
 | `autoupdate` | `../autoupdate/SKILL.md` | 查每晚排程:自動更新與記憶上傳的設定與昨晚結果 |
 | `repos` | `../repos/SKILL.md` | 這台每晚同步哪些 git repo(例如知識庫)、上次結果、加入或移除 |
+| `site` | `../site/SKILL.md` | 把共用記憶與知識庫做成只有自己能看的網站:預覽、上線、更新 |
 | `agents` | `../agents/SKILL.md` | 列出 herdr 窗格的 agent 與版本、安全重開舊版、招小弟、切換 Codex 帳號 |
 | `msg` | `../msg/SKILL.md` | 傳話給 Codex 等其他正在跑的 session,或列出誰在線上 |
 | `handoff` | `../handoff/SKILL.md` | 把這條工作線交接給下一個 session,或管理 context 提醒 |
