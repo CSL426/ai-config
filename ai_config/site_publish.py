@@ -151,7 +151,8 @@ class _Client:
         if b"access.api.error.not_enabled" in raw:
             raise SiteError("請先到 Cloudflare 控制台啟用 Zero Trust 免費版")
         if not 200 <= code < 300 or (expected is not None and expected != code):
-            raise SiteError(f"Cloudflare 請求失敗（HTTP {code}）")
+            hint = ";token 不對,或少了權限" if code in (400, 401, 403) and jwt is None else ""
+            raise SiteError(f"Cloudflare 請求失敗（{method} {path.partition('?')[0]} HTTP {code}{hint}）")
         if method == "DELETE" and code == 204:
             return {"result": {}}
         envelope = json.loads(raw)

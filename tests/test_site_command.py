@@ -158,3 +158,26 @@ def test_every_source_label_is_built(world: dict, tmp_path: Path) -> None:
     assert site.run_site(["add", str(folder), "書"]) == 0
     assert [source.label for source in site._sources(site_config.load())] == ["memory", "書"]
     assert isinstance(site._build(tmp_path / "out")[1], site_build.BuildResult)
+
+
+@pytest.mark.parametrize("pasted", ["cfut_abc-123", "\x1b[200~cfut_abc-123\x1b[201~", "  cfut_abc-123\r"])
+def test_a_pasted_token_is_saved_without_the_terminals_paste_marks(
+    world: dict, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, pasted: str
+) -> None:
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
+    monkeypatch.setattr(site.getpass, "getpass", lambda prompt: pasted)
+    monkeypatch.setattr(site_publish, "setup", lambda email, account_id: site_config.SiteConfig(url="https://x"))
+    assert site.run_site(["setup", "owner@example.org"]) == 0
+    assert site_config.read_token() == "cfut_abc-123"
+    assert "cfut_abc" not in "".join(capsys.readouterr())
+
+
+@pytest.mark.parametrize("pasted, reason", [("", "還沒有"), ("\x16", "不像"), ("two words", "不像")])
+def test_a_token_that_did_not_arrive_is_told_apart_from_a_bad_one(
+    world: dict, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, pasted: str, reason: str
+) -> None:
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
+    monkeypatch.setattr(site.getpass, "getpass", lambda prompt: pasted)
+    monkeypatch.setattr(site_publish, "setup", lambda email, account_id: site_config.read_token())
+    assert site.run_site(["setup", "owner@example.org"]) == 1
+    assert reason in "".join(capsys.readouterr())
