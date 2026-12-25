@@ -6,8 +6,8 @@
 //! with, the configured command, and the note after its first line.
 //!
 //! Everything that could be read differently than Python reads it is settled
-//! before anything is written. Until then "not sure" hands the call over with
-//! nothing done; after it there is nothing left to be unsure about.
+//! before a reading is written. Until then "not sure" hands the call over with
+//! nothing recorded; after it there is nothing left to be unsure about.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -27,6 +27,8 @@ use crate::{Sure, Unsure};
 const LOCK_WAIT: Duration = Duration::from_millis(200);
 const DISPLAY_WAIT: Duration = Duration::from_secs(3);
 const MAX_SESSION: usize = 512;
+/// Far past any status line; a command that never stops writing must not fill the memory.
+const MAX_SHOWN: u64 = 16 * 1024 * 1024;
 
 /// What the status line prints, with the readings written.
 pub fn run(arguments: &[OsString], input: &str) -> Sure<Vec<u8>> {
@@ -55,6 +57,7 @@ pub fn run(arguments: &[OsString], input: &str) -> Sure<Vec<u8>> {
     assert_plain_file(&state)?;
     let window = window_to_keep(&payload, &home)?;
     let written = written_handoff(session)?;
+    let shells = if original.is_some() { shells()? } else { Vec::new() };
     if written.is_none() && used.is_some_and(|used| used >= threshold && used.fract() != 0.0) {
         // 「83.5%」這種寫法照 Python 的格式化規則
         return Err(Unsure);
@@ -64,8 +67,7 @@ pub fn run(arguments: &[OsString], input: &str) -> Sure<Vec<u8>> {
     if recorded {
         if let Some((path, stamp)) = window {
             // 這個時間只拿來比對排程,寫不進去不影響狀態列
-            let _ = path.parent().map(fs::create_dir_all);
-            let _ = fs::write(&path, format!("{{\"resets_at\": {stamp}}}\n"));
+            let _ = replace(&path, &format!("{{\"resets_at\": {stamp}}}\n"));
         }
     }
 
@@ -74,7 +76,7 @@ pub fn run(arguments: &[OsString], input: &str) -> Sure<Vec<u8>> {
         (None, Some(used)) if recorded && used >= threshold => format!("Context {used:.0}% · 建議準備 /acg handoff"),
         _ => String::new(),
     };
-    let shown = original.map(|command| display(&command, input)).unwrap_or_default();
+    let shown = original.map(|command| display(&shells, &command, input)).unwrap_or_default();
     Ok(finish(&shown, &note).into_bytes())
 }
 
@@ -154,7 +156,7 @@ fn used_percent(payload: &Value) -> Sure<Option<f64>> {
     match window.get("used_percentage") {
         // 沒有這個欄位時 Python 改用 remaining_percentage 換算
         None => Err(Unsure),
-        Some(&Value::Number { value, .. }) if (0.0..=100.0).contains(&value) => Ok(Some(value)),
+        Some(&Value::Number { value, .. }) if (0.0..=100.0).contains(&value) => Ok(Some(value + 0.0)),    // -0 是 0
         Some(Value::Null) => Ok(None),
         Some(_) => Err(Unsure),
     }
@@ -208,8 +210,9 @@ fn window_to_keep(payload: &Value, home: &Path) -> Sure<Option<(PathBuf, i64)>> 
         None => home.join(".local").join("state"),
     };
     let path = base.join("acg").join("window-claude.json");
-    let kept = match fs::read_to_string(&path) {
-        Ok(text) => json::parse(&text)?,
+    let kept = match fs::symlink_metadata(&path) {
+        Ok(details) if is_link(&details) || !details.is_file() => return Err(Unsure),
+        Ok(_) => json::parse(&fs::read_to_string(&path).map_err(|_| Unsure)?)?,
         Err(error) if error.kind() == ErrorKind::NotFound => Value::Null,
         Err(_) => return Err(Unsure),
     };
@@ -239,7 +242,8 @@ fn written_handoff(session: &str) -> Sure<Option<String>> {
     let mut found = None;
     for entry in entries {
         let path = entry.map_err(|_| Unsure)?.path();
-        if !path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("md")) {
+        let name = path.file_name().and_then(|name| name.to_str()).ok_or(Unsure)?;
+        if !name.to_ascii_lowercase().ends_with(".md") {
             continue;
         }
         let details = fs::symlink_metadata(&path).map_err(|_| Unsure)?;
@@ -251,7 +255,6 @@ fn written_handoff(session: &str) -> Sure<Option<String>> {
         if !bytes.windows(session.len()).any(|part| part == session.as_bytes()) {
             continue;
         }
-        let name = path.file_name().and_then(|name| name.to_str()).ok_or(Unsure)?;
         if name.contains(".conflict-") || !name.ends_with(".md") {
             return Err(Unsure);
         }
@@ -295,6 +298,8 @@ fn record(home: &Path, path: &Path, cwd: &str, used: Option<f64>, threshold: f64
     let Some(_lock) = lock(home)? else {
         return Ok(false);
     };
+    // 等鎖的時候可能有人換掉了資料夾:寫之前在鎖裡再看一次
+    assert_plain_file(path)?;
     let previous = match fs::symlink_metadata(path) {
         Ok(details) if details.len() > MAX_STATE => Value::Null,
         Ok(_) => json::parse(&fs::read_to_string(path).map_err(|_| Unsure)?)?,
@@ -394,20 +399,22 @@ fn replace(path: &Path, content: &str) -> std::io::Result<()> {
 // ─── the user's own status line ──────────────────────────────
 
 /// `_shell_argv`: Git Bash on Windows, bash or sh elsewhere.
-fn shells() -> Vec<OsString> {
+fn shells() -> Sure<Vec<OsString>> {
     if let Some(bash) = set("CLAUDE_CODE_GIT_BASH_PATH") {
-        return vec![bash];
+        return Ok(vec![bash]);
     }
     if cfg!(windows) {
         let programs = std::env::var_os("ProgramFiles").unwrap_or_else(|| "C:/Program Files".into());
-        return vec![Path::new(&programs).join("Git").join("bin").join("bash.exe").into()];
+        let bash = Path::new(&programs).join("Git").join("bin").join("bash.exe");
+        // Git 裝在別處、或只有 PowerShell 時,由 Python 去找
+        return if bash.is_file() { Ok(vec![bash.into()]) } else { Err(Unsure) };
     }
-    vec!["bash".into(), "sh".into()]
+    Ok(vec!["bash".into(), "sh".into()])
 }
 
 /// Its output; empty when it cannot run or takes over three seconds.
-fn display(command: &str, input: &str) -> String {
-    for shell in shells() {
+fn display(shells: &[OsString], command: &str, input: &str) -> String {
+    for shell in shells {
         let started = Command::new(shell)
             .args(["-c", command])
             .stdin(Stdio::piped())
@@ -425,10 +432,10 @@ fn display(command: &str, input: &str) -> String {
             thread::spawn(move || stdin.write_all(input.as_bytes()));
         }
         let (send, receive) = mpsc::channel();
-        if let Some(mut stdout) = child.stdout.take() {
+        if let Some(stdout) = child.stdout.take() {
             thread::spawn(move || {
                 let mut out = Vec::new();
-                let _ = stdout.read_to_end(&mut out);
+                let _ = stdout.take(MAX_SHOWN).read_to_end(&mut out);
                 let _ = send.send(out);
             });
         }

@@ -274,6 +274,19 @@ def test_busy_hooks_run_the_gate_and_go_back_without_it(
     assert set(commands().values()) == {acg}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the launcher picks the gate on Windows")
+def test_a_gate_that_cannot_run_is_never_linked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An open session keeps the command it read at its start, and would fail on every call."""
+    monkeypatch.setenv("AI_CONFIG_BIN_DIR", str(tmp_path / "bin"))
+    monkeypatch.setenv("AI_CONFIG_SHARE_DIR", str(tmp_path / "share"))
+    app = versions.version_dir("1.0.99") / versions.APP_DIR
+    app.mkdir(parents=True)
+    (app / "ai-config").touch(mode=0o755)
+    (app / versions.HOOK_GATE).touch(mode=0o644)
+    versions.activate("1.0.99")
+    assert os.readlink(versions.hook_link()) == "ai-config"
+
+
 def test_the_launcher_and_the_gate_know_the_same_hooks() -> None:
     gated = {hook.command for hook in hooks.REGISTRY.values() if hook.gated} | {handoff_reminder.STATUS_COMMAND}
     root = Path(__file__).resolve().parents[1]

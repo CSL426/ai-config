@@ -134,7 +134,7 @@ def _link_hook_gate(binary: Path) -> None:
     if os.path.lexists(link) and not link.is_symlink():
         return  # 不是我們放的
     gate = binary.with_name(HOOK_GATE)
-    target = _relative(gate, link.parent) if gate.is_file() else executable_name()
+    target = _relative(gate, link.parent) if gate.is_file() and os.access(gate, os.X_OK) else executable_name()
     if not link.is_symlink() or os.readlink(link) != target:
         _link(link, target)
 

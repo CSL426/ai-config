@@ -32,6 +32,7 @@ from ai_config import (
     config,
     handoff_reminder,
     keepalive_settings,
+    keepalive_window,
     locking,
     memory_paths,
 )
@@ -609,6 +610,80 @@ def test_a_reading_is_never_written_through_a_link(gate, tmp_path):
     environment = {"HOME": home, config.DATA_REPO_ENV: home / "data"}
     assert _asks_status(gate, [handoff_reminder._encode(None), "70"], _status_payload(tmp_path), environment)
     assert list(elsewhere.iterdir()) == []
+
+
+# 以下是獨立審查重現出來的(2026-12-25)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="建立連結要權限")
+def test_a_folder_swapped_while_waiting_for_the_lock_is_noticed(gate, tmp_path, monkeypatch):
+    home, elsewhere = tmp_path / "home", tmp_path / "elsewhere"
+    states = home / ".claude/.acg-handoff-reminder"
+    states.mkdir(parents=True)
+    elsewhere.mkdir()
+    monkeypatch.setattr(locking, "BACKUP_BASE", home / ".ai-config-backup")
+    with locking.apply_lock():
+        started = subprocess.Popen(
+            [str(gate), handoff_reminder.STATUS_COMMAND, handoff_reminder._encode(None), "70"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env={**os.environ, "HOME": str(home), config.DATA_REPO_ENV: str(home / "data")},
+        )
+        assert started.stdin
+        started.stdin.write(json.dumps(_status_payload(tmp_path, 93)).encode())
+        started.stdin.close()
+        time.sleep(0.08)    # 它最多等 0.2 秒
+        states.rename(home / "aside")
+        states.symlink_to(elsewhere)
+    started.stdin = None
+    assert started.wait(timeout=20) == 1
+    started.communicate()
+    assert list(elsewhere.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="建立連結要權限")
+def test_the_reset_time_is_never_written_through_a_link(gate, tmp_path, monkeypatch):
+    home, target = tmp_path / "home", tmp_path / "mine.json"
+    target.write_text("{}", encoding="utf-8")
+    path = home / ".local/state/acg/window-claude.json"
+    path.parent.mkdir(parents=True)
+    path.symlink_to(target)
+    payload = _status_payload(tmp_path, 93, rate_limits={"five_hour": {"resets_at": 123}})
+    environment = {"HOME": home, config.DATA_REPO_ENV: home / "data", "XDG_STATE_HOME": ""}
+    assert _asks_status(gate, [handoff_reminder._encode(None), "70"], payload, environment)
+    monkeypatch.setattr(keepalive_settings, "HOME", home)
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    keepalive_window.record_window(payload)
+    assert target.read_text(encoding="utf-8") == "{}"
+    path.unlink()
+    keepalive_window.record_window(payload)
+    assert json.loads(path.read_text(encoding="utf-8")) == {"resets_at": 123}
+    assert [entry.name for entry in path.parent.iterdir()] == [path.name]
+
+
+@pytest.mark.parametrize("odd", ["number", "name", "zero"])
+def test_odd_input_ends_up_the_same_on_both_sides(status_line, tmp_path, odd):
+    arguments, files = [handoff_reminder._encode(None), "70"], {}
+    text = json.dumps(_status_payload(tmp_path, 93))
+    if odd == "number":
+        text = text[:-1] + ', "x": ' + "9" * 4301 + "}"
+    elif odd == "name":
+        files = {"data/memory/handoff/.md": NOTES["mine"]}
+    else:
+        text = text.replace("93", "-0")
+    ran, shown = status_line(arguments, text, files)
+    assert ran == (odd != "number")
+    assert ("交接已寫好" in shown) == (odd == "name")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="只有 Windows 會找不到 bash")
+def test_without_git_bash_in_its_usual_place_python_looks_for_a_shell(gate, tmp_path):
+    environment = {
+        "HOME": tmp_path, config.DATA_REPO_ENV: tmp_path / "data", "ProgramFiles": tmp_path / "none",
+        "CLAUDE_CODE_GIT_BASH_PATH": "",
+    }
+    original = {"type": "command", "command": "echo shown"}
+    assert _asks_status(gate, [handoff_reminder._encode(original), "70"], _status_payload(tmp_path), environment)
+    assert not (tmp_path / ".claude").exists()
 
 
 # ─── handing over, and staying in step with Python ─────────────────────
