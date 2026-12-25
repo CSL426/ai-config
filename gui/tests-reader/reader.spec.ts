@@ -444,3 +444,30 @@ if (process.env.READER_SHOTS_DIR) {
     await assertClean();
   });
 }
+
+test("可以裝到主畫面並全螢幕開啟", async ({ page }) => {
+  const assertClean = await trackErrors(page);
+  for (const base of ["/", "/preview-rand/"]) {
+    await page.goto(base);
+    // Access 靠 cookie 認人:少了這個屬性,瀏覽器抓 manifest 時不帶 cookie,只會拿到登入頁
+    await expect(page.locator('link[rel="manifest"]')).toHaveAttribute("crossorigin", "use-credentials");
+    const cdp = await page.context().newCDPSession(page);
+    const { url, errors, data } = await cdp.send("Page.getAppManifest");
+    expect(errors).toEqual([]);
+    const manifest = JSON.parse(data ?? "{}");
+    expect(manifest.display).toBe("fullscreen");
+    const home = new URL(base, page.url()).href;
+    expect(new URL(manifest.start_url, url).href).toBe(home);
+    expect(new URL(manifest.scope, url).href).toBe(home);
+    for (const icon of manifest.icons) {
+      const reply = await page.request.get(new URL(icon.src, url).href);
+      expect(reply.headers()["content-type"]).toBe("image/png");
+      const bytes = await reply.body();
+      expect(`${bytes.readUInt32BE(16)}x${bytes.readUInt32BE(20)}`).toBe(icon.sizes);
+    }
+    const { installabilityErrors } = await cdp.send("Page.getInstallabilityErrors");
+    // 測試用的無痕視窗本來就不能安裝,其他原因一個都不該有
+    expect(installabilityErrors.map((e) => e.errorId).filter((id) => id !== "in-incognito")).toEqual([]);
+  }
+  await assertClean();
+});
