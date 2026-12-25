@@ -92,9 +92,14 @@ def _preview(port: int) -> int:
 
 def _setup(email: str, account: str) -> int:
     prompt = "貼上 Cloudflare API token(不會顯示):"
-    token = (getpass.getpass(prompt) if sys.stdin.isatty() else sys.stdin.readline()).strip()
+    typed = getpass.getpass(prompt) if sys.stdin.isatty() else sys.stdin.readline()
+    # 有些終端貼上時會在前後夾這對標記,看不到,卻會讓好的 token 變成無效
+    token = typed.replace("\x1b[200~", "").replace("\x1b[201~", "").strip()
     if token:
         site_config.save_token(token)
+        log_info(f"收到 {len(token)} 個字元的 token,正在檢查 Cloudflare 帳號")
+    else:
+        log_warn("沒有收到 token;改用這台之前存的")
     config = site_publish.setup(email, account_id=account)
     log_success(f"網站已建好,沒登入的人打不開:{config.url}")
     log_info(f"裡面還沒有筆記;放上去:{ENTRYPOINT} site publish")

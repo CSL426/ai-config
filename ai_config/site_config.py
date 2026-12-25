@@ -119,8 +119,10 @@ def save(config: SiteConfig) -> None:
 
 
 def _token(value: str | None) -> str:
-    if not value or not re.fullmatch(r"[A-Za-z0-9._~-]+", value):
-        raise SiteError("請先設定有效的 Cloudflare API token")
+    if not value:
+        raise SiteError("這台還沒有 Cloudflare API token;重跑 site setup 並貼上")
+    if not re.fullmatch(r"[A-Za-z0-9._~-]+", value):
+        raise SiteError("貼上的內容不像 Cloudflare API token(夾了空白或其他字元),請重新複製")
     return value
 
 
