@@ -22,14 +22,16 @@ from pathlib import Path
 from . import autopush, paths
 from .subproc import UTF8
 
-FEATURES = ("autopush", "autoupdate", "repos")
-_LABELS = {"autopush": "每天自動上傳記憶", "autoupdate": "每天自動更新", "repos": "每晚同步 git repo"}
+FEATURES = ("autopush", "autoupdate", "repos", "site")
+_LABELS = {"autopush": "每天自動上傳記憶", "autoupdate": "每天自動更新", "repos": "每晚同步 git repo",
+           "site": "每晚更新筆記網站"}
 _PUSH_TIMEOUT = 900
 # 要比 agents_restart.RESTART_BUDGET 長:砍在 /exit 與接回之間會留下空 shell
 _RESTART_TIMEOUT = 1800
 # 要比 agents_restart.NOTIFY_WAIT_LIMIT (1800s) 長:容納閒置重載與忙碌窗格最長 30 分鐘等候
 _RELOAD_TIMEOUT = 2400
 _REPOS_TIMEOUT = 1800
+_SITE_TIMEOUT = 900
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
@@ -129,6 +131,9 @@ def run(stale_hours: float) -> int:
     if enabled("repos"):
         # 放最後:遠端卡住也拖不到記憶上傳
         code = max(code, _run_installed(["repos", "sync"], _REPOS_TIMEOUT, "repo 同步"))
+    if enabled("site"):
+        # 記憶與 repo 都同步完才建,網站才會有別台當天寫的筆記
+        code = max(code, _run_installed(["site", "publish", "--if-changed"], _SITE_TIMEOUT, "筆記網站更新"))
     return code
 
 

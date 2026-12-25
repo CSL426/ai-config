@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="個人筆記與共用記憶閱讀介面，支援分類瀏覽、繁體中文全文搜尋與深淺色模式。" />
+    <title>個人筆記</title>
+    <link rel="manifest" href="/assets/app.webmanifest" crossorigin="use-credentials" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png" />
+    <link rel="apple-touch-icon" href="/assets/icon-192.png" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fefdfb" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#141414" />
+    <script type="module" src="./main.ts"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <button
+          id="menu-toggle"
+          class="menu-toggle"
+          type="button"
+          aria-label="開啟筆記目錄"
+          aria-controls="sidebar"
+          aria-expanded="false"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="4" y1="7" x2="20" y2="7" />
+            <line x1="4" y1="12" x2="20" y2="12" />
+            <line x1="4" y1="17" x2="20" y2="17" />
+          </svg>
+        </button>
+
+        <a id="brand-link" class="brand" href="#/">
+          <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v18H6.5A1.5 1.5 0 0 1 5 19.5z" />
+            <line x1="9" y1="8" x2="15.5" y2="8" />
+            <line x1="9" y1="12" x2="14" y2="12" />
+          </svg>
+          <span>個人筆記</span>
+        </a>
+
+        <div class="search-bar" role="search" aria-label="搜尋筆記">
+          <div class="search-field">
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <line x1="20" y1="20" x2="16.2" y2="16.2" />
+            </svg>
+            <label class="visually-hidden" for="search-input">搜尋標題、摘要或全文（按 / 跳至此處）</label>
+            <input
+              id="search-input"
+              class="search-input"
+              type="search"
+              placeholder="搜尋筆記（按 / 聚焦）"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button id="search-clear" class="icon-clear" type="button" aria-label="清除搜尋" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <line x1="6" y1="6" x2="18" y2="18" />
+                <line x1="18" y1="6" x2="6" y2="18" />
+              </svg>
+            </button>
+          </div>
+
+          <label class="search-logs-option">
+            <input id="search-logs-toggle" type="checkbox" />
+            <span>也搜尋交接與日誌</span>
+          </label>
+        </div>
+      </div>
+    </header>
+
+    <div class="banner-wrap">
+      <div id="banner" class="banner" role="alert" hidden>
+        <p id="banner-text" class="banner-text"></p>
+        <button id="banner-action" class="btn" type="button"></button>
+      </div>
+    </div>
+
+    <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+
+    <div class="shell">
+      <aside id="sidebar" class="sidebar" aria-label="筆記目錄">
+        <div class="sidebar-mobile-head">
+          <span class="sidebar-mobile-title">筆記目錄</span>
+          <button id="drawer-close" class="drawer-close" type="button" aria-label="關閉筆記目錄">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <line x1="6" y1="6" x2="18" y2="18" />
+              <line x1="18" y1="6" x2="6" y2="18" />
+            </svg>
+          </button>
+        </div>
+        <nav id="sidebar-nav" aria-label="分類清單"></nav>
+      </aside>
+
+      <main id="main" class="main" tabindex="-1">
+        <div id="content" class="view-container">
+          <div class="skeleton-line skeleton-title"></div>
+          <div class="skeleton-line"></div>
+          <div class="skeleton-line skeleton-short"></div>
+        </div>
+      </main>
+    </div>
+
+    <footer class="site-footer">
+      <div class="site-footer-inner">
+        <p id="footer-generated">資料載入中…</p>
+        <p id="footer-withheld" class="withheld-note" hidden></p>
+      </div>
+    </footer>
+  </body>
+</html>

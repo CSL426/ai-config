@@ -1,0 +1,98 @@
+/* Hallmark · shape: app screen · genre: editorial · theme: Ink (dealt 3/3, seed prompt-6d20·4e1abee4·2026-12-25·r0) · ink: paper · modes: light+dark · posture: restrained · v2.0.0 */
+/* Hallmark · pre-emit critique: P5 H5 E5 S4 R5 V5 · weakest: S, generic reader risk; grounded with source->group tree, secondary handoff/journal fold, and live Chinese multi-term search snippets */
+/* Hallmark · waive 22 · ink and greys at zero chroma · Ink theme is printed in plain black on paper for long Traditional Chinese reading */
+/* Hallmark · answered F16 · selection, caret-color, and scrollbar-color are themed via tokens in both light and dark modes */
+
+:root {
+  color-scheme: light dark;
+
+  --color-paper: oklch(99.5% 0.003 100);
+  --color-paper-2: oklch(97% 0.004 100);
+  --color-paper-3: oklch(94% 0.006 100);
+  --color-ink: oklch(16% 0 0);
+  --color-ink-2: oklch(28% 0 0);
+  --color-muted: oklch(44% 0 0);
+  --color-rule: oklch(89% 0.004 100);
+  --color-rule-2: oklch(93.5% 0.003 100);
+  --color-accent: oklch(50% 0.095 188);
+  --color-accent-ink: oklch(99.5% 0.003 100);
+  --color-accent-soft: oklch(93% 0.05 190);
+  --color-accent-soft-ink: oklch(27% 0.045 190);
+  --color-focus: oklch(50% 0.095 188);
+  --color-error: oklch(48% 0.14 25);
+  --color-error-soft: oklch(95% 0.03 25);
+  --color-error-ink: oklch(28% 0.1 25);
+  --color-mark-bg: oklch(92% 0.065 190);
+  --color-mark-ink: oklch(22% 0.04 190);
+  --color-backdrop: oklch(16% 0 0 / 0.36);
+
+  --shadow-float: 0 1.25rem 2.5rem oklch(20% 0 0 / 0.16);
+
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei",
+    ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-body);
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, "Noto Sans Mono CJK TC",
+    monospace;
+
+  --text-xs: 0.8125rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-md: 1.0625rem;
+  --text-lg: 1.25rem;
+  --text-xl: 1.5rem;
+  --text-2xl: 1.875rem;
+
+  --space-3xs: 0.125rem;
+  --space-2xs: 0.25rem;
+  --space-xs: 0.5rem;
+  --space-sm: 0.75rem;
+  --space-md: 1rem;
+  --space-lg: 1.5rem;
+  --space-xl: 2.5rem;
+  --space-2xl: 4rem;
+
+  --radius-control: 0.625rem;
+  --radius-well: 0.75rem;
+  --radius-pill: 999rem;
+  --rule-hair: 1px;
+
+  --topbar-h: 3.75rem;
+  --sidebar-w: 17.5rem;
+  --container-max: 90rem;
+  --measure: 68ch;
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-micro: 120ms;
+  --dur-short: 200ms;
+
+  --z-base: 1;
+  --z-sticky: 200;
+  --z-sticky-nav: 300;
+  --z-drawer-backdrop: 350;
+  --z-drawer: 400;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-paper: oklch(15% 0.008 190);
+    --color-paper-2: oklch(18.5% 0.009 190);
+    --color-paper-3: oklch(22% 0.01 190);
+    --color-ink: oklch(93% 0.006 190);
+    --color-ink-2: oklch(82% 0.006 190);
+    --color-muted: oklch(68% 0.008 190);
+    --color-rule: oklch(30% 0.01 190);
+    --color-rule-2: oklch(25% 0.008 190);
+    --color-accent: oklch(68% 0.085 188);
+    --color-accent-ink: oklch(15% 0.01 188);
+    --color-accent-soft: oklch(26% 0.04 190);
+    --color-accent-soft-ink: oklch(90% 0.03 190);
+    --color-focus: oklch(68% 0.085 188);
+    --color-error: oklch(72% 0.12 25);
+    --color-error-soft: oklch(24% 0.04 25);
+    --color-error-ink: oklch(92% 0.04 25);
+    --color-mark-bg: oklch(34% 0.06 190);
+    --color-mark-ink: oklch(94% 0.02 190);
+    --color-backdrop: oklch(12% 0.008 190 / 0.62);
+    --shadow-float: 0 0 0 1px var(--color-rule);
+  }
+}

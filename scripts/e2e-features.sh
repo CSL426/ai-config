@@ -175,6 +175,20 @@ check "a second memory enable keeps one block" '[[ $rc -eq 0 && "$(count "$db_ru
 on m init init claude; rc=$?
 check "gathering afterwards keeps one current block" '[[ $rc -eq 0 && "$(count "$db_rules" "$begin")" == 1 && "$(block "$db_rules" "$begin" "$end")" == "$(block "$live_rules" "$begin" "$end")" ]]'
 
+# ─── 4. the notes site is built from the packaged reader ─────────────
+echo "== notes site"
+machine s
+mkdir -p "$root/s/notes"
+printf '# first note\n\nhello\n' > "$root/s/notes/a.md"
+on s site-add site add "$root/s/notes"; rc=$?
+check "site add exits 0" '[[ $rc -eq 0 ]]'
+on s site-build site build --out "$root/s/site"; rc=$?
+check "site build exits 0" '[[ $rc -eq 0 ]]'
+check "the packaged reader is in the site" '[[ -f "$root/s/site/index.html" ]] && ls "$root/s/site/assets"/*.js >/dev/null'
+check "the note is in the site" "json '$root/s/site/data/index.json' \"[p['title'] for p in d['pages']] == ['first note']\""
+on s site-publish site publish; rc=$?
+check "site publish refuses before setup" '[[ $rc -ne 0 ]]'
+
 echo "RESULT: $fails failure(s)"
 if [[ $fails -eq 0 ]]; then rm -rf "$root"; exit 0; fi
 echo "kept $root"

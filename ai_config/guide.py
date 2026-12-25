@@ -51,6 +51,7 @@ project, status, pull, push, and sync.
 | `agents prune-merged [--repo <dir>] [--yes]` | preview or remove local worktrees and branches with merged PR evidence |
 | `agents tidy [--dry-run \\| --yes]` | preview or archive unused Codex threads from temporary directories and removed worktrees across local Codex homes |
 | `repos <list\\|add <path>\\|remove <path>\\|sync [path]>` | git repos this machine commits, rebases and pushes every night on the nightly schedule; the list is per machine |
+| `site [status\\|build [--out DIR]\\|preview [--port N]\\|setup <email> [--account ID]\\|add <dir> [label]\\|remove <label>\\|publish [--if-changed]\\|down]` | shared memory and note folders as a read-only website that only its owner can open, on the owner's Cloudflare account; settings are per machine |
 | `package [skill]` | zip a shared skill for Claude Desktop upload |
 | `gui [--shortcut\\|--browser\\|--port <n>]` | open the desktop app: a window on Windows, the same page in the browser on Linux and macOS or without a display; `--port` only prints the URL, for `ssh -L`; `--shortcut` puts acg on the desktop and in the app menu (Windows, Linux; the Windows installer does it on first install) |
 | `setup` | configure the data repo remote and verify push access |
@@ -586,6 +587,33 @@ The nightly run's full output is in the systemd journal on Linux
 local state directory (`~/.local/state/acg/`) on Windows and macOS. Windows
 keeps the last night only; launchd appends.
 
+## Reading the notes as a website
+
+`{entrypoint} site preview` turns shared memory into a read-only website and
+serves it on this machine only, under an address that cannot be guessed.
+`site add <dir> [label]` includes another folder of Markdown, such as a
+knowledge base. Handoffs and the work journal are kept apart from the notes.
+A file with a line that looks like a credential, or that is not UTF-8, is left
+out and listed; links and hidden folders are never followed.
+
+`site setup <email>` puts it on the user's own Cloudflare account as a Worker
+behind Cloudflare Access that admits that one address. It reads an API token
+from a hidden prompt (or one line on stdin), kept in a private file in acg's
+local state directory and never synced. The user first turns on Zero Trust in
+the Cloudflare dashboard; acg does not do that for them. `setup` uploads no
+notes. `site publish` does: it checks through the API and as a visitor who has
+not signed in that the site is locked, uploads, checks again, and takes the
+address offline if the second check fails. The Worker verifies the sign-in
+itself as well, so the notes stay closed if Access is ever switched off.
+
+`publish` also turns on the site part of the nightly schedule, after the
+memory push and the repo sync, on this machine only. `site down` deletes the
+Worker and the sign-in rule. Sharing with someone else means a separate site;
+there is no option to add people to this one.
+
+Never run `setup`, `publish` or `down` unless the user asks for it: they send
+private notes to, or remove them from, an outside service.
+
 ## The /acg skill
 
 The first install and every `update` put this repository's plugin into
@@ -612,8 +640,8 @@ plugin version for each tool.
 
 Each subcommand is its own entry (`/acg:status`, `/acg:sync`, `/acg:save`,
 `/acg:share`, `/acg:skills`, `/acg:hooks`, `/acg:memory`, `/acg:keepalive`,
-`/acg:autoupdate`, `/acg:repos`, `/acg:msg`, `/acg:agents`, `/acg:handoff`,
-`/acg:handoffs`, `/acg:pickup`; Codex lists them as `acg:<name>`). Those 15
+`/acg:autoupdate`, `/acg:repos`, `/acg:site`, `/acg:msg`, `/acg:agents`, `/acg:handoff`,
+`/acg:handoffs`, `/acg:pickup`; Codex lists them as `acg:<name>`). These
 entries are user-only — both `disable-model-invocation: true` in `SKILL.md` and
 `allow_implicit_invocation: false` in `agents/openai.yaml` — so neither
 Claude nor Codex invokes them unasked and they cost no context until picked.

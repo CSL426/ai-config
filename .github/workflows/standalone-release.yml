@@ -99,15 +99,16 @@ jobs:
           # Linux/macOS 沒辦法可攜地打包 GTK/Cocoa,改由瀏覽器開同一個頁面
           - os: ubuntu-22.04
             asset: ai-config-linux-x86_64
-            extra_args: "--add-data=ai_config/gui_assets:gui_assets --add-data=plugin:plugin"
+            extra_args: "--add-data=ai_config/gui_assets:gui_assets --add-data=ai_config/site_assets:site_assets --add-data=plugin:plugin"
           - os: ubuntu-22.04-arm
             asset: ai-config-linux-aarch64
-            extra_args: "--add-data=ai_config/gui_assets:gui_assets --add-data=plugin:plugin"
+            extra_args: "--add-data=ai_config/gui_assets:gui_assets --add-data=ai_config/site_assets:site_assets --add-data=plugin:plugin"
           - os: windows-latest
             asset: ai-config-windows-x86_64
             extra_args: >-
               --icon assets/icon.ico
               "--add-data=ai_config/gui_assets;gui_assets"
+              "--add-data=ai_config/site_assets;site_assets"
               "--add-data=plugin;plugin"
               --hidden-import webview.platforms.winforms
             with_gui: "true"
@@ -165,6 +166,7 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
           test -f ../ai_config/gui_assets/index.html
+          test -f ../ai_config/site_assets/index.html
 
       - name: Embed build commit
         env:
@@ -361,6 +363,8 @@ jobs:
       - name: End-to-end install (Windows)
         if: runner.os == 'Windows'
         shell: powershell
+        env:
+          E2E_GITHUB_TOKEN: ${{ github.token }}
         run: >-
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts\e2e-install.ps1
           -Archive release\ai-config-windows-x86_64.zip
@@ -452,11 +456,11 @@ jobs:
         include:
           - os: macos-15-intel
             asset: ai-config-macos-x86_64
-            extra_args: "--icon assets/icon.icns --add-data=ai_config/gui_assets:gui_assets --add-data=plugin:plugin"
+            extra_args: "--icon assets/icon.icns --add-data=ai_config/gui_assets:gui_assets --add-data=ai_config/site_assets:site_assets --add-data=plugin:plugin"
             with_gui: "false"
           - os: macos-15
             asset: ai-config-macos-arm64
-            extra_args: "--icon assets/icon.icns --add-data=ai_config/gui_assets:gui_assets --add-data=plugin:plugin"
+            extra_args: "--icon assets/icon.icns --add-data=ai_config/gui_assets:gui_assets --add-data=ai_config/site_assets:site_assets --add-data=plugin:plugin"
             with_gui: "false"
     steps: *build-steps
 

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from ai_config import memory_index, memory_paths
+from ai_config.safety import looks_like_secret
 
 
 @pytest.fixture
@@ -241,3 +242,10 @@ def test_when_git_cannot_answer_every_note_is_scanned(
     monkeypatch.setattr(memory_index, "_synced_files", lambda root: None)
 
     assert memory_index.secret_notes() == [f"{memory_paths.TOPICS_NAME}/deploy.md"]
+
+
+@pytest.mark.parametrize("kind", ["", "RSA ", "DSA ", "EC ", "OPENSSH ", "ENCRYPTED ", "PGP "])
+def test_every_private_key_header_is_a_credential(kind: str) -> None:
+    tail = " BLOCK" if kind == "PGP " else ""
+    assert looks_like_secret("-----BEGIN " + kind + "PRIVATE KEY" + tail + "-----")
+    assert not looks_like_secret("-----BEGIN " + kind.replace("PGP ", "") + "PUBLIC KEY-----")
