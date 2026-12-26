@@ -413,6 +413,7 @@ def test_plugin_skills_are_named_and_do_not_shadow_a_command() -> None:
         (["autoupdate", "--help"], "autoupdate [status"),
         (["repos", "--help"], "repos [list"),
         (["site", "--help"], "site [status"),
+        (["waiting", "--help"], "waiting [--here]"),
         (["update", "--help"], "update [version]"),
     ],
 )

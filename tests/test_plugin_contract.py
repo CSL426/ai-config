@@ -33,6 +33,8 @@ READ_ONLY = (
     "update channel",
     "repos list",
     "site status",
+    # 只讀各工具已經留下的紀錄
+    "waiting:*",
     "msg list",
     "msg list --remote",
     "agents list",

@@ -26,6 +26,7 @@ COMMANDS = (
     "apps",
     "repos",
     "site",
+    "waiting",
     "gui",
     "desktop",
     "skill",

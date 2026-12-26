@@ -41,6 +41,7 @@ tag that `acg --version` prints, for example `CSL426/ai-config#v1.0.184`.
 | `/acg:autoupdate` | Shows the nightly schedule and last night's result (read-only) |
 | `/acg:repos` | Lists the git repositories this machine syncs each night |
 | `/acg:site` | Shows the state of your private notes website, or previews and updates it when you ask |
+| `/acg:waiting` | Lists sessions that stopped and wait for you, with what each one asked (read-only) |
 | `/acg:agents` | Lists agents in herdr panes; restarts or tidies them when you ask |
 | `/acg:msg` | Lists sessions you can message |
 | `/acg:apps` | Writes a guide so an app that can't run acg reads the same memory |
