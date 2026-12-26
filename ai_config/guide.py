@@ -51,6 +51,7 @@ project, status, pull, push, and sync.
 | `agents prune-merged [--repo <dir>] [--yes]` | preview or remove local worktrees and branches with merged PR evidence |
 | `agents tidy [--dry-run \\| --yes]` | preview or archive unused Codex threads from temporary directories and removed worktrees across local Codex homes |
 | `repos <list\\|add <path>\\|remove <path>\\|sync [path]>` | git repos this machine commits, rebases and pushes every night on the nightly schedule; the list is per machine |
+| `waiting [--here] [--json]` | sessions that stopped and wait for the user, with what each one asked, here and on saved SSH machines; read-only |
 | `site [status\\|build [--out DIR]\\|preview [--port N]\\|setup <email> [--account ID]\\|add <dir> [label]\\|remove <label>\\|publish [--if-changed]\\|down]` | shared memory and note folders as a read-only website that only its owner can open, on the owner's Cloudflare account; settings are per machine |
 | `package [skill]` | zip a shared skill for Claude Desktop upload |
 | `gui [--shortcut\\|--browser\\|--port <n>]` | open the desktop app: a window on Windows, the same page in the browser on Linux and macOS or without a display; `--port` only prints the URL, for `ssh -L`; `--shortcut` puts acg on the desktop and in the app menu (Windows, Linux; the Windows installer does it on first install) |
@@ -587,6 +588,23 @@ The nightly run's full output is in the systemd journal on Linux
 local state directory (`~/.local/state/acg/`) on Windows and macOS. Windows
 keeps the last night only; launchd appends.
 
+## Who is waiting for an answer
+
+`{entrypoint} waiting` lists the sessions that have stopped and wait for the
+user: the ones whose last reply asked something, with the question, and the
+ones held at a permission or question dialog, longest wait first. Claude
+sessions that stopped without a question come after them, with their last
+line. Working sessions are left out. Codex and Antigravity appear only when
+they asked something or are held at a dialog, because an idle one is usually
+a helper that finished.
+
+It runs only when asked, reads the transcripts the tools already keep, and
+calls no model. A question is recognised by its question mark, near the end of
+the reply; a request worded without one shows up in the second group. Machines
+saved with `herdr machine add` are asked over SSH and need this version of acg
+too; one that cannot answer is named with the reason. `--here` leaves them
+out. A machine nobody can reach over SSH is never listed: run it there.
+
 ## Reading the notes as a website
 
 `{entrypoint} site preview` turns shared memory into a read-only website and
@@ -640,7 +658,7 @@ plugin version for each tool.
 
 Each subcommand is its own entry (`/acg:status`, `/acg:sync`, `/acg:save`,
 `/acg:share`, `/acg:skills`, `/acg:hooks`, `/acg:memory`, `/acg:keepalive`,
-`/acg:autoupdate`, `/acg:repos`, `/acg:site`, `/acg:msg`, `/acg:agents`, `/acg:handoff`,
+`/acg:autoupdate`, `/acg:repos`, `/acg:site`, `/acg:waiting`, `/acg:msg`, `/acg:agents`, `/acg:handoff`,
 `/acg:handoffs`, `/acg:pickup`; Codex lists them as `acg:<name>`). These
 entries are user-only — both `disable-model-invocation: true` in `SKILL.md` and
 `allow_implicit_invocation: false` in `agents/openai.yaml` — so neither

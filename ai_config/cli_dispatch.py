@@ -409,6 +409,11 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
 
         return run_repos(args[1:])
 
+    if cmd == "waiting":
+        from .commands.waiting import run_waiting
+
+        return run_waiting(args[1:])
+
     if cmd == "site":
         from .commands.site import run_site
 
