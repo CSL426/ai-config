@@ -23,6 +23,8 @@ def _parser() -> argparse.ArgumentParser:
     task.add_argument("--brief", type=Path, help="幫手收到的交辦檔路徑")
     task.add_argument("--prompt", default="", help="幫手收到的第一則任務")
     spawn.add_argument("--keep", action="store_true", help="做完也留著，不自動關閉")
+    spawn.add_argument("--model", help="指定 Codex 或 Claude 模型")
+    spawn.add_argument("--effort", help="指定 Codex 或 Claude 推理強度")
     spawn.add_argument("--account", default="", help="用哪個 Antigravity 帳號（只適用於 agy）")
     send = sub.add_parser("send", help="在輸入框空白時送出文字")
     send.add_argument("pane", metavar="窗格")

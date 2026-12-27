@@ -61,7 +61,7 @@ AGENTS_COMMANDS = (
     "list", "restart", "reload-plugins", "rc", "spawn", "send", "keep", "close", "reopen",
     "switch-account", "remove-worktree", "prune-merged", "tidy", "agy-accounts",
 )
-SPAWN_OPTIONS = ("--name", "--cwd", "--brief", "--prompt", "--keep", "--account")
+SPAWN_OPTIONS = ("--name", "--cwd", "--brief", "--prompt", "--keep", "--account", "--model", "--effort")
 AUTOUPDATE_COMMANDS = (
     "status", "enable", "disable", "run", "restart-sessions", "reload-plugins", "tidy",
 )
