@@ -308,7 +308,8 @@ def test_help_discovers_platform_path_and_config_override(tmp_path, monkeypatch)
     override = tmp_path / "custom.toml"
     monkeypatch.setattr(herdr.shutil, "which", lambda name: "herdr.exe")
 
-    def run(executable, *args, env):
+    def run(executable, *args, env, timeout):
+        assert timeout == 15
         assert "HERDR_CONFIG_PATH" not in env
         assert args == ("--help",)
         return subprocess.CompletedProcess(executable, 0, f"Config: {default}\r\nLogs: elsewhere")

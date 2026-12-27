@@ -284,25 +284,49 @@ def _prompt_args(kind: str, initial: str) -> "tuple[str, ...]":
     return ("-i", initial) if kind == "agy" else (initial,)
 
 
+def _launch_options(kind: str, model: str | None, effort: str | None) -> tuple[str, ...]:
+    args = []
+    for flag, value in (("--model", model), ("--effort", effort)):
+        if value is None:
+            continue
+        if kind == "agy":
+            raise ValueError(f"agy 不支援 {flag}")
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", value):
+            raise ValueError(f"{flag} 的值無效，請以英數字開頭，只使用英數字、底線、點或連字號")
+        if kind == "claude":
+            args.extend((flag, value))
+        elif flag == "--model":
+            args.extend(("-m", value))
+        else:
+            args.extend(("-c", f"model_reasoning_effort={value}"))
+    return tuple(args)
+
+
 def _start_helper(
     pane: str, terminal: str, kind: str, label: str, initial: str, *, command: str = "",
+    options: tuple[str, ...] = (),
 ) -> None:
     """Start the agent and give it its first prompt; `command` names one account to start it as."""
     agent_name = _managed_agent_name(terminal)
     start = ("agent", "start", agent_name, "--kind", kind, "--pane", pane)
     # 剛 split 出來的窗格,shell 還沒跑到提示字元前 herdr 會回 not an available shell
-    deadline = time.monotonic() + _SHELL_READY_SECONDS
+    since = time.monotonic()
+    deadline = since + _SHELL_READY_SECONDS
+    git_bash = False
+    code, reason = 1, _NOT_A_SHELL
     while True:
-        if command:
-            # herdr 的 agent start 只會打 agy,那是預設帳號:指定帳號的一律自己打指令
-            code, reason = 1, _NOT_A_SHELL
-            if pane_driver.shell_ready(pane) or time.monotonic() > deadline:
+        # 指定 agy 帳號得自己打指令。Git Bash 被 herdr 拒絕後也只等 shell 閒下來。
+        if not command and not git_bash:
+            code, out, err = pane_driver.run(*start, "--", *options, *_prompt_args(kind, initial), timeout=35.0)
+            reason = pane_driver.error_text(err or out) if code else ""
+            if not (code and _NOT_A_SHELL in reason.casefold()):
                 break
-            time.sleep(_POLL_SECONDS)
-            continue
-        code, out, err = pane_driver.run(*start, "--", *_prompt_args(kind, initial), timeout=35.0)
-        reason = pane_driver.error_text(err or out) if code else ""
-        if not (code and _NOT_A_SHELL in reason.casefold()) or time.monotonic() > deadline:
+        if not git_bash and pane_driver.git_bash_pane(pane):
+            git_bash = True
+            deadline = since + _STEP_SECONDS
+        if (command or git_bash) and pane_driver.shell_ready(pane):
+            break
+        if time.monotonic() >= deadline:
             break
         time.sleep(_POLL_SECONDS)
     fallback = _UNSAFE_AGENT_ARGS in reason.casefold()
@@ -311,13 +335,15 @@ def _start_helper(
         current = _pane(pane)
         if current.get("terminal_id") != terminal or current.get("agent"):
             raise HelperError(f"{label} [{pane}] 的終端已變更或已有 agent")
-        code, out, err = pane_driver.run(*start, timeout=35.0)
+        retry = (*start, "--", *options) if options else start
+        code, out, err = pane_driver.run(*retry, timeout=35.0)
         reason = pane_driver.error_text(err or out) if code else ""
-    elif code and _NOT_A_SHELL in reason.casefold() and pane_driver.shell_ready(pane):
+    if code and _NOT_A_SHELL in reason.casefold() and pane_driver.shell_ready(pane):
         # Windows 的 Git Bash 是啟動器底下再一個 bash,herdr 0.9.5 一直當成忙碌(2026-12-23 實測);
         # shell_ready 認得這個形狀,確認真的閒著就直接在 shell 打指令啟動
         pane_driver.type_into_shell(
-            pane, command or pane_agents.KINDS[kind].fresh_command(), None, terminal=terminal,
+            pane, " ".join((command or pane_agents.KINDS[kind].fresh_command(), *options)),
+            None, terminal=terminal,
         )
         code, reason, fallback, typed = 0, "", True, True
 
@@ -361,7 +387,8 @@ def _start_helper(
 
 
 def spawn(kind: str, *, name: str = "", cwd: Path | None = None,
-          brief: Path | None = None, prompt: str = "", keep: bool = False, account: str = "") -> str:
+          brief: Path | None = None, prompt: str = "", keep: bool = False, account: str = "",
+          model: str | None = None, effort: str | None = None) -> str:
     """Offer idle helpers in the caller's tab, or start one in a new pane.
 
     `account` picks an Antigravity account; without it agy starts as the default one.
@@ -372,6 +399,7 @@ def spawn(kind: str, *, name: str = "", cwd: Path | None = None,
 
     if kind not in _TOOL_NAMES:
         raise ValueError(f"不支援的 agent：{kind}")
+    launch = _launch_options(kind, model, effort)
     if account and kind != "agy":
         raise ValueError("--account 只適用於 agy;Codex 會自己挑額度剩最多的帳號")
     chosen = agy_accounts.find(account) if account else None
@@ -475,7 +503,7 @@ def spawn(kind: str, *, name: str = "", cwd: Path | None = None,
                     command=pane_agents.AGY.fresh_command(home=str(chosen.home)),
                 )
             else:
-                _start_helper(pane, terminal, kind, label, initial)
+                _start_helper(pane, terminal, kind, label, initial, options=launch)
     except (Exception, KeyboardInterrupt) as exc:
         if created is not None:
             try:

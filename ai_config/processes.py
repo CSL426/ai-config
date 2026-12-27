@@ -6,6 +6,7 @@ asking whether the process exists.
 """
 
 import contextlib
+import ntpath
 import os
 import signal
 import subprocess
@@ -47,12 +48,23 @@ def shell_has_no_windows_children(pid: int) -> bool:
     parents = _windows_process_parents()
     if parents is None or pid not in parents:
         return False
-    children = [child for child, parent in parents.items() if parent == pid]
+    def children_of(parent: int) -> list[int]:
+        candidates = [child for child, owner in parents.items() if owner == parent]
+        if not candidates:
+            return []
+        # Windows 會重用 PID;只有確定子行程更早啟動才能排除它。
+        born = _windows_started(parent)
+        if born is None:
+            return candidates
+        return [child for child in candidates
+                if (started := _windows_started(child)) is None or started >= born]
+
+    children = children_of(pid)
     if not children:
         return True
     # Git for Windows 的 bin\bash.exe 只是啟動器:真正的 shell 是它底下永遠存在的
     # usr\bin\bash.exe。只認這個固定形狀,其他子行程仍代表有程式在跑
-    if len(children) != 1 or children[0] in parents.values():
+    if len(children) != 1 or children_of(children[0]):
         return False
     return _is_git_bash_shell(executable_path(pid), executable_path(children[0]))
 
@@ -60,11 +72,11 @@ def shell_has_no_windows_children(pid: int) -> bool:
 def _is_git_bash_shell(launcher: str, child: str) -> bool:
     if not launcher or not child:
         return False
-    launcher_path = Path(launcher.replace("\\", "/"))
+    launcher_path = Path(ntpath.normpath(launcher).replace("\\", "/"))
     if launcher_path.name.lower() != "bash.exe" or launcher_path.parent.name.lower() != "bin":
         return False
     expected = launcher_path.parent.parent / "usr" / "bin" / "bash.exe"
-    return str(Path(child.replace("\\", "/"))).lower() == str(expected).lower()
+    return str(Path(ntpath.normpath(child).replace("\\", "/"))).lower() == str(expected).lower()
 
 
 def signal_window_change(pid: int) -> None:
@@ -114,6 +126,27 @@ def _kernel32():
     kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
     kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
     return kernel32
+
+
+def _windows_started(pid: int) -> int | None:
+    import ctypes
+    from ctypes import wintypes
+
+    if not hasattr(ctypes, "WinDLL"):
+        return None
+    kernel = _kernel32()
+    kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    kernel.GetProcessTimes.restype = wintypes.BOOL
+    handle = kernel.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return None
+    try:
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not kernel.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+            return None
+        return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+    finally:
+        kernel.CloseHandle(handle)
 
 
 def _windows_alive(pid: int) -> bool:

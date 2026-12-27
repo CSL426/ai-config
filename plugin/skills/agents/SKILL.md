@@ -122,7 +122,7 @@ acg agents rc disable
 
 1. 自己先開好 worktree：修改給 `git worktree add -b <分支> .worktree/<名稱> <base>`，審查給唯讀副本
    `git worktree add --detach .worktree/<名稱> <base>`。不要讓小弟改共用分支的 worktree。
-2. 在老大的 herdr 窗格內執行 `acg agents spawn <codex|agy|claude> --name "<任務名稱>" --cwd .worktree/<名稱> --brief <交辦檔>`。
+2. 在老大的 herdr 窗格內執行 `acg agents spawn <codex|agy|claude> --name "<任務名稱>" --cwd .worktree/<名稱> --brief <交辦檔>`。Codex 和 Claude 可加 `--model <id>`、`--effort <level>`。
    簡短任務也可以用 `--prompt <文字>`。同分頁有閒置、非舊版且沒有待辦的小弟時，CLI 會先列出來讓你選沿用。每頁約 4～6 格，
    已有 5 格時會在同 workspace 開新分頁。任務標籤最多 12 字；省略 `--name` 時 `--brief` 取交辦檔檔名。啟動失敗會關閉剛建立的窗格。
 3. 沿用的小弟用 `acg msg send <窗格> "讀交辦檔 <路徑> 照做，做完用 acg msg send <老大窗格> 回報"`。直接在空白輸入框送字用

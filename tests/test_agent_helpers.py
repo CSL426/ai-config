@@ -234,7 +234,7 @@ def test_failed_spawn_only_cleans_up_its_new_terminal(herdr, monkeypatch, step):
     elif step == "start":
         herdr.startup[:] = [1, "start failed"]
     else:
-        def replace_terminal(pane, terminal, kind, label, initial):
+        def replace_terminal(pane, terminal, kind, label, initial, **kwargs):
             herdr.rows[HELPER] = {**herdr.rows[HELPER], "terminal_id": "replacement"}
             raise helpers.HelperError("replacement failed")
 
@@ -476,3 +476,65 @@ def test_the_first_prompt_reaches_each_agent_the_way_it_takes_one(herdr, kind, f
     start = next(call for call in herdr.calls if call[:2] == ("agent", "start"))
     after = list(start[start.index("--") + 1:])
     assert after[:-1] == flag and after[-1].endswith(" task")
+
+
+@pytest.mark.parametrize(("kind", "expected"), [
+    ("codex", ("-m", "test-1.2", "-c", "model_reasoning_effort=high")),
+    ("claude", ("--model", "test-1.2", "--effort", "high")),
+])
+def test_spawn_options(herdr, kind, expected, monkeypatch, tmp_path):
+    home = tmp_path / "selected"
+    monkeypatch.setattr(helpers, "_best_home", lambda *_: home)
+    monkeypatch.setattr(helpers, "_prepare_codex_shell", lambda *args: None)
+
+    assert run_agents_helper(["spawn", kind, "--model", "test-1.2", "--effort", "high"]) == 0
+    start = next(call for call in herdr.calls if call[:2] == ("agent", "start"))
+    assert start[8:-1] == expected
+    if kind == "codex":
+        split = next(call for call in herdr.calls if call[:2] == ("pane", "split"))
+        assert f"CODEX_HOME={home}" in split
+    for bad in ("-v", "a b", "a;id", "$(id)", "", "a\n"):
+        with pytest.raises(ValueError):
+            helpers.spawn(kind, model=bad)
+        with pytest.raises(ValueError):
+            helpers.spawn(kind, effort=bad)
+    with pytest.raises(ValueError, match="agy"):
+        helpers.spawn("agy", effort="high")
+
+
+@pytest.mark.parametrize("delay", [0, 15])
+def test_git_bash_waits_only_until_idle(herdr, monkeypatch, delay):
+    clock = pane_fake.Clock()
+    start = clock.monotonic()
+    monkeypatch.setattr(helpers.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(helpers.time, "sleep", clock.sleep)
+    driver = helpers.pane_driver
+    monkeypatch.setattr(driver, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(driver, "process_info", lambda _: {"shell_pid": 50})
+    monkeypatch.setattr(driver.processes, "executable_path", lambda _: r"C:\Program Files\Git\bin\bash.exe")
+    monkeypatch.setattr(helpers.pane_driver, "shell_ready", lambda *_: clock.monotonic() >= start + delay)
+    herdr.startup[:] = [1, "is not an available shell"]
+
+    def typed(pane, command, *args, **kwargs):
+        assert delay <= clock.monotonic() - start < delay + 1
+        assert command.endswith("codex -m test -c model_reasoning_effort=high")
+        raise StopIteration
+
+    monkeypatch.setattr(helpers.pane_driver, "type_into_shell", typed)
+    with pytest.raises(StopIteration):
+        helpers._start_helper(HELPER, "term", "codex", "label", "task",
+                              options=("-m", "test", "-c", "model_reasoning_effort=high"))
+
+
+def test_busy_git_bash_never_types(herdr, monkeypatch):
+    clock = pane_fake.Clock()
+    start = clock.monotonic()
+    monkeypatch.setattr(helpers.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(helpers.time, "sleep", clock.sleep)
+    monkeypatch.setattr(helpers.pane_driver, "git_bash_pane", lambda _: True, raising=False)
+    monkeypatch.setattr(helpers.pane_driver, "shell_ready", lambda *_: False)
+    herdr.startup[:] = [1, "is not an available shell"]
+    with pytest.raises(helpers.HelperError, match="not an available shell"):
+        helpers.spawn("codex")
+    assert 30 <= clock.monotonic() - start <= 31
+    assert not any(call[:2] == ("pane", "send-text") for call in herdr.calls)

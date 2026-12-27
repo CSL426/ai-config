@@ -84,7 +84,7 @@ class Herdr:
         return _run(self.executable, *args, timeout=timeout, env=env)
 
 
-def _run(executable: str, *args: str, timeout: int = 15, env=None):
+def _run(executable: str, *args: str, timeout: float = 15, env=None):
     return subprocess.run(
         [executable, *args], **UTF8, stdin=subprocess.DEVNULL,
         capture_output=True, timeout=timeout, check=False, env=env,
@@ -108,7 +108,7 @@ class Apply:
         return self.new_config is not None and self.old_config != self.new_config
 
 
-def discover(executable: "str | None" = None) -> Herdr | None:
+def discover(executable: "str | None" = None, *, timeout: float = 15) -> Herdr | None:
     if executable is None:
         executable = shutil.which("herdr")
     elif not Path(executable).is_file():
@@ -120,7 +120,7 @@ def discover(executable: "str | None" = None) -> Herdr | None:
     # from the default path on this platform.
     env = os.environ.copy()
     override = env.pop("HERDR_CONFIG_PATH", None)
-    result = _run(executable, "--help", env=env)
+    result = _run(executable, "--help", env=env, timeout=timeout)
     match = re.search(r"^Config:[ \t]+([^\r\n]+)", result.stdout, re.MULTILINE)
     if not match or result.returncode:
         raise ValueError("Could not find the Herdr configuration path in herdr --help")

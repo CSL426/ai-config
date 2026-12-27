@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import re
+import subprocess
 import sys
 import uuid
 from datetime import UTC, datetime
@@ -394,6 +395,22 @@ def _announce_missed_pickups(value: dict) -> None:
     )
 
 
+def _announce_pending_config(value: dict) -> None:
+    if value.get("hook_event_name") != "SessionStart":
+        return
+    from .pending_config import pending
+
+    try:
+        commits = pending()
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return
+    if commits:
+        print(
+            f"acg:共用設定有 {len(commits)} 次更新，這台還沒套用（最早 {min(commits.values())[5:]}）。"
+            "請告訴使用者先用 acg status 看差異，確認本機有沒有還沒推的修改，再用 acg apply 套用。"
+        )
+
+
 def _announce_stale_agent(value: dict) -> None:
     """Tell a session in a herdr pane that its own Claude is not the installed one.
 
@@ -426,6 +443,7 @@ def _rc_autostart(value: dict, data_dir: Path) -> None:
 
 # 跟工具無關的開場提醒:Claude 的 hook 跑這份,Codex 與 Antigravity 經 __agent-notices 跑同一份
 SESSION_NOTICES = (
+    _announce_pending_config,
     _announce_failed_autopush,
     _announce_held_notes,
     _announce_conflict_copies,

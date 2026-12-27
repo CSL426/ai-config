@@ -26,7 +26,7 @@ project, status, pull, push, and sync.
 
 | command | does |
 |---|---|
-| `status [tool] [--category herdr]` | diff repo vs live config (read-only, safe anytime) |
+| `status [tool] [--category herdr]` | diff repo vs live config and show the first listed Codex model if different (read-only) |
 | `init [tool] [--category herdr]` | gather live config from home dirs INTO the repo |
 | `apply [tool] [--category settings|skills|herdr|all] [--accept <code>]` | deploy selected config OUT to home dirs (auto-backs up first); lists anything new that can run and waits for a yes |
 | `project [tool] [--accept <code>]` | project live ~/.claude/ straight to Codex/agy; asks the way apply does |
@@ -68,6 +68,10 @@ project, status, pull, push, and sync.
 | `hooks <list\\|enable\\|disable\\|share\\|unshare\\|sync [--dry-run] [--accept <code>]>` | machine-local hooks, and Claude Code hooks shared with Codex and Antigravity; `sync` rewrites only the shared hooks in Codex and Antigravity |
 | `reset` | wipe configs to an empty skeleton; always confirms, and `--yes` does NOT pass it |
 | `--yes` / `-y` | global: answer every [y/N] with yes (push, deploy, skill remove). Not reset, and not the list of what can run that `apply`, `project` and `hooks sync` show. `--force` / `-f` is the older name. |
+
+At session start, acg checks local data history since the last apply or push.
+If shared changes are pending, check `{entrypoint} status` for unpushed edits
+before running `{entrypoint} apply`. The reminder never fetches or applies.
 
 ## What syncs where
 
@@ -909,7 +913,8 @@ turn says why, e.g. the account's usage limit.
 
 From the lead's pane, use `{entrypoint} agents spawn <claude|codex|agy>`
 with `--name <task>`, `--cwd <directory>`, and `--brief <file>` or
-`--prompt <text>`. Write a self-contained brief and give each implementing
+`--prompt <text>`. Codex and Claude also accept `--model <id>` and
+`--effort <level>` for this helper only. Write a self-contained brief and give each implementing
 helper its own `.worktree/` directory. The CLI offers idle, up-to-date helpers
 in the same tab first (skipping stale helpers and panes holding open handoffs). If there is no available helper, it splits a new pane or,
 when the tab already holds five panes, opens a tab in the same workspace.

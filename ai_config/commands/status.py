@@ -326,6 +326,36 @@ def _print_removal_entries(removals: "list[Path]", home_dir: Path) -> None:
                 )
 
 
+def _codex_model_notices() -> None:
+    from ..remember_hosts import codex_config, codex_homes
+
+    seen = set()
+    for home in codex_homes():
+        config = home / "config.toml"
+        try:
+            stat = config.stat()
+            key = (stat.st_dev, stat.st_ino)
+            if key in seen:
+                continue
+            current = codex_config(home).get("model")
+            if not isinstance(current, str) or not current.strip():
+                continue
+            cache = json.loads((home / "models_cache.json").read_text(encoding="utf-8"))
+        except (OSError, RuntimeError, ValueError):
+            continue
+        models = cache.get("models") if isinstance(cache, dict) else None
+        if not isinstance(models, list):
+            continue
+        listed = [m for m in models if isinstance(m, dict) and m.get("visibility") == "list"
+                  and isinstance(m.get("slug"), str) and m["slug"].strip()
+                  and type(m.get("priority")) is int]
+        if listed:
+            first = min(listed, key=lambda m: m["priority"])["slug"]
+            if first != current and first.isprintable() and current.isprintable():
+                log_info(f"{home.name} 這台用 {current}，清單排第一的是 {first}。要換在 Codex 用 /model")
+                seen.add(key)
+
+
 def status_tool(tool: str) -> None:
     module = _TOOLS[tool]
     home_dir = tool_home(tool)
@@ -333,6 +363,8 @@ def status_tool(tool: str) -> None:
     try:
         module.stage_projection(stage_dir)
         log_header(f"Status: {tool}")
+        if tool == "codex":
+            _codex_model_notices()
         if tool == "claude":
             _report_synced_from_account(stage_dir)
 

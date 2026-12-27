@@ -87,10 +87,16 @@ def repo_has_config(data_dir: Path) -> bool:
 
 
 
-def _recorded_commit(tool: str) -> "str | None":
+def recorded_commits() -> dict[str, str]:
     entry = _load().get(_repo_key())
-    recorded = entry.get(tool) if isinstance(entry, dict) else None
-    return recorded if isinstance(recorded, str) and recorded else None
+    if not isinstance(entry, dict):
+        return {}
+    return {tool: commit for tool, commit in entry.items()
+            if tool in _CONFIG_SCOPES and isinstance(commit, str) and commit}
+
+
+def _recorded_commit(tool: str) -> "str | None":
+    return recorded_commits().get(tool)
 
 
 def _z_list(*args: str) -> "list[str] | None":

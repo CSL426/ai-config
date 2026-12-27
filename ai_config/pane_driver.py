@@ -25,6 +25,7 @@ text is passed as the single last argument and never preceded by `--`.
 import contextlib
 import hashlib
 import json
+import ntpath
 import os
 import re
 import shutil
@@ -287,6 +288,19 @@ def foreground(pane: str, pid: int) -> bool:
     return isinstance(procs, list) and any(
         isinstance(row, dict) and row.get("pid") == pid for row in procs
     )
+
+
+def git_bash_pane(pane: str) -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        pid = process_info(pane).get("shell_pid")
+    except PaneError:
+        return False
+    if not isinstance(pid, int):
+        return False
+    executable = ntpath.normcase(ntpath.normpath(processes.executable_path(pid))).replace("\\", "/")
+    return executable.endswith(("/git/bin/bash.exe", "/git/usr/bin/bash.exe"))
 
 
 def shell_ready(pane: str, old_pid: "int | None" = None) -> bool:

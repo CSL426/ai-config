@@ -274,3 +274,21 @@ def test_native_pane_process_skips_one_shot_runs(monkeypatch, kind, helper):
     monkeypatch.setattr(pane_driver, "process_info", lambda pane: {"foreground_processes": rows})
 
     assert pane_agents.pane_pid(PANE, kind) == 201
+
+
+def test_git_bash_normalized_paths_and_reused_pid(monkeypatch):
+    launcher = r"C:\Program Files\Git\bin\bash.exe"
+    child = r"C:\Program Files\Git\bin\..\usr\bin\bash.exe"
+    assert processes._is_git_bash_shell(launcher, child)
+    monkeypatch.setattr(processes.sys, "platform", "win32")
+    parents = {50: 1, 51: 50, 52: 50, 53: 51}
+    times = {50: 100, 51: 101, 52: 99, 53: 100}
+    monkeypatch.setattr(processes, "_windows_process_parents", lambda: parents)
+    monkeypatch.setattr(processes, "_windows_started", times.get)
+    monkeypatch.setattr(processes, "executable_path", {50: launcher, 51: child}.get)
+    assert processes.shell_has_no_windows_children(50)
+    times.pop(53)
+    assert not processes.shell_has_no_windows_children(50)
+    parents.pop(53)
+    times[52] = 100
+    assert not processes.shell_has_no_windows_children(50)
