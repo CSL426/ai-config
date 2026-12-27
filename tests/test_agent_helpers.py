@@ -52,6 +52,8 @@ def herdr(monkeypatch, tmp_path):
             case ("pane", "close"):
                 del rows[args[2]]
                 payload = {}
+            case ("pane", "process-info"):
+                payload = {"process_info": {}}
             case _:
                 pytest.fail(f"unexpected herdr query: {args!r}")
         return {"result": payload}
@@ -170,13 +172,15 @@ def test_spawn_tries_plain_prompt_after_encoding_refusal(herdr, monkeypatch, fai
     assert sleeps == [1.2]
 
 
+@pytest.mark.parametrize("git_bash", [True, False])
 @pytest.mark.parametrize("idle_shell", [True, False])
-def test_spawn_types_the_command_when_herdr_does_not_know_an_idle_shell(herdr, monkeypatch, idle_shell):
+def test_spawn_types_the_command_when_herdr_does_not_know_an_idle_shell(herdr, monkeypatch, idle_shell, git_bash):
     """2026-12-23: herdr refused every Git Bash pane on Windows, so no helper ever started there."""
     clock = pane_fake.Clock()
     monkeypatch.setattr(helpers.time, "monotonic", clock.monotonic)
     monkeypatch.setattr(helpers.time, "sleep", clock.sleep)
     monkeypatch.setattr(helpers.pane_driver, "shell_ready", lambda *_: idle_shell)
+    monkeypatch.setattr(helpers.pane_driver, "git_bash_pane", lambda _: git_bash)
     query, renamed = messaging._herdr, []
 
     def answer(*args, **kwargs):
