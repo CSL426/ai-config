@@ -12,6 +12,8 @@ from ai_config.gui_api import GuiApi
 
 def _repo(root: Path) -> Path:
     subprocess.run(["git", "init", "-q", str(root)], check=True)
+    # 開發機的全域 hook 會在每次 commit 掃憑證,測試不需要,也慢好幾倍
+    subprocess.run(["git", "-C", str(root), "config", "core.hooksPath", str(root / "no-hooks")], check=True)
     subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t",
                     "commit", "-q", "--allow-empty", "-m", "init"], check=True)
     for tool in ("claude", "codex", "agy"):
@@ -93,6 +95,101 @@ def test_pending_notice_only_counts_unmatched_commits(repo, monkeypatch, capsys)
     assert "共用設定有 2 次更新" in notice()
     applied_state.record(["claude"])
     assert not notice()
+
+
+def _commit(repo: Path, name: str, text: "str | None") -> None:
+    path = repo / name
+    if text is None:
+        path.unlink()
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+    applied_state._git("add", "-A", name)
+    assert applied_state._git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "update")
+
+
+@pytest.fixture
+def projected(repo, monkeypatch):
+    """Live homes for Codex and agy, and an apply that writes what stage_projection says."""
+    import shutil
+
+    from ai_config import mirrors, skills
+    from ai_config.tools import agy, codex
+
+    live = {tool: repo.parent / "live" / tool for tool in ("codex", "agy")}
+    for tool, home in live.items():
+        home.mkdir(parents=True)
+        monkeypatch.setitem(paths.TOOL_HOMES, tool, home)
+    monkeypatch.setattr(paths, "CODEX_CANONICAL_SKILLS", live["codex"] / "skills")
+    monkeypatch.setattr(paths, "CODEX_LEGACY_SKILLS", live["codex"] / "legacy")
+    monkeypatch.setattr(paths, "AGY_HOME", live["agy"])
+    monkeypatch.setattr(paths, "AGY_CANONICAL_SKILLS", live["agy"] / "skills")
+    monkeypatch.setattr(paths, "AGY_LEGACY_SKILLS", live["agy"] / "legacy")
+    for module in (skills, mirrors, codex, agy):
+        monkeypatch.setattr(module, "SCRIPT_DIR", repo, raising=False)
+    for module in (codex, agy):
+        monkeypatch.setattr(module, "claude_source_dir", lambda: repo / "claude")
+
+    def apply(tool: str) -> None:
+        shutil.rmtree(live[tool])
+        {"codex": codex, "agy": agy}[tool].stage_projection(live[tool])
+
+    return apply
+
+
+@pytest.mark.parametrize("name,tools", [
+    ("claude/CLAUDE.md", {"codex"}),
+    ("claude/rules/common/style.md", {"codex"}),
+    ("claude/mcp.json", {"agy"}),
+    ("claude/skills/one/SKILL.md", {"codex", "agy"}),
+    ("claude/skills/one/scripts/run.py", {"codex", "agy"}),
+    ("claude/agents/helper.md", {"codex", "agy"}),
+    ("claude/shared/both/two/SKILL.md", {"codex", "agy"}),
+    ("claude/shared/codex/three/SKILL.md", {"codex"}),
+    ("claude/shared/agy/three/SKILL.md", {"agy"}),
+    ("claude/commands/only-claude.md", set()),
+    ("claude/settings.json", set()),
+])
+def test_pending_counts_what_is_projected_from_claude(repo, projected, name, tools):
+    """2026-12-27: Codex and agy were a dozen skills behind and the notice counted one update."""
+    from ai_config import pending_config
+
+    text = "{}\n" if name.endswith(".json") else "---\nname: x\ndescription: d\nmodel: opus\n---\nbody\n"
+    for tool in ("codex", "agy"):
+        applied_state.state_path().unlink(missing_ok=True)
+        applied_state.record([tool])
+        base = applied_state.recorded_commits()[tool]
+        _commit(repo, name, text)
+        assert len(pending_config.pending()) == (tool in tools), tool
+        # 照 stage_projection 部署之後,就算紀錄還停在舊的 commit 也不該再提醒
+        projected(tool)
+        assert applied_state.recorded_commits()[tool] == base
+        assert not pending_config.pending(), tool
+        _commit(repo, name, None)
+        applied_state.record([tool])
+
+
+def test_pending_skips_a_skill_that_a_shared_copy_replaces(repo, projected):
+    from ai_config import pending_config
+
+    _commit(repo, "claude/shared/codex/one/SKILL.md", "---\nname: one\ndescription: d\n---\ncodex\n")
+    projected("codex")
+    projected("agy")
+    applied_state.record(["codex", "agy"])
+    _commit(repo, "claude/skills/one/SKILL.md", "---\nname: one\ndescription: d\n---\nclaude\n")
+    projected("agy")
+    assert not pending_config.pending()
+
+
+def test_pending_counts_a_removed_skill(repo, projected):
+    from ai_config import pending_config
+
+    _commit(repo, "claude/skills/one/SKILL.md", "---\nname: one\ndescription: d\n---\nbody\n")
+    projected("codex")
+    applied_state.record(["codex"])
+    assert not pending_config.pending()
+    _commit(repo, "claude/skills/one/SKILL.md", None)
+    assert len(pending_config.pending()) == 1
 
 
 def test_a_slow_git_still_gets_the_reminder_out(repo, monkeypatch):
