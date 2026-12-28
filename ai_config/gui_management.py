@@ -768,7 +768,7 @@ class ManagementApi:
                         # 跟 CLI 的 apply 一樣:記下這台現在對齊資料庫的哪個 commit
                         from . import applied_state
 
-                        applied_state.record(candidate.tools)
+                        applied_state.record(candidate.tools, applied=True)
                     if not candidate.herdr_change:
                         return outcome(output=buffer.getvalue() or "套用完成", backup=backup)
                     with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):

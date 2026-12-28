@@ -49,8 +49,18 @@ def _repo_key() -> str:
     return str(SCRIPT_DIR.resolve())
 
 
-def record(tools: "list[str]") -> None:
-    """Remember that these tools' live configuration matches HEAD now."""
+# Codex 與 agy 大半的內容從 claude/ 轉來,只有 apply 會寫;push 只收集它們自己的檔案,
+# 所以「轉過來的部分對齊到哪」要分開記,不然 push all 一次,落後就再也看不出來
+_PROJECTED = "projected:"
+_PROJECTED_TOOLS = ("codex", "agy")
+
+
+def record(tools: "list[str]", *, applied: bool = False) -> None:
+    """Remember that these tools' live configuration matches HEAD now.
+
+    ``applied`` is for an apply, which also wrote what Codex and agy get
+    from claude/. A push leaves that part where it was.
+    """
     head = (_git("rev-parse", "HEAD") or "").strip()
     tools = [tool for tool in tools if tool in _CONFIG_SCOPES]
     if not head or not tools:
@@ -58,6 +68,9 @@ def record(tools: "list[str]") -> None:
     state = _load()
     entry = state.get(_repo_key())
     entry = entry if isinstance(entry, dict) else {}
+    for tool in _PROJECTED_TOOLS:
+        if tool in tools and (applied or entry.get(tool)):
+            entry[_PROJECTED + tool] = head if applied else entry.get(_PROJECTED + tool) or entry[tool]
     entry.update(dict.fromkeys(tools, head))
     state[_repo_key()] = entry
     try:
@@ -93,6 +106,15 @@ def recorded_commits() -> dict[str, str]:
         return {}
     return {tool: commit for tool, commit in entry.items()
             if tool in _CONFIG_SCOPES and isinstance(commit, str) and commit}
+
+
+def projected_commits() -> dict[str, str]:
+    """For Codex and agy, the commit whose claude/ files the last apply wrote for them."""
+    entry = _load().get(_repo_key())
+    if not isinstance(entry, dict):
+        return {}
+    found = {tool: entry.get(_PROJECTED + tool) or entry.get(tool) for tool in _PROJECTED_TOOLS}
+    return {tool: commit for tool, commit in found.items() if isinstance(commit, str) and commit}
 
 
 def _recorded_commit(tool: str) -> "str | None":

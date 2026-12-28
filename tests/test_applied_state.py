@@ -101,6 +101,11 @@ def _commit(repo: Path, name: str, text: "str | None") -> None:
     path = repo / name
     if text is None:
         path.unlink()
+        # git pull 會把空掉的資料夾一起拿掉
+        for folder in path.parents:
+            if folder.parent == repo or any(folder.iterdir()):
+                break
+            folder.rmdir()
     else:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8", newline="\n")
@@ -157,7 +162,7 @@ def test_pending_counts_what_is_projected_from_claude(repo, projected, name, too
     text = "{}\n" if name.endswith(".json") else "---\nname: x\ndescription: d\nmodel: opus\n---\nbody\n"
     for tool in ("codex", "agy"):
         applied_state.state_path().unlink(missing_ok=True)
-        applied_state.record([tool])
+        applied_state.record([tool], applied=True)
         base = applied_state.recorded_commits()[tool]
         _commit(repo, name, text)
         assert len(pending_config.pending()) == (tool in tools), tool
@@ -166,7 +171,7 @@ def test_pending_counts_what_is_projected_from_claude(repo, projected, name, too
         assert applied_state.recorded_commits()[tool] == base
         assert not pending_config.pending(), tool
         _commit(repo, name, None)
-        applied_state.record([tool])
+        applied_state.record([tool], applied=True)
 
 
 def test_pending_skips_a_skill_that_a_shared_copy_replaces(repo, projected):
@@ -175,7 +180,7 @@ def test_pending_skips_a_skill_that_a_shared_copy_replaces(repo, projected):
     _commit(repo, "claude/shared/codex/one/SKILL.md", "---\nname: one\ndescription: d\n---\ncodex\n")
     projected("codex")
     projected("agy")
-    applied_state.record(["codex", "agy"])
+    applied_state.record(["codex", "agy"], applied=True)
     _commit(repo, "claude/skills/one/SKILL.md", "---\nname: one\ndescription: d\n---\nclaude\n")
     projected("agy")
     assert not pending_config.pending()
@@ -186,10 +191,53 @@ def test_pending_counts_a_removed_skill(repo, projected):
 
     _commit(repo, "claude/skills/one/SKILL.md", "---\nname: one\ndescription: d\n---\nbody\n")
     projected("codex")
-    applied_state.record(["codex"])
+    applied_state.record(["codex"], applied=True)
     assert not pending_config.pending()
     _commit(repo, "claude/skills/one/SKILL.md", None)
     assert len(pending_config.pending()) == 1
+
+
+@pytest.mark.parametrize("recorded_by", ["this version", "an older one"])
+def test_pushing_everything_does_not_hide_what_codex_is_missing(repo, projected, recorded_by):
+    """A push gathers; it does not write the skills Codex and agy get from claude/."""
+    from ai_config import pending_config
+    from ai_config.commands import push
+
+    applied_state.record(["claude", "codex", "agy"], applied=recorded_by == "this version")
+    _commit(repo, "claude/skills/one/SKILL.md", "---\nname: one\ndescription: d\n---\nbody\n")
+    for _ in range(2):
+        assert push._recorded(["claude", "codex", "agy"], 0) == 0
+        assert applied_state.recorded_commits()["codex"] == (applied_state._git("rev-parse", "HEAD") or "").strip()
+        assert len(pending_config.pending()) == 1
+    projected("codex")
+    assert len(pending_config.pending()) == 1
+    projected("agy")
+    assert not pending_config.pending()
+    for tool in ("codex", "agy"):
+        applied_state.record([tool], applied=True)
+    _commit(repo, "claude/skills/one/SKILL.md", "---\nname: one\ndescription: d\n---\nnew\n")
+    assert len(pending_config.pending()) == 1
+
+
+@pytest.mark.parametrize("gone,kept", [
+    ("claude/shared/both/one/SKILL.md", "claude/skills/one/SKILL.md"),
+    ("claude/shared/both/one/run.py", "claude/skills/one/run.py"),
+    ("codex/AGENTS.md", "claude/CLAUDE.md"),
+    ("codex/rules/style.md", "claude/rules/style.md"),
+])
+def test_pending_is_quiet_when_another_source_supplies_the_same_file(repo, projected, gone, kept):
+    from ai_config import pending_config
+
+    text = "---\nname: one\ndescription: d\n---\nbody\n"
+    for path in (gone, kept):
+        _commit(repo, path, text)
+    projected("codex")
+    applied_state.record(["codex"], applied=True)
+    _commit(repo, gone, None)
+    assert not pending_config.pending()
+    # 接手的那份內容不同,就真的有東西要套用
+    _commit(repo, kept, text + "more\n")
+    assert pending_config.pending()
 
 
 def test_a_slow_git_still_gets_the_reminder_out(repo, monkeypatch):
