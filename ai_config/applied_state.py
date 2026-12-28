@@ -49,8 +49,8 @@ def _repo_key() -> str:
     return str(SCRIPT_DIR.resolve())
 
 
-# Codex 與 agy 大半的內容從 claude/ 轉來,只有 apply 會寫;push 只收集它們自己的檔案,
-# 所以「轉過來的部分對齊到哪」要分開記,不然 push all 一次,落後就再也看不出來
+# Codex 與 agy 的技能、規則只有 apply 會寫到本機;push 只收集 config.toml／settings.json,
+# 所以「apply 寫的部分對齊到哪」要分開記,不然 push all 一次,落後就再也看不出來
 _PROJECTED = "projected:"
 _PROJECTED_TOOLS = ("codex", "agy")
 
@@ -58,8 +58,8 @@ _PROJECTED_TOOLS = ("codex", "agy")
 def record(tools: "list[str]", *, applied: bool = False) -> None:
     """Remember that these tools' live configuration matches HEAD now.
 
-    ``applied`` is for an apply, which also wrote what Codex and agy get
-    from claude/. A push leaves that part where it was.
+    ``applied`` is for an apply, which also wrote the skills and rules of
+    Codex and agy. A push does not gather those, so it leaves that part.
     """
     head = (_git("rev-parse", "HEAD") or "").strip()
     tools = [tool for tool in tools if tool in _CONFIG_SCOPES]
@@ -109,7 +109,7 @@ def recorded_commits() -> dict[str, str]:
 
 
 def projected_commits() -> dict[str, str]:
-    """For Codex and agy, the commit whose claude/ files the last apply wrote for them."""
+    """For Codex and agy, the commit whose skills, rules and the like the last apply wrote."""
     entry = _load().get(_repo_key())
     if not isinstance(entry, dict):
         return {}

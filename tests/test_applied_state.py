@@ -1,5 +1,6 @@
 """What the home page and push know about where this machine stands."""
 
+import json
 import subprocess
 import time
 from pathlib import Path
@@ -238,6 +239,71 @@ def test_pending_is_quiet_when_another_source_supplies_the_same_file(repo, proje
     # 接手的那份內容不同,就真的有東西要套用
     _commit(repo, kept, text + "more\n")
     assert pending_config.pending()
+
+
+@pytest.mark.parametrize("name,tool", [
+    ("codex/skills/one/SKILL.md", "codex"), ("codex/rules/style.md", "codex"), ("codex/AGENTS.md", "codex"),
+    ("agy/skills/one/SKILL.md", "agy"), ("agy/mcp_config.json", "agy"),
+])
+def test_a_push_does_not_hide_files_it_never_gathers(repo, projected, name, tool):
+    """From a tool's own folder a push only gathers config.toml or settings.json."""
+    from ai_config import pending_config
+    from ai_config.commands import push
+
+    applied_state.record(["codex", "agy"], applied=True)
+    _commit(repo, name, "---\nname: one\ndescription: d\n---\nbody\n")
+    push._recorded(["codex", "agy"], 0)
+    assert len(pending_config.pending()) == 1
+    projected(tool)
+    assert not pending_config.pending()
+
+
+def test_a_push_settles_the_file_it_did_gather(repo, projected):
+    from ai_config import pending_config
+    from ai_config.commands import push
+
+    applied_state.record(["codex"], applied=True)
+    # 本機的 config.toml 多了機器自己的設定,永遠不會跟資料庫一字不差
+    _commit(repo, "codex/config.toml", 'model = "a"\n')
+    push._recorded(["codex"], 0)
+    assert not pending_config.pending()
+
+
+def test_a_rebased_commit_does_not_silence_the_reminder(repo, projected):
+    from ai_config import pending_config
+
+    applied_state.record(["codex"], applied=True)
+    start = (applied_state._git("rev-parse", "HEAD") or "").strip()
+    _commit(repo, "claude/skills/mine/SKILL.md", "---\nname: mine\ndescription: d\n---\nbody\n")
+    projected("codex")
+    applied_state.record(["codex"], applied=True)
+    # 每晚的 rebase 改寫了那個 commit;內容還在,編號不在 HEAD 的歷史裡了
+    assert applied_state._git("reset", "--hard", start) is not None
+    _commit(repo, "claude/skills/theirs/SKILL.md", "---\nname: theirs\ndescription: d\n---\nbody\n")
+    _commit(repo, "claude/skills/mine/SKILL.md", "---\nname: mine\ndescription: d\n---\nbody\n")
+    assert len(pending_config.pending()) == 1
+
+
+def test_one_unusable_record_does_not_silence_the_other_tools(repo, projected):
+    from ai_config import pending_config
+
+    applied_state.record(["codex", "agy"], applied=True)
+    _commit(repo, "claude/mcp.json", "{}\n")
+    state = applied_state._load()
+    state[applied_state._repo_key()].update({"codex": "1" * 40, "projected:codex": "1" * 40})
+    applied_state.state_path().write_text(json.dumps(state), encoding="utf-8")
+    assert len(pending_config.pending()) == 1
+
+
+def test_a_broken_skill_file_counts_instead_of_silencing_everything(repo, projected):
+    from ai_config import pending_config
+
+    applied_state.record(["codex"], applied=True)
+    _commit(repo, "claude/skills/one/SKILL.md", "---\nname: one\nno closing line\n")
+    (repo.parent / "live/codex/skills/one").mkdir(parents=True)
+    (repo.parent / "live/codex/skills/one/SKILL.md").write_text("old", encoding="utf-8")
+    _commit(repo, "claude/CLAUDE.md", "rules\n")
+    assert len(pending_config.pending()) == 2
 
 
 def test_a_slow_git_still_gets_the_reminder_out(repo, monkeypatch):

@@ -1,5 +1,6 @@
 """SessionStart checks only committed changes since the last local apply or push."""
 
+import contextlib
 import hashlib
 import os
 import re
@@ -62,6 +63,8 @@ def _contents(deadline: float, repo_paths: "set[str]") -> dict[str, bytes]:
 # tests/test_applied_state.py 會拿兩邊比對。
 _SINGLE_FILES = {"codex": ("claude/CLAUDE.md", "AGENTS.md"), "agy": ("claude/mcp.json", "mcp_config.json")}
 _AGENTS = "claude/agents/"
+# push 只從這兩個工具收集這個檔,推完就算對齊;其餘都只有 apply 會寫到本機
+_GATHERED = {"codex": "codex/config.toml", "agy": "agy/settings.json"}
 
 
 def _skill_sources(tool: str) -> tuple[str, ...]:
@@ -69,9 +72,17 @@ def _skill_sources(tool: str) -> tuple[str, ...]:
     return (f"claude/shared/{tool}/", "claude/shared/both/", "claude/skills/", f"{tool}/skills/", _AGENTS)
 
 
-def _projected_scopes(tool: str) -> list[str]:
-    scopes = [_SINGLE_FILES[tool][0], *(s for s in _skill_sources(tool) if s.startswith("claude/"))]
+def _scopes(tool: str, projected: bool) -> list[str]:
+    if not projected:
+        return [_GATHERED.get(tool, f"{tool}/")]
+    scopes = [f"{tool}/", _SINGLE_FILES[tool][0], *_skill_sources(tool)]
     return [*scopes, "claude/rules/"] if tool == "codex" else scopes
+
+
+def _covers(tool: str, projected: bool, path: str) -> bool:
+    if tool in _GATHERED:
+        return projected != (path == _GATHERED[tool])
+    return path.startswith(f"{tool}/")
 
 
 def _deployed(tool: str, path: str) -> "Path | None":
@@ -168,20 +179,28 @@ def _different(tool: str, relative: Path, blob: str, wanted: "bytes | None", dea
         return not absent
 
 
-def _changed(deadline: float, base: str, scopes: "list[tuple[str, list[str]]]") -> dict[str, str]:
+def _changed(deadline: float, base: str, tools: "list[tuple[str, bool]]") -> dict[str, str]:
     """The commits after ``base`` that touch a file this machine does not have yet."""
-    every = sorted({scope for _, own in scopes for scope in own})
-    raw = _git(deadline, "diff", "--raw", "--no-abbrev", "--no-renames", "-z", base, "HEAD", "--", *every)
+    every = sorted({scope for tool, projected in tools for scope in _scopes(tool, projected)})
+
+    def diff() -> str:
+        return _git(deadline, "diff", "--raw", "--no-abbrev", "--no-renames", "-z", base, "HEAD", "--", *every)
+
+    raw = diff()
     if not raw:
         return {}
-    _git(deadline, "merge-base", "--is-ancestor", base, "HEAD")
+    # 夜間的 rebase 會改寫還沒推上去的 commit;從共同祖先算起,反正每個檔都還會跟本機比對
+    shared = _git(deadline, "merge-base", base, "HEAD").strip()
+    if shared != base:
+        base = shared
+        raw = diff()
     fields = iter(raw.rstrip("\0").split("\0"))
     landing, contents = [], set()
     for metadata, path in zip(fields, fields, strict=True):
         blob = metadata.split()[3]
         blob = blob if blob.strip("0") else ""  # 全是 0 表示這個檔在 HEAD 被刪了
-        for tool, own in scopes:
-            if not any(path == scope or (scope.endswith("/") and path.startswith(scope)) for scope in own):
+        for tool, projected in tools:
+            if not _covers(tool, projected, path):
                 continue
             relative = _deployed(tool, path)
             if relative is None or not relative.parts:
@@ -198,7 +217,11 @@ def _changed(deadline: float, base: str, scopes: "list[tuple[str, list[str]]]") 
             continue
         wanted = held.get(supplier) if supplier else None
         if wanted is not None and _is_document(tool, relative):
-            wanted = sanitize_skill_frontmatter(wanted.decode("utf-8"), relative.parts[1]).encode("utf-8")
+            try:
+                wanted = sanitize_skill_frontmatter(wanted.decode("utf-8"), relative.parts[1]).encode("utf-8")
+            except ValueError:
+                changed.add(path)  # apply 也會停在這個檔,要讓使用者去跑才看得到錯誤
+                continue
         if _different(tool, relative, blob, wanted, deadline):
             changed.add(path)
     if not changed:
@@ -216,18 +239,19 @@ def _changed(deadline: float, base: str, scopes: "list[tuple[str, list[str]]]") 
 
 def pending() -> dict[str, str]:
     deadline = time.monotonic() + _BUDGET
-    groups: dict[str, list[tuple[str, list[str]]]] = {}
-    for tool, base in applied_state.recorded_commits().items():
-        groups.setdefault(base, []).append((tool, [f"{tool}/"]))
-    for tool, base in applied_state.projected_commits().items():
-        groups.setdefault(base, []).append((tool, _projected_scopes(tool)))
+    groups: dict[str, list[tuple[str, bool]]] = {}
+    for projected, recorded in ((False, applied_state.recorded_commits()), (True, applied_state.projected_commits())):
+        for tool, base in recorded.items():
+            groups.setdefault(base, []).append((tool, projected))
 
-    commits = {}
-    for base, scopes in groups.items():
+    commits: dict[str, str] = {}
+    for base, tools in groups.items():
         if not re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", base):
             continue
-        here = [(tool, own) for tool, own in scopes if tool == "herdr" or paths.tool_home(tool).is_dir()]
+        here = [(tool, projected) for tool, projected in tools if tool == "herdr" or paths.tool_home(tool).is_dir()]
         if here:
-            commits.update(_changed(deadline, base, here))
+            # 一組算不出來(紀錄的 commit 已經不在了),其他工具照樣要提醒
+            with contextlib.suppress(subprocess.CalledProcessError):
+                commits.update(_changed(deadline, base, here))
     _remaining(deadline)
     return commits
