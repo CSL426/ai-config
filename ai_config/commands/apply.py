@@ -103,7 +103,7 @@ def apply_tools(
         return False
     if category == "all":
         # 只套一部分時,其餘部分可能還是舊的,不算跟資料庫一致
-        applied_state.record(tools)
+        applied_state.record(tools, applied=True)
     if herdr_change and herdr_ok:
         applied_state.record(["herdr"])
     return herdr_ok
