@@ -306,6 +306,17 @@ def test_a_broken_skill_file_counts_instead_of_silencing_everything(repo, projec
     assert len(pending_config.pending()) == 2
 
 
+def test_agy_is_not_missing_the_rules_only_codex_gets(repo, projected):
+    """The tools usually share one recorded commit, so their scopes are read together."""
+    from ai_config import pending_config
+
+    applied_state.record(["codex", "agy"], applied=True)
+    _commit(repo, "claude/rules/style.md", "rules\n")
+    assert len(pending_config.pending()) == 1
+    projected("codex")
+    assert not pending_config.pending()
+
+
 def test_a_slow_git_still_gets_the_reminder_out(repo, monkeypatch):
     """Starting git once takes about 0.1 s on Windows; a tight limit silenced the reminder there."""
     from ai_config import pending_config

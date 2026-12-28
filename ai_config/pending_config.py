@@ -93,7 +93,7 @@ def _deployed(tool: str, path: str) -> "Path | None":
     shared, single = _SINGLE_FILES[tool]
     if path == shared:
         return Path(single)
-    if path.startswith("claude/rules/"):
+    if tool == "codex" and path.startswith("claude/rules/"):
         return Path(path.removeprefix("claude/"))
     for source in _skill_sources(tool):
         if not path.startswith(source):
