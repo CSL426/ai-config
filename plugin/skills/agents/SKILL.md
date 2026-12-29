@@ -131,8 +131,9 @@ acg agents rc disable
 5. 小弟預設是一次性的：用 `acg msg` 回報後再閒置 10 分鐘，窗格會自動關掉，不用你收。要追問就直接傳訊息，會重新計時；
    會長期用的，開的時候加 `--keep`，或之後用 `acg agents keep <窗格>`。忙碌時不會關。有草稿、回報後又有新進度、Claude 還有
    背景指令，或工作目錄多了沒提交的修改時也不關，會傳訊息告訴你一次；停下來卻沒回報（例如額度用完）也會，收到就決定要接手、改派還是關掉。
-   關掉的用 `acg agents reopen` 列出來，`acg agents reopen <id>` 接回。小弟一律用 `acg agents spawn` 開：自己切的窗格
-   acg 不會關，只會在 `acg agents tidy` 列出來提醒。
+   關掉的用 `acg agents reopen` 列出來，`acg agents reopen <id>` 接回。小弟一律用 `acg agents spawn` 開，
+   並用 `--name` 寫這次的任務。自己切的窗格，acg 會在同分頁的 Claude 開始新對話或 `/clear` 時收進來看管：沒名字的補上名字，
+   閒置 1 小時傳訊息告訴你，再閒置 8 小時才關。收到訊息就決定：不用了 `acg agents close <窗格>`，要留 `acg agents keep <窗格>`。
 6. 不想等就用 `acg agents close <窗格>` 立刻關掉 acg 開的窗格（herdr 重開恢復後若 `terminal_id` 變動，會改用幫手專屬的 `helper-<hash>` 名稱確認擁有權；可驗證的 Codex thread 會一併封存），用
    `acg agents remove-worktree <worktree>` 刪 worktree（它會先確認沒有窗格停在裡面；不要直接 `git worktree remove`）。
 

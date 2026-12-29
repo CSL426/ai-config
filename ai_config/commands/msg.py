@@ -14,6 +14,11 @@ _USAGE = (
 _DEFAULT_WAIT = 300.0
 
 
+def _nameless(peer: messaging.Peer) -> bool:
+    """Codex and Antigravity have no name of their own; the pane's is the one people use."""
+    return not peer.name or peer.name.startswith("helper-")
+
+
 def _list(remote: bool = False) -> int:
     # 遠端機器要連 SSH:只有明講 --remote 才列
     far, silent = messaging.remote_peers() if remote else ([], [])
@@ -25,10 +30,12 @@ def _list(remote: bool = False) -> int:
         log_info("Codex 與 Antigravity 要在 herdr 的窗格裡開才收得到")
         return 0
     shared = messaging.shared_ids(peers)
+    labels = messaging.pane_labels() if any(peer.via == "herdr" and _nameless(peer) for peer in peers) else {}
     for peer in peers:
         mark = "○" if peer.unreachable else "●"
         tool = f"{peer.tool} {peer.account}".strip()
-        name = peer.name or "(未命名)"
+        label = labels.get(peer.id, "") if _nameless(peer) and not peer.machine else ""
+        name = label or peer.name or "(未命名)"
         where = f"  {peer.cwd}" if peer.cwd else ""
         # 平常 id 就夠辨識;撞 id 時才補 pid,免得兩行長得一模一樣
         ident = f"{peer.id[:13]} pid {peer.pid}" if peer.id in shared and peer.pid else peer.id[:13]

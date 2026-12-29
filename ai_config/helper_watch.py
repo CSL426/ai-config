@@ -7,6 +7,10 @@ helper that reported to its lead and then stayed idle is closed; one that
 stopped without reporting, or has something worth keeping, is only pointed
 out to its lead, once per task.
 
+An idle Codex or Antigravity pane beside a Claude session that acg did not
+open (or opened before 1.0.193) is taken in too, on a much longer clock: the
+Claude session is told first, and only a pane it was told about is closed.
+
 What a helper was asked and what it reported are separate stamp files next
 to its ownership record, so the processes writing them never rewrite each
 other's.
@@ -32,6 +36,9 @@ CLOSE_AFTER = 600.0
 # 停下來卻沒回報,多等一會兒再問:它可能只是兩輪之間的空檔
 ASK_AFTER = 300.0
 BLOCKED_AFTER = 60.0
+# 不是 spawn 開的窗格可能是使用者自己在用:先說,再等很久。兩段加起來要短於 LIFETIME,換手時才不會一直重算
+IDLE_TELL_AFTER = 3600.0
+IDLE_CLOSE_AFTER = 8 * 3600.0
 POLL_SECONDS = 30.0
 # herdr 這麼久沒回應就收工;一支也不跑超過半天,更新後才會換成新版
 GIVE_UP_AFTER = 1800.0
@@ -127,7 +134,7 @@ def _reporting(sender: str, target: str) -> "tuple[Path, dict, bool]":
     if not sender or not target:
         return Path(), {}, False
     path, record = _helper(sender)
-    if not record or record["lead"] != target:
+    if not record or record.get("adopted") or record["lead"] != target:
         return path, {}, False
     thread = pane_agents.codex_env_session()
     if not thread:
@@ -209,8 +216,46 @@ def _lock_name(socket: str) -> str:
     return f".ai-config-helpers-{hashlib.sha256(socket.encode()).hexdigest()[:12]}.lock"
 
 
+def adopt() -> None:
+    """Take in the Codex and Antigravity panes in this Claude session's tab that nobody looks after.
+
+    2026-12-29: four of them had been idle for five days. They were opened by
+    hand or by an older acg, so the watcher skipped them and only
+    `agents tidy` ever named them.
+    """
+    caller = os.environ.get("HERDR_PANE_ID", "").strip()
+    panes = helpers._panes() if caller else []
+    lead = next((pane for pane in panes if pane.get("pane_id") == caller and pane.get("agent") == "claude"), None)
+    if lead is None:
+        return
+    for pane in panes:
+        kind = pane.get("agent")
+        if pane.get("tab_id") != lead.get("tab_id") or kind not in ("codex", "agy"):
+            continue
+        path, owner = helpers._owner(pane)
+        if owner.get("keep") is True or _one_shot(owner) and not (owner.get("adopted") and _lead(owner) is None):
+            continue
+        name = helpers._field(pane, "pane_id")
+        label = str(pane.get("label") or "").strip()
+        if not label:
+            # 沒名字的窗格,老大和使用者都看不出是誰、在做什麼
+            title = str(pane.get("terminal_title_stripped") or "").partition(" | ")[0] if kind == "codex" else ""
+            label = helpers._label(helpers._helper_name(panes), kind, helpers._task_title(title))
+            helpers._result("pane", "rename", name, label)
+            pane["label"] = label
+        title = label.replace("（", "：").replace("）", "")
+        record = new_record(name, lead, kind, Path(str(pane.get("cwd") or "")), title, keep=False)
+        record.update(terminal_id=helpers._field(pane, "terminal_id"), name=label.partition("（")[0], adopted=True)
+        if owner.get("agent_name"):
+            record["agent_name"] = owner["agent_name"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_text_atomic(path, json.dumps(record) + "\n")
+
+
 def ensure_running() -> None:
     """Start the background process when there are helpers to look after and it is not there."""
+    with contextlib.suppress(*_HARMLESS):
+        adopt()
     if not _any_helpers():
         return
     socket = _socket_key()
@@ -315,6 +360,9 @@ def _look(path: Path, record: dict, current: dict, mine: dict) -> None:
                 _tell(path, record, "gone", asked, "裡面的 agent 已經結束,沒有回報")
             _set_keep(path)
         return
+    if record.get("adopted"):
+        _look_adopted(path, record, status, seq, quiet)
+        return
     if status == "blocked":
         if quiet >= BLOCKED_AFTER:
             _tell(path, record, "blocked", asked, "停在確認或問題畫面,要到那格處理")
@@ -331,6 +379,36 @@ def _look(path: Path, record: dict, current: dict, mine: dict) -> None:
         mine["quiet"] = now
         return
     helpers.close(pane, unless=lambda: _changed_since(path, record, reported) or _worth_keeping(pane, record))
+
+
+def _look_adopted(path: Path, record: dict, status: str, seq: "int | None", quiet: float) -> None:
+    """Point out an idle pane acg did not open; close it only long after its lead was told."""
+    pane = record["pane"]
+    # 沒有流水號就分不出後來有沒有人用過;停在問題畫面的也不關
+    if seq is None or status not in pane_driver.STOPPED or quiet < IDLE_TELL_AFTER:
+        return
+    told = _stamp(path, "told-idle")
+    if not told["order"] or told.get("task") != seq:
+        _tell(
+            path, record, "idle", seq,
+            f"閒置超過 {int(IDLE_TELL_AFTER // 3600)} 小時了。用不到就關掉;"
+            f"還要用請執行 acg agents keep {pane},否則再閒置 {int(IDLE_CLOSE_AFTER // 3600)} 小時會自動關閉",
+        )
+        return
+    if quiet < IDLE_TELL_AFTER + IDLE_CLOSE_AFTER:
+        return
+
+    def reason() -> str:
+        if _load(path) != record:
+            return "已改成保留"
+        if _seq(pane_driver.agent(pane)) != seq:
+            return "剛剛又有人用了"
+        return _worth_keeping(pane, record)
+
+    if why := reason():
+        _tell(path, record, "kept", seq, f"一直閒置,但{why},所以沒有自動關閉")
+        return
+    helpers.close(pane, unless=reason)
 
 
 def _settle(path: Path, reported: dict, status: str, seq: "int | None") -> str:
@@ -451,7 +529,7 @@ def _tell(path: Path, record: dict, what: str, asked: int, message: str) -> None
 
 
 def strangers() -> list[str]:
-    """Idle Codex and Antigravity panes acg did not open: never closed by it, only pointed out."""
+    """Idle Codex and Antigravity panes nobody looks after, such as one with no Claude in its tab."""
     lines = []
     for pane in helpers._panes():
         idle = pane.get("agent") in ("codex", "agy") and pane.get("agent_status") in pane_driver.STOPPED
@@ -475,7 +553,7 @@ def keep(pane: str) -> str:
     with pane_driver.pane_lock(pane):
         path, owner = helpers._owner(helpers._pane(pane))
         if not owner:
-            raise helpers.HelperError(f"窗格 {pane} 不是 acg 建立的幫手窗格,本來就不會自動關閉")
+            raise helpers.HelperError(f"窗格 {pane} 不在 acg 看管的名單裡,本來就不會自動關閉")
         _set_keep(path)
     return f"{pane} 會留著,做完不會自動關閉;要關用 acg agents close {pane}"
 

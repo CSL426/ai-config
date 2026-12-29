@@ -578,6 +578,15 @@ def _herdr_agents(machine: str = "") -> "list | None":
     return peers
 
 
+def pane_labels() -> "dict[str, str]":
+    """The name on each local herdr pane."""
+    panes = ((_herdr("pane", "list", timeout=5.0) or {}).get("result") or {}).get("panes")
+    return {
+        str(pane["pane_id"]): str(pane.get("label") or "")
+        for pane in (panes if isinstance(panes, list) else []) if isinstance(pane, dict) and pane.get("pane_id")
+    }
+
+
 def herdr_machines() -> list:
     """Labels of the enabled SSH machines saved in this herdr (`herdr machine add`)."""
     from . import pane_driver

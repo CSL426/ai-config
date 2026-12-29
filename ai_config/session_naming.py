@@ -19,7 +19,7 @@ from .paths import CLAUDE_HOME
 
 # 第一則就提醒:這個專案還沒有取名的長期 session;已經有的話,聊到第幾則還沒取名再提醒
 NUDGE_WHEN_FIRST = 1
-NUDGE_WHEN_OTHERS = 10
+NUDGE_WHEN_OTHERS = 3
 MAX_NAME = 40
 HERDR_NAME_MAX = 32
 _NAME = re.compile(r"^[^\s/\\\x00-\x1f-][^\x00-\x1f]*$")

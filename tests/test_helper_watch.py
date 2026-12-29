@@ -494,3 +494,104 @@ def test_the_watcher_is_started_only_when_missing(scene: Scene, monkeypatch: pyt
 
 def test_kinds_a_helper_can_be_are_kinds_acg_can_reopen() -> None:
     assert set(helpers._TOOL_NAMES) <= set(pane_agents.KINDS)
+
+
+# ─── panes acg did not open ───────────────────────────────────
+
+STRAY = "w1:p5"
+
+
+@pytest.fixture
+def stray(scene: Scene, monkeypatch: pytest.MonkeyPatch) -> pane_fake.Pane:
+    """The pane of 2026-12-29: opened by hand, no record, idle for days."""
+    pane = scene.fake.add(
+        STRAY, kind="agy", real=CONVERSATION, session=CONVERSATION, terminal="term_5", cwd=str(scene.cwd))
+    scene.path.unlink()
+    del scene.fake.panes[HELPER]
+    monkeypatch.setenv("HERDR_PANE_ID", LEAD)
+    return pane
+
+
+def test_an_idle_stray_is_reported_first_and_closed_much_later(scene: Scene, stray: pane_fake.Pane) -> None:
+    watch.adopt()
+    scene.wait(watch.IDLE_TELL_AFTER - 60)
+    assert scene.told == []
+    scene.wait(180)
+    [text] = scene.told
+    assert STRAY in text and f"acg agents keep {STRAY}" in text
+    scene.wait(watch.IDLE_CLOSE_AFTER - 600)
+    assert STRAY in scene.fake.panes
+    scene.wait(900)
+    assert STRAY not in scene.fake.panes
+    assert len(scene.told) == 1
+    assert [row["session"] for row in watch._closed()] == [CONVERSATION]
+
+
+def test_a_helper_recorded_by_an_older_acg_is_taken_in(scene: Scene, stray: pane_fake.Pane) -> None:
+    path = helpers._state_path(STRAY)
+    path.write_text(json.dumps({"terminal_id": "term_5", "name": "根本神人", "agent_name": "helper-1"}), encoding="utf-8")
+    watch.adopt()
+    record = watch._load(path)
+    assert watch._one_shot(record) and record["adopted"] and record["agent_name"] == "helper-1"
+
+
+def test_an_unnamed_stray_gets_a_name_and_a_named_one_keeps_it(scene: Scene, stray: pane_fake.Pane) -> None:
+    named = scene.fake.add("w1:p6", kind="codex", terminal="term_6", label="我的 Codex")
+    watch.adopt()
+    assert "（Antigravity" in stray.label
+    assert named.label == "我的 Codex"
+
+
+def test_using_a_stray_starts_the_wait_over(scene: Scene, stray: pane_fake.Pane) -> None:
+    watch.adopt()
+    scene.wait(watch.IDLE_TELL_AFTER + 120)
+    scene.wait(watch.IDLE_CLOSE_AFTER - 600)
+    stray.status = "working"
+    scene.wait(60)
+    stray.status = "idle"
+    scene.wait(watch.IDLE_TELL_AFTER - 120)
+    assert STRAY in scene.fake.panes and len(scene.told) == 1
+    scene.wait(300)
+    assert STRAY in scene.fake.panes and len(scene.told) == 2
+
+
+@pytest.mark.parametrize("case", ["kept", "draft", "changes", "lead gone", "blocked"])
+def test_a_stray_somebody_may_need_is_not_closed(scene: Scene, stray: pane_fake.Pane, case: str) -> None:
+    subprocess.run(["git", "init", "-q", str(scene.cwd)], check=True)
+    watch.adopt()
+    if case == "kept":
+        watch.keep(STRAY)
+    elif case == "draft":
+        stray.draft = "還沒送出"
+    elif case == "changes":
+        (scene.cwd / "new.txt").write_text("x", encoding="utf-8")
+    elif case == "lead gone":
+        del scene.fake.panes[LEAD]
+    else:
+        stray.status = "blocked"
+    scene.wait(watch.IDLE_TELL_AFTER + watch.IDLE_CLOSE_AFTER + 3600)
+    assert STRAY in scene.fake.panes
+
+
+def test_only_panes_beside_a_claude_session_are_taken_in(
+    scene: Scene, stray: pane_fake.Pane, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other = scene.fake.add("w1:p7", kind="codex", terminal="term_7", tab="w1:t2")
+    watch.adopt()
+    assert not helpers._state_path("w1:p7").exists() and other.label == ""
+    helpers._state_path(STRAY).unlink()
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:p7")   # Codex 自己開 session 不收別人
+    watch.adopt()
+    assert not helpers._state_path(STRAY).exists()
+
+
+def test_a_report_from_a_stray_does_not_promise_ten_minutes(scene: Scene, stray: pane_fake.Pane) -> None:
+    watch.adopt()
+    assert watch.footer(STRAY, LEAD) == ""
+    watch.note_reported(STRAY, LEAD)
+    scene.wait(watch.CLOSE_AFTER * 2)
+    assert STRAY in scene.fake.panes
+
+
+def test_the_two_waits_fit_in_one_watcher(scene: Scene) -> None:
+    assert watch.IDLE_TELL_AFTER + watch.IDLE_CLOSE_AFTER < watch.LIFETIME

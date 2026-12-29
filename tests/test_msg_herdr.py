@@ -168,6 +168,23 @@ def test_listing_an_antigravity_outside_herdr_says_how_to_reach_it(
     assert ("herdr.dev/install" in text) is not installed
 
 
+@pytest.mark.parametrize("own", ["", "helper-df2ef410da8af8e4"])
+def test_a_helper_is_listed_by_its_pane_name(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, own: str,
+) -> None:
+    from ai_config.commands import msg
+
+    here = messaging.Peer("codex", "w1:p2", own, "herdr", "", "idle", via="herdr")
+    far = messaging.Peer("codex", "w1:p2", "", "herdr", "", "idle", via="herdr", machine="other")
+    monkeypatch.setattr(messaging, "list_peers", lambda: [here])
+    monkeypatch.setattr(messaging, "remote_peers", lambda: ([far], []))
+    monkeypatch.setattr(messaging, "pane_labels", lambda: {"w1:p2": "我的刀盾（Codex 審查）"})
+    assert msg.run_msg(["list", "--remote"]) == 0
+    mine, other = [line for line in capsys.readouterr().out.splitlines() if "w1:p2" in line]
+    assert "我的刀盾（Codex 審查）" in mine and own not in mine.split()
+    assert "(未命名)" in other
+
+
 def test_no_hint_when_every_antigravity_can_receive(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
 ) -> None:
