@@ -3,13 +3,27 @@ name: Claude Review
 on:
   pull_request:
     types: [opened, reopened, ready_for_review, synchronize]
+  push:
+    branches: [main, dev]
 
 jobs:
   review:
+    if: github.event_name == 'pull_request'
     uses: CSL426/pr-review/.github/workflows/review.yml@main
     permissions:
       contents: read
       pull-requests: write
+      id-token: write
+    with:
+      about: 在多台機器、多個 AI 工具之間同步設定與技能的 Python 命令列工具，Linux 和原生 Windows 都要能用。最怕刪錯或覆蓋使用者的檔案、把憑證同步出去，以及符號連結讓路徑逃出管理範圍。
+
+  push:
+    if: github.event_name == 'push'
+    uses: CSL426/pr-review/.github/workflows/review-push.yml@main
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
       id-token: write
     with:
       about: 在多台機器、多個 AI 工具之間同步設定與技能的 Python 命令列工具，Linux 和原生 Windows 都要能用。最怕刪錯或覆蓋使用者的檔案、把憑證同步出去，以及符號連結讓路徑逃出管理範圍。
