@@ -21,13 +21,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import applied_state, memory_paths
+from . import applied_state, memory_paths, paths
 from .categories import includes
 from .config import ConfigError, load_config
 from .console import log_info, log_warn
 from .frontmatter import sanitize_skill_frontmatter
 from .fsops import is_excluded
 from .paths import CLAUDE_MANAGED_DIRS, CLAUDE_VENDOR_SKILL_DIRS, tool_home
+from .safety import is_reparse_point
 
 MODES = ("hard", "soft")
 SETTING = "apply_mode"
@@ -138,14 +139,35 @@ def _fold_claude_dir(name: str, live: Path, stage: Path, base: _Base, account: "
         whole = name == "skills" and inside and not (stage / top).exists()
         groups.setdefault(top if whole else path.as_posix(), []).append(path)
     kept = []
-    for label, paths in groups.items():
+    for label, members in groups.items():
         # claude.ai 帳號已經同步的技能,apply 故意不留本機那份
-        if label in account or all(base.same(f"claude/{name}/{path.as_posix()}", live / path) for path in paths):
+        if label in account or all(base.same(f"claude/{name}/{path.as_posix()}", live / path) for path in members):
             continue
-        for path in paths:
+        for path in members:
             _copy(live, stage, path)
         kept.append(label)
     return kept
+
+
+def _skill_places(tool: str) -> list[Path]:
+    """The folder apply writes this tool's skills to, then the ones it will move in there first."""
+    if tool == "codex":
+        target, marker = paths.CODEX_CANONICAL_SKILLS, paths.CODEX_SKILLS_MIGRATION_MARKER
+        others = [paths.CODEX_LEGACY_SKILLS]
+    else:
+        # Windows 以外,apply 寫的是 antigravity-cli/skills;平常是連結,是真資料夾時就寫進那裡
+        target = paths.AGY_CANONICAL_SKILLS if paths.WINDOWS_MODE else paths.AGY_HOME / "skills"
+        marker, others = paths.AGY_SKILLS_MIGRATION_MARKER, [paths.AGY_HOME / "skills", paths.AGY_LEGACY_SKILLS]
+        if not target.exists():
+            target = paths.AGY_CANONICAL_SKILLS
+    found = [target]
+    if not (target / marker).is_file():
+        seen = {target.resolve()}
+        for other in others:
+            if other.is_dir() and not is_reparse_point(other) and other.resolve() not in seen:
+                seen.add(other.resolve())
+                found.append(other)
+    return found
 
 
 def _still_shared(tool: str, name: str, live: Path, base: _Base) -> bool:
@@ -174,33 +196,32 @@ def _still_shared(tool: str, name: str, live: Path, base: _Base) -> bool:
 
 def _fold_managed_skills(tool: str, stage: Path, base: _Base) -> list[str]:
     """Codex and agy already keep skills acg never wrote; this is about the ones it did."""
-    from .apply_consent import _skill_roots
     from .skills import _holds_credential_files, managed_skill_orphans
 
-    root = _skill_roots(tool)[0]
-    kept = []
-    # 資料庫一個技能都不剩時 stage 沒有這個資料夾,但 apply 照樣會清掉 acg 裝過的
-    for skill in sorted(path for path in stage.iterdir() if path.is_dir()) if stage.is_dir() else []:
-        for path in _files(root / skill.name, vendor=True):
-            name = f"{skill.name}/{path.as_posix()}"
-            if (skill / path).exists() or _still_shared(tool, name, root / name, base):
+    kept: list[str] = []
+    shared = {path.name for path in stage.iterdir() if path.is_dir()} if stage.is_dir() else set()
+    for root in _skill_places(tool):
+        for skill in sorted(shared):
+            for path in _files(root / skill, vendor=True):
+                name = f"{skill}/{path.as_posix()}"
+                if (stage / name).exists() or _still_shared(tool, name, root / name, base):
+                    continue
+                _copy(root, stage, Path(name))
+                kept.append(name)
+        # 資料庫拿掉的技能,apply 會整個刪;這台改過、或分不出來的,整個留下。
+        # 資料庫一個技能都不剩時 stage 沒有這個資料夾,但 apply 照樣會清
+        for orphan in managed_skill_orphans(stage, root):
+            files = _files(root / orphan, vendor=True)
+            untouched = all(
+                _still_shared(tool, f"{orphan}/{path.as_posix()}", root / orphan / path, base) for path in files
+            )
+            # 登入檔不進 stage 也不進備份,刪了就救不回來:有的話整個技能都留
+            if untouched and not _holds_credential_files(root / orphan):
                 continue
-            _copy(root / skill.name, skill, path)
-            kept.append(name)
-    # 資料庫拿掉的技能,apply 會整個刪;這台改過、或分不出來的,整個留下
-    for orphan in managed_skill_orphans(stage, root):
-        paths = _files(root / orphan, vendor=True)
-        # 登入檔不進 stage 也不進備份,刪了就救不回來:有的話整個技能都留
-        signed_in = _holds_credential_files(root / orphan)
-        untouched = all(
-            _still_shared(tool, f"{orphan}/{path.as_posix()}", root / orphan / path, base) for path in paths
-        )
-        if untouched and not signed_in:
-            continue
-        (stage / orphan).mkdir(parents=True, exist_ok=True)
-        for path in paths:
-            _copy(root / orphan, stage / orphan, path)
-        kept.append(orphan)
+            (stage / orphan).mkdir(parents=True, exist_ok=True)
+            for path in files:
+                _copy(root / orphan, stage / orphan, path)
+            kept.append(orphan)
     return kept
 
 
@@ -250,14 +271,13 @@ def _replaced(live: Path, stage: Path, base: _Base) -> list[str]:
 
 def _replaced_projection(tool: str, live: Path, stage: Path, base: _Base) -> list[str]:
     """The same for Codex and agy, whose files come from claude/ under other names."""
-    from .apply_consent import _skill_roots
-
-    root = _skill_roots(tool)[0]
-    changed = [
-        f"skills/{path.as_posix()}" for path in _files(stage / "skills", vendor=True)
-        if (root / path).is_file() and (root / path).read_bytes() != (stage / "skills" / path).read_bytes()
-        and not _still_shared(tool, path.as_posix(), root / path, base)
-    ]
+    changed = []
+    for path in _files(stage / "skills", vendor=True):
+        found = next((root / path for root in _skill_places(tool) if (root / path).is_file()), None)
+        if found is None or found.read_bytes() == (stage / "skills" / path).read_bytes():
+            continue
+        if not _still_shared(tool, path.as_posix(), found, base):
+            changed.append(f"skills/{path.as_posix()}")
     others = [("rules", ("codex/rules", "claude/rules")), ("plugins", ("claude/plugins",))]
     for name, sources in others:
         changed += [
@@ -561,13 +581,11 @@ def fold_all(stages: "dict[str, Path]", *, category: str = "all") -> None:
 
 def fingerprint(tools: "list[str]") -> str:
     """Everything soft apply reads on this machine, to see whether it changed since."""
-    from .apply_consent import _skill_roots
-
     digest = hashlib.sha256()
     for tool in tools:
         home = tool_home(tool)
         roots = [home / name for name in CLAUDE_MANAGED_DIRS] if tool == "claude" else [
-            _skill_roots(tool)[0], home / "plugins",
+            *_skill_places(tool), home / "plugins",
         ]
         singles = ("settings.json", "mcp.json", "mcp_config.json", "config.toml", "CLAUDE.md")
         for path in [home / name for name in singles] + [root / name for root in roots for name in _files(root)]:

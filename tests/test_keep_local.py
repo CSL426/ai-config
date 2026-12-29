@@ -474,6 +474,48 @@ def test_codex_and_agy_say_which_local_edits_the_shared_version_replaces(machine
     assert "one/SKILL.md" in line and "two" not in line
 
 
+def test_agy_keeps_files_in_the_folder_apply_really_writes(machine, monkeypatch):
+    """~/.gemini/antigravity-cli/skills is normally a link; a real folder there is allowed too."""
+    monkeypatch.setattr(agy, "ensure_agy_shared_links", lambda: None)
+    monkeypatch.setattr(agy, "WINDOWS_MODE", False)
+    monkeypatch.setattr(paths, "WINDOWS_MODE", False)
+    skills = machine.agy / "skills"
+    skills.mkdir()
+    machine.apply("agy")
+    assert (skills / "one/SKILL.md").is_file()
+    (skills / "one/mine.md").write_text("m\n", encoding="utf-8")
+    (skills / "writer/SKILL.md").write_text("mine\n", encoding="utf-8")
+    machine.share({"claude/agents/writer.md": None})
+    for _ in range(2):
+        machine.apply("agy")
+        assert (skills / "one/mine.md").is_file()
+        assert (skills / "writer/SKILL.md").read_text(encoding="utf-8") == "mine\n"
+
+
+@pytest.mark.parametrize("tool", ["codex", "agy"])
+def test_skills_still_in_the_old_folder_are_seen_before_they_move(machine, tool):
+    legacy = {"codex": machine.codex / "skills", "agy": machine.agy.parent / "antigravity/skills"}[tool]
+    for name in ("one", "old"):
+        (legacy / name).mkdir(parents=True)
+        (legacy / name / "SKILL.md").write_text("mine\n", encoding="utf-8")
+    (legacy / "one/mine.md").write_text("m\n", encoding="utf-8")
+    (legacy / ".ai-config-managed").write_text("old\none\n", encoding="utf-8")
+    for _ in range(2):
+        machine.apply(tool)
+        now = {"codex": machine.agents, "agy": machine.agy_skills}[tool]
+        assert (now / "old/SKILL.md").read_text(encoding="utf-8") == "mine\n"
+        assert (now / "one/mine.md").is_file() and "v1" in (now / "one/SKILL.md").read_text(encoding="utf-8")
+
+
+def test_project_always_mirrors_claude(monkeypatch):
+    """Its source is ~/.claude, so the commit soft compares with says nothing about it."""
+    import inspect
+
+    from ai_config.commands import maintenance
+
+    assert 'mode="hard"' in inspect.getsource(maintenance.do_project)
+
+
 def test_agy_keeps_its_own_settings(machine):
     (machine.agy / "settings.json").write_text('{"theme": "light", "mine": 1}', encoding="utf-8")
     machine.apply("agy")

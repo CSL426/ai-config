@@ -134,7 +134,7 @@ def do_project(tool: str, *, accept: "str | None" = None) -> bool:
     set_claude_source_dir(CLAUDE_HOME)
     selected = [t for t in ALL_TOOLS if t != "claude" and tool in ("all", t)]
     try:
-        ok = apply_tools(selected, accept=accept) if selected else True
+        ok = apply_tools(selected, accept=accept, mode="hard") if selected else True
     finally:
         set_claude_source_dir(original)
 
