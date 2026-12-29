@@ -140,7 +140,8 @@ def _owner(pane: dict) -> tuple[Path, dict]:
     if isinstance(recorded_terminal, str) and recorded_terminal:
         expected = record.get("agent_name")
         # 收進來的窗格可能本來就有使用者取的名稱,照它認
-        if not isinstance(expected, str) or not (expected.startswith("helper-") or (expected and record.get("adopted"))):
+        known = isinstance(expected, str) and expected and (expected.startswith("helper-") or record.get("adopted"))
+        if not known:
             expected = _managed_agent_name(recorded_terminal)
         if _pane_agent_name(pane) == expected:
             return key, record
