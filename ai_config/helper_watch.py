@@ -242,8 +242,8 @@ def adopt() -> None:
         label = str(pane.get("label") or "").strip()
         if not label:
             # 沒名字的窗格,老大和使用者都看不出是誰、在做什麼
-            title = str(pane.get("terminal_title_stripped") or "").partition(" | ")[0] if kind == "codex" else ""
-            label = helpers._label(helpers._helper_name(panes), kind, helpers._task_title(title))
+            folder = Path(str(pane.get("cwd") or "")).name
+            label = helpers._label(helpers._helper_name(panes), kind, helpers._task_title(folder))
             helpers._result("pane", "rename", name, label)
             pane["label"] = label
         title = label.replace("（", "：").replace("）", "")

@@ -539,7 +539,7 @@ def test_a_helper_recorded_by_an_older_acg_is_taken_in(scene: Scene, stray: pane
 def test_an_unnamed_stray_gets_a_name_and_a_named_one_keeps_it(scene: Scene, stray: pane_fake.Pane) -> None:
     named = scene.fake.add("w1:p6", kind="codex", terminal="term_6", label="我的 Codex")
     watch.adopt()
-    assert "（Antigravity" in stray.label
+    assert stray.label.endswith("（Antigravity work）")
     assert named.label == "我的 Codex"
 
 
