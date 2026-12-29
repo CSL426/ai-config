@@ -578,7 +578,11 @@ def _lead(record: dict) -> "dict | None":
     name = record.get("lead_name")
     if pane.get("terminal_id") != record["lead_terminal"] and not (name and helpers._pane_agent_name(pane) == name):
         return None
-    return pane_driver.agent(record["lead"])
+    agent = pane_driver.agent(record["lead"])
+    if record.get("adopted") and (agent or {}).get("agent") != "claude":
+        # 同一格退出 Claude 改開 Codex:終端沒變,但收到通知的那個已經不在
+        return None
+    return agent
 
 
 def _tell(path: Path, record: dict, what: str, asked: int, message: str) -> None:
