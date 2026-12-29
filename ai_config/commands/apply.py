@@ -58,6 +58,7 @@ def apply_tools(
             return True
         soft = keep_local.is_soft(mode)
         with staged_projections(tools, _TOOLS, _HEADERS, category=category) as stages:
+            before = keep_local.fingerprint(tools) if soft else ""
             if soft:
                 keep_local.fold_all(stages, category=category)
             assert_tool_destinations_safe(tools, stages, category=category)
@@ -78,6 +79,8 @@ def apply_tools(
                 )
                 if apply_consent.code(current) != apply_consent.code(shown):
                     raise RuntimeError("清單在等你回答時變了,什麼都沒有改;請再跑一次")
+                if soft and keep_local.fingerprint(tools) != before:
+                    raise RuntimeError("這台的設定在等你回答時變了,什麼都沒有改;請再跑一次")
                 extra = (
                     [("herdr", herdr.CONFIG, herdr_change.herdr.config)]
                     if herdr_change and herdr_change.writes_config else []

@@ -562,6 +562,9 @@ def check_vendor_skill_candidates(tool: str) -> bool:
     log_warn(f"claude: {len(names)} skill 目錄只在 live,資料庫沒有")
     print(f"    {_shown_dir(CLAUDE_HOME / 'skills')}")
     print(f"    {', '.join(names)}")
+    if keep_local.is_soft():
+        log_info("這台是 soft,apply 會留著;但 push claude 會把它們收進資料庫,傳給所有電腦")
+        return True
     log_info(
         "手動安裝的技能會被 apply 刪掉;若是某個工具自己維護的快取,"
         "要加進 CLAUDE_VENDOR_SKILL_DIRS 排除"

@@ -54,6 +54,16 @@ class Machine:
         assert apply.apply_tools([tool], mode=mode, accept="any")
 
 
+# 用名字認,不用值:conftest 已經先換掉一部分模組的,值對不起來就會漏
+_PLACES = {
+    "SCRIPT_DIR": lambda m: m.data, "CLAUDE_HOME": lambda m: m.claude,
+    "CODEX_HOME": lambda m: m.codex, "AGY_HOME": lambda m: m.agy,
+    "CODEX_CANONICAL_SKILLS": lambda m: m.agents, "CODEX_LEGACY_SKILLS": lambda m: m.codex / "skills",
+    "AGY_CANONICAL_SKILLS": lambda m: m.agy_skills,
+    "AGY_LEGACY_SKILLS": lambda m: m.agy.parent / "antigravity/skills",
+}
+
+
 @pytest.fixture
 def machine(tmp_path, monkeypatch):
     m = Machine(tmp_path)
@@ -61,18 +71,12 @@ def machine(tmp_path, monkeypatch):
     _git(m.data, "init", "-q")
     _git(m.data, "config", "core.hooksPath", str(tmp_path / "no-hooks"))
     _git(m.data, "config", "core.autocrlf", "false")
-    moved = {
-        paths.SCRIPT_DIR: m.data, paths.CLAUDE_HOME: m.claude, paths.CODEX_HOME: m.codex, paths.AGY_HOME: m.agy,
-        paths.CODEX_CANONICAL_SKILLS: m.agents, paths.CODEX_LEGACY_SKILLS: m.codex / "skills",
-        paths.AGY_CANONICAL_SKILLS: m.agy_skills,
-        paths.AGY_LEGACY_SKILLS: tmp_path / "home/.gemini/antigravity/skills",
-    }
     # 各模組 import 的是值不是名字,每一份都要換,漏一份就會動到真的
     for name, module in list(sys.modules.items()):
         if name.startswith("ai_config"):
             for key, value in list(vars(module).items()):
-                if isinstance(value, Path) and value in moved:
-                    monkeypatch.setattr(module, key, moved[value])
+                if isinstance(value, Path) and key in _PLACES:
+                    monkeypatch.setattr(module, key, _PLACES[key](m))
     for module in (claude, codex, agy):
         if hasattr(module, "claude_source_dir"):
             monkeypatch.setattr(module, "claude_source_dir", lambda: m.data / "claude")
@@ -254,6 +258,97 @@ def test_codex_drops_a_key_the_repository_dropped():
     assert text == '[tui]\nc = 3\na = 1\n' and kept == ["[tui] c"]
 
 
+@pytest.mark.parametrize("tool,folder", [("codex", "agents"), ("agy", "agy_skills")])
+@pytest.mark.parametrize("change,stays", [("nothing", False), ("edit", True), ("add", True), ("lost history", True)])
+def test_a_dropped_skill_leaves_codex_and_agy_only_when_untouched(machine, tool, folder, change, stays):
+    machine.apply(tool)
+    skill = getattr(machine, folder) / "one"
+    if change == "edit":
+        (skill / "SKILL.md").write_text("mine\n", encoding="utf-8")
+    elif change == "add":
+        (skill / "mine.md").write_text("mine\n", encoding="utf-8")
+    elif change == "lost history":
+        state = applied_state._load()
+        state[applied_state._repo_key()][f"projected:{tool}"] = "1" * 40
+        applied_state.state_path().write_text(json.dumps(state), encoding="utf-8")
+    machine.share({"claude/skills/one/SKILL.md": None, "claude/skills/two/SKILL.md": SKILL.format("two", "v1")})
+    for _ in range(2):
+        machine.apply(tool)
+        assert (skill / "SKILL.md").is_file() is stays
+    assert (getattr(machine, folder) / "two/SKILL.md").is_file()
+
+
+def test_agy_keeps_its_own_plugin_files(machine):
+    machine.share({"claude/plugins/shared/a.json": "{}", "claude/plugins/old/a.json": "{}"})
+    machine.apply("agy")
+    (machine.agy / "plugins/mine").mkdir(parents=True)
+    (machine.agy / "plugins/mine/a.json").write_text("{}", encoding="utf-8")
+    machine.share({"claude/plugins/old/a.json": None})
+    machine.apply("agy")
+    assert sorted(path.name for path in (machine.agy / "plugins").iterdir()) == ["mine", "shared"]
+
+
+def test_a_codex_server_both_have_is_never_a_mix():
+    shared = '[mcp_servers.x]\ncommand = "bin"\n\n[tui]\na = 1\n'
+    live = (
+        '[mcp_servers.x]\ncommand = "npx"\nargs = ["-y", "pkg"]\n\n[mcp_servers.x.env]\nK = "v"\n\n'
+        '[mcp_servers."my.own"]\nurl = "u"\n\n[mcp_servers."my.own".headers]\nH = "h"\n\n[tui]\nb = 2\n'
+    )
+    import tomllib
+
+    text, _ = keep_local.fold_codex(shared, live, "")
+    assert tomllib.loads(text) == {
+        "mcp_servers": {"x": {"command": "bin"}, "my.own": {"url": "u", "headers": {"H": "h"}}},
+        "tui": {"a": 1, "b": 2},
+    }
+
+
+def test_codex_array_entries_stay_or_go_as_a_group():
+    import tomllib
+
+    def entry(name: str) -> str:
+        return f'[[skills.config]]\npath = "{name}"\n\n'
+
+    def hook(name: str) -> str:
+        return f'[[hooks.Stop]]\nmatcher = "{name}"\n\n[[hooks.Stop.hooks]]\ncommand = "{name}"\n\n'
+
+    before = entry("a") + entry("b") + hook("a")
+    assert keep_local.fold_codex("x = 1\n", before, before) == ("x = 1\n", [])
+    text, _ = keep_local.fold_codex("x = 1\n", before + hook("mine") + entry("mine"), before)
+    assert tomllib.loads(text) == {
+        "x": 1, "skills": {"config": [{"path": "mine"}]},
+        "hooks": {"Stop": [{"matcher": "mine", "hooks": [{"command": "mine"}]}]},
+    }
+
+
+@pytest.mark.parametrize("tool,name,live,ours,without", [
+    ("codex", "codex/config.toml", '[tui]\nstatus_line = ["model"]\nextra = 1\n', "config.toml",
+     '[tui]\nstatus_line = ["model"]\n'),
+    ("agy", "agy/settings.json", '{"theme": "dark", "extra": 1}', "settings.json", '{"theme": "dark"}'),
+])
+def test_a_setting_this_machine_pushed_goes_when_the_repository_drops_it(machine, tool, name, live, ours, without):
+    machine.apply(tool)
+    (getattr(machine, tool) / ours).write_text(live, encoding="utf-8")
+    machine.share({name: live})
+    applied_state.record([tool])  # push 記的是這個,不動 projected
+    machine.share({name: without})
+    machine.apply(tool)
+    assert "extra" not in (getattr(machine, tool) / ours).read_text(encoding="utf-8")
+
+
+def test_a_change_made_while_the_question_waits_stops_the_apply(machine, monkeypatch, capsys):
+    machine.own(OWN)
+
+    def answer(*_, **__):
+        machine.own({"agents/late.md": SKILL.format("late", "mine")})
+        return True
+
+    monkeypatch.setattr(apply.apply_consent, "agree", answer)
+    assert not apply.apply_tools(["claude"], mode="soft")
+    assert (machine.claude / "agents/late.md").is_file() and not (machine.claude / "skills/one").exists()
+    assert "再跑一次" in "".join(capsys.readouterr())
+
+
 def test_agy_keeps_its_own_settings(machine):
     (machine.agy / "settings.json").write_text('{"theme": "light", "mine": 1}', encoding="utf-8")
     machine.apply("agy")
@@ -269,6 +364,10 @@ def test_status_follows_the_machine_setting(machine, monkeypatch, capsys):
     status.status_tool("claude")
     out = capsys.readouterr().out
     assert "apply removes" not in out and "這台保留的技能:house-style" in out
+    monkeypatch.setattr(status, "claude_source_dir", lambda: machine.data / "claude")
+    status.check_vendor_skill_candidates("claude")
+    out = capsys.readouterr().out
+    assert "會被 apply 刪掉" not in out and "push" in out
 
 
 def test_flags_reach_apply(monkeypatch):
@@ -290,6 +389,16 @@ def test_folding_leaves_the_live_files_alone(machine, tmp_path):
     for path in copy.rglob("*"):
         if path.is_file():
             assert (machine.claude / path.relative_to(copy)).read_bytes() == path.read_bytes()
+
+
+def test_no_module_still_points_at_the_real_places(machine):
+    real = str(Path(paths.HOME))
+    left = [
+        f"{name}.{key}" for name, module in sys.modules.items() if name.startswith("ai_config")
+        for key, value in vars(module).items() if key in _PLACES and isinstance(value, Path)
+        and str(value).startswith(real) and not str(value).startswith(str(machine.data.parent))
+    ]
+    assert not left
 
 
 def test_a_write_to_the_real_deployments_is_refused():

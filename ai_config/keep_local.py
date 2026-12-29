@@ -15,12 +15,15 @@ import json
 import re
 import tomllib
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from . import applied_state, memory_paths
 from .categories import includes
 from .config import ConfigError, load_config
 from .console import log_info, log_warn
+from .frontmatter import sanitize_skill_frontmatter
 from .fsops import is_excluded
 from .paths import CLAUDE_MANAGED_DIRS, CLAUDE_VENDOR_SKILL_DIRS, tool_home
 
@@ -53,10 +56,15 @@ def is_soft(chosen: "str | None" = None) -> bool:
 # ─── what was shared when this machine last applied ───────────
 
 class _Base:
-    """The repository as this machine last applied it; empty when it never did."""
+    """The repository as this machine last matched it; empty when it never did.
 
-    def __init__(self, tool: str) -> None:
-        recorded = applied_state.recorded_commits() if tool == "claude" else applied_state.projected_commits()
+    For Codex and agy a push moves the one file it gathers (``gathered``);
+    everything else there only an apply writes, and has its own record.
+    """
+
+    def __init__(self, tool: str, *, gathered: bool = False) -> None:
+        own = gathered or tool == "claude"
+        recorded = applied_state.recorded_commits() if own else applied_state.projected_commits()
         self.commit = recorded.get(tool, "")
         listing = applied_state._git(
             "ls-tree", "-r", "-z", self.commit, "--", "claude/", f"{tool}/",
@@ -76,10 +84,12 @@ class _Base:
 
     def same(self, path: str, live: Path) -> bool:
         """Whether the live file is still what was shared under that path."""
+        return self.holds(path, live.read_bytes())
+
+    def holds(self, path: str, content: bytes) -> bool:
         blob = self.blobs.get(path)
         if not blob:
             return False
-        content = live.read_bytes()
         algorithm = "sha1" if len(blob) == 40 else "sha256"
         # Windows 的 checkout 可能是 CRLF,部署出去的檔也跟著是
         return any(
@@ -130,22 +140,70 @@ def _fold_claude_dir(name: str, live: Path, stage: Path, base: _Base, account: "
     return kept
 
 
-def _fold_managed_skills(tool: str, stage: Path, base: _Base) -> list[str]:
-    """Codex and agy keep unmanaged skills already; keep files added inside a shared one too."""
-    from .apply_consent import _live_path
+def _still_shared(tool: str, name: str, live: Path, base: _Base) -> bool:
+    """Whether this file inside a Codex or agy skill is what the last apply wrote there."""
     from .pending_config import _skill_sources
 
+    skill, _, inside = name.partition("/")
+    for source in _skill_sources(tool):
+        path = f"{source}{name}"
+        if source == "claude/agents/":
+            path = f"{source}{skill}.md"
+            if inside != "SKILL.md":
+                continue
+        if path not in base.blobs:
+            continue
+        if inside != "SKILL.md":
+            return base.same(path, live)
+        # apply 部署時會改寫 SKILL.md 的檔頭,要拿改寫過的來比
+        try:
+            wrote = sanitize_skill_frontmatter(base.text(path), skill)
+        except ValueError:
+            return False
+        return live.read_bytes().replace(b"\r\n", b"\n") == wrote.encode("utf-8")
+    return False
+
+
+def _fold_managed_skills(tool: str, stage: Path, base: _Base) -> list[str]:
+    """Codex and agy already keep skills acg never wrote; this is about the ones it did."""
+    from .apply_consent import _skill_roots
+    from .skills import managed_skill_orphans
+
+    if not stage.is_dir():
+        return []
+    root = _skill_roots(tool)[0]
     kept = []
-    for skill in sorted(path for path in stage.iterdir() if path.is_dir()) if stage.is_dir() else []:
-        live = _live_path(tool, Path("skills", skill.name, "SKILL.md")).parent
-        for path in _files(live, vendor=True):
-            if (skill / path).exists():
-                continue
+    for skill in sorted(path for path in stage.iterdir() if path.is_dir()):
+        for path in _files(root / skill.name, vendor=True):
             name = f"{skill.name}/{path.as_posix()}"
-            if any(base.same(f"{source}{name}", live / path) for source in _skill_sources(tool)):
+            if (skill / path).exists() or _still_shared(tool, name, root / name, base):
                 continue
-            _copy(live, skill, path)
+            _copy(root / skill.name, skill, path)
             kept.append(name)
+    # 資料庫拿掉的技能,apply 會整個刪;這台改過、或分不出來的,整個留下
+    for orphan in managed_skill_orphans(stage, root):
+        paths = _files(root / orphan, vendor=True)
+        if all(_still_shared(tool, f"{orphan}/{path.as_posix()}", root / orphan / path, base) for path in paths):
+            continue
+        for path in paths:
+            _copy(root / orphan, stage / orphan, path)
+        kept.append(orphan)
+    return kept
+
+
+def _fold_plugins(live: Path, stage: Path, base: _Base) -> list[str]:
+    """agy's plugins/ is an exact mirror once the repository has one."""
+    from .tools.agy import PLUGIN_REGENERABLE_DIRS
+
+    kept: list[str] = []
+    for path in _files(live, vendor=True) if stage.is_dir() else []:
+        if PLUGIN_REGENERABLE_DIRS.intersection(path.parts) or (stage / path).exists():
+            continue
+        if base.same(f"claude/plugins/{path.as_posix()}", live / path):
+            continue
+        _copy(live, stage, path)
+        if path.parts[0] not in kept:
+            kept.append(path.parts[0])
     return kept
 
 
@@ -249,16 +307,42 @@ _HEADER = re.compile(r"^\s*\[")
 _KEY = re.compile(r"""^\s*((?:[A-Za-z0-9_-]+|"[^"]*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_-]+|"[^"]*"|'[^']*'))*)\s*=""")
 
 
-def _tables(text: str) -> list[tuple[str, dict[str, str]]]:
-    """Each table's header line with its statements as written, multi-line values whole."""
-    tables: list[tuple[str, dict[str, str]]] = [("", {})]
+@dataclass
+class _Table:
+    header: str
+    path: tuple[str, ...]
+    array: bool
+    statements: "dict[str, str]"
+
+    def lines(self) -> list[str]:
+        return ["", self.header, *self.statements.values()]
+
+
+def _header_path(header: str) -> tuple[str, ...]:
+    """The dotted name in a table header, quoted parts unquoted."""
+    value: Any = tomllib.loads(header)
+    path = []
+    while value:
+        if isinstance(value, list):
+            value = value[0]
+        if not isinstance(value, dict) or not value:
+            break
+        name, value = next(iter(value.items()))
+        path.append(name)
+    return tuple(path)
+
+
+def _tables(text: str) -> list[_Table]:
+    """Each table with its statements as written, multi-line values whole; the first is the top level."""
+    tables = [_Table("", (), False, {})]
     pending: list[str] = []
     for line in text.splitlines():
         if not pending:
             if not line.strip() or line.lstrip().startswith("#"):
                 continue
             if _HEADER.match(line):
-                tables.append((line.split("#", 1)[0].strip(), {}))
+                header = line.strip()
+                tables.append(_Table(header, _header_path(header), header.startswith("[["), {}))
                 continue
         pending.append(line)
         statement = "\n".join(pending)
@@ -268,44 +352,83 @@ def _tables(text: str) -> list[tuple[str, dict[str, str]]]:
             continue
         key = _KEY.match(statement)
         if key:
-            tables[-1][1][key.group(1)] = statement
+            tables[-1].statements[key.group(1)] = statement
         pending = []
     if pending:
         raise ValueError(f"Codex 的 config.toml 有讀不懂的地方:{pending[0]}")
     return tables
 
 
+def _units(tables: list[_Table]) -> list[tuple[tuple[str, ...], list[_Table]]]:
+    """Named entries with their sub-tables: one MCP server, one plugin, one array item.
+
+    Each stays, goes or is replaced as a whole. Taking single keys from both
+    sides would build an entry neither side has, such as a server with one
+    machine's command and the other's arguments.
+    """
+    units: list[tuple[tuple[str, ...], list[_Table]]] = []
+    arrays: tuple[str, ...] = ()
+    for table in tables:
+        inside = arrays and table.path[:len(arrays)] == arrays and len(table.path) > len(arrays)
+        if inside:
+            units[-1][1].append(table)
+            continue
+        arrays = table.path if table.array else ()
+        if table.array:
+            units.append((table.path, [table]))
+        elif len(table.path) > 1:
+            root = table.path[:2]
+            found = next((unit for unit in units if unit[0] == root and not unit[1][0].array), None)
+            if found:
+                found[1].append(table)
+            else:
+                units.append((root, [table]))
+    return units
+
+
 def fold_codex(shared: str, live: str, base: str) -> tuple[str, list[str]]:
-    """The shared config.toml plus the tables and keys only ``live`` has."""
+    """The shared config.toml plus the entries and keys only ``live`` has."""
     from .tools import codex
 
     declared = codex.declared_marketplaces(shared)
-    ours, before = dict(_tables(shared)), dict(_tables(base))
+    ours, before = _tables(shared), _tables(base)
+    theirs = _tables(codex.filter_codex_config(live, declared=declared))
     lines = shared.rstrip("\n").splitlines()
-    top: list[str] = []
-    kept = []
-    for header, statements in _tables(codex.filter_codex_config(live, declared=declared)):
-        if header.startswith("[["):
-            # 陣列表格沒有名字可以逐項對,共用版有這個陣列就整個以它為準
-            if header in ours or before.get(header) == statements:
-                continue
-            lines += ["", header, *statements.values()]
-            kept.append(header)
+    kept: list[str] = []
+
+    taken = {root for root, _ in _units(ours)}
+    dropped = [[table.lines() for table in unit] for _, unit in _units(before)]
+    for root, unit in _units(theirs):
+        written = [table.lines() for table in unit]
+        if root in taken or written in dropped:
             continue
+        for part in written:
+            lines += part
+        kept.append(unit[0].header)
+
+    top: list[str] = []
+    for table in theirs:
+        # 只有 [tui] 這種一般表格才一個鍵一個鍵併
+        if table.array or len(table.path) > 1:
+            continue
+        match = next((other for other in ours if other.path == table.path and not other.array), None)
+        old = next((other.statements for other in before if other.path == table.path and not other.array), {})
         extra = {
-            key: text for key, text in statements.items()
-            if key not in ours.get(header, {}) and before.get(header, {}).get(key) != text
+            key: text for key, text in table.statements.items()
+            if key not in (match.statements if match else {}) and old.get(key) != text
         }
         if not extra:
             continue
-        kept += [f"{header} {key}".strip() for key in extra]
-        if not header:
+        kept += [f"{table.header} {key}".strip() for key in extra]
+        if not table.path:
             top = list(extra.values())
-        elif header in ours:
-            at = next(i for i, line in enumerate(lines) if line.split("#", 1)[0].strip() == header)
+        elif match:
+            at = next(i for i, line in enumerate(lines) if line.strip() == match.header)
             lines[at + 1:at + 1] = extra.values()
         else:
-            lines += ["", header, *extra.values()]
+            lines += ["", table.header, *extra.values()]
+    if not kept:
+        return shared, []
     result = "\n".join([*top, *lines]) + "\n"
     tomllib.loads(result)  # 併出來的檔 Codex 讀不懂,寧可整個停下,也不要寫出去
     return result, kept
@@ -338,18 +461,22 @@ def fold(tool: str, stage: Path, *, category: str = "all") -> tuple[Kept, list[s
         add(_fold_json(stage / "mcp.json", live / "mcp.json", base.text("claude/mcp.json"), _plain))
         return kept, replaced
 
-    add({_LABELS["skills"]: _fold_managed_skills(tool, stage / "skills", base)})
+    # push 會收集的那個檔,對齊到哪是另外記的(pending_config._GATHERED)
+    gathered = _Base(tool, gathered=True)
+    if includes(category, "skills"):
+        add({_LABELS["skills"]: _fold_managed_skills(tool, stage / "skills", base)})
     if tool == "agy":
         from .tools import agy
 
         add(_fold_json(stage / "settings.json", live / "settings.json",
-                       base.text("agy/settings.json"), agy.shared_agy_settings))
+                       gathered.text("agy/settings.json"), agy.shared_agy_settings))
         add(_fold_json(stage / "mcp_config.json", live / "mcp_config.json",
                        base.text("agy/mcp_config.json", "claude/mcp.json"), _plain))
+        add({"外掛": _fold_plugins(live / "plugins", stage / "plugins", base)})
     elif (stage / "config.toml").is_file() and (live / "config.toml").is_file():
         text, names = fold_codex(
             (stage / "config.toml").read_text(encoding="utf-8"),
-            (live / "config.toml").read_text(encoding="utf-8"), base.text("codex/config.toml"),
+            (live / "config.toml").read_text(encoding="utf-8"), gathered.text("codex/config.toml"),
         )
         if names:
             (stage / "config.toml").write_text(text, encoding="utf-8", newline="\n")
@@ -372,3 +499,20 @@ def report(tool: str, kept: Kept, replaced: list[str]) -> None:
 def fold_all(stages: "dict[str, Path]", *, category: str = "all") -> None:
     for tool, stage in stages.items():
         report(tool, *fold(tool, stage, category=category))
+
+
+def fingerprint(tools: "list[str]") -> str:
+    """Everything soft apply reads on this machine, to see whether it changed since."""
+    from .apply_consent import _skill_roots
+
+    digest = hashlib.sha256()
+    for tool in tools:
+        home = tool_home(tool)
+        roots = [home / name for name in CLAUDE_MANAGED_DIRS] if tool == "claude" else [
+            _skill_roots(tool)[0], home / "plugins",
+        ]
+        singles = ("settings.json", "mcp.json", "mcp_config.json", "config.toml", "CLAUDE.md")
+        for path in [home / name for name in singles] + [root / name for root in roots for name in _files(root)]:
+            if path.is_file():
+                digest.update(f"{path.as_posix()}\0".encode() + hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
