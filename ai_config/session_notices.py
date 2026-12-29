@@ -37,6 +37,21 @@ def _own_agent(kind: "pane_agents.Kind", self_pid: int, proc_root: Path) -> "int
     return None
 
 
+def is_the_panes_own(
+    kind: "pane_agents.Kind", *, proc_root: "Path | None" = None, self_pid: "int | None" = None,
+) -> bool:
+    """Whether the session calling this hook is the one in its pane, not a child it started; True when unknown."""
+    root = proc_root if proc_root is not None else pane_agents.PROC_ROOT
+    pane = os.environ.get("HERDR_PANE_ID", "").strip()
+    if not pane or not pane_agents._is_proc_available(root):
+        return True
+    pid = pane_agents.pane_pid(
+        pane, kind, socket_path=os.environ.get("HERDR_SOCKET_PATH", "").strip(), proc_root=root,
+    )
+    caller = _own_agent(kind, self_pid or os.getpid(), root)
+    return pid is None or caller is None or pid == caller
+
+
 def stale_line(
     kind: "pane_agents.Kind",
     *,

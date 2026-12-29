@@ -307,13 +307,16 @@ def _take_in(pane: dict, lead: dict, session: str) -> None:
 
 
 def ensure_running(session: str = "") -> None:
-    """Start the background process when there are panes to look after or take in and it is not there."""
+    """Start the background process when there are panes to look after and it is not there.
+
+    With the pane's own Claude `session`, also when there are panes to take in.
+    """
     socket = _socket_key()
     if not socket:
         return
     caller = os.environ.get("HERDR_PANE_ID", "").strip()
     with contextlib.suppress(*_HARMLESS):
-        if _unclaimed(caller, session)[1]:
+        if session and _unclaimed(caller, session)[1]:
             # 收編要跑 git,大的 repo 會拖過開場 hook 的 10 秒:交給背景
             _start(socket, caller, session)
             return
@@ -600,8 +603,11 @@ def strangers() -> list[str]:
     """Idle Codex and Antigravity panes nobody looks after, such as one with no Claude in its tab."""
     lines = []
     for pane in helpers._panes():
-        idle = pane.get("agent") in ("codex", "agy") and pane.get("agent_status") in pane_driver.STOPPED
-        if idle and not helpers._owner(pane)[1]:
+        if pane.get("agent") not in ("codex", "agy") or pane.get("agent_status") not in pane_driver.STOPPED:
+            continue
+        owner = helpers._owner(pane)[1]
+        # 收進來之後那個 Claude 關掉了,一樣沒有人看管
+        if not owner or (_adopted(owner) and _lead(owner) is None):
             label = pane.get("label") or pane.get("agent")
             lines.append(f"{pane.get('pane_id')}  {label}  {pane.get('cwd') or ''}")
     return lines

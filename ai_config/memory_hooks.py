@@ -371,10 +371,12 @@ def _look_after_helpers(value: dict) -> None:
     """A reboot or a killed process leaves one-shot helpers with nobody to close them."""
     if value.get("hook_event_name") != "SessionStart" or not os.environ.get("HERDR_PANE_ID"):
         return
-    from . import helper_watch, pane_driver
+    from . import helper_watch, pane_agents, pane_driver, session_notices
 
     with contextlib.suppress(OSError, RuntimeError, ValueError, pane_driver.PaneError):
-        helper_watch.ensure_running(str(value.get("session_id") or ""))
+        # 窗格裡的 Claude 自己跑 claude -p 時,子行程也帶著這格的編號,不能當成老大換了對話
+        own = session_notices.is_the_panes_own(pane_agents.CLAUDE)
+        helper_watch.ensure_running(str(value.get("session_id") or "") if own else "")
 
 
 def _announce_missed_pickups(value: dict) -> None:

@@ -81,6 +81,26 @@ def test_nothing_when_the_pane_process_is_not_this_hooks_ancestor(host: dict) ->
     assert _line(host, self_pid=801 + 10_000) == ""
 
 
+def test_a_child_session_is_not_the_panes_own(host: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`claude -p` run from the pane's Claude inherits its pane id."""
+    env = {"HERDR_PANE_ID": PANE}
+    _proc(host["proc"], 910, comm="claude", ppid=850, environ=env)
+    (host["proc"] / "910" / "cmdline").write_bytes(b"claude\0-p\0hi\0")
+    _proc(host["proc"], 920, comm="acg", ppid=910, environ=env)
+    monkeypatch.delenv("HERDR_SOCKET_PATH", raising=False)
+    assert session_notices.is_the_panes_own(pane_agents.CLAUDE, self_pid=900)
+    assert not session_notices.is_the_panes_own(pane_agents.CLAUDE, self_pid=920)
+
+    from ai_config import helper_watch
+
+    asked: list = []
+    monkeypatch.setattr(helper_watch, "ensure_running", asked.append)
+    for pid in (900, 920):
+        monkeypatch.setattr(session_notices.os, "getpid", lambda pid=pid: pid)
+        memory_hooks._look_after_helpers({"hook_event_name": "SessionStart", "session_id": f"s-{pid}"})
+    assert asked == ["s-900", ""]
+
+
 def test_nothing_outside_herdr_or_without_proc(host: dict, monkeypatch: pytest.MonkeyPatch,
                                                tmp_path: Path) -> None:
     monkeypatch.delenv("HERDR_PANE_ID")

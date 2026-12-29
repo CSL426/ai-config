@@ -741,6 +741,25 @@ def test_the_folder_the_agent_works_in_counts(
     assert watch._load(helpers._state_path(STRAY))["cwd"] == str(scene.cwd)
 
 
+def test_a_stray_whose_lead_closed_is_listed_again(scene: Scene, stray: pane_fake.Pane) -> None:
+    watch.adopt(LEAD, "one")
+    assert watch.strangers() == []
+    del scene.fake.panes[LEAD]
+    [line] = watch.strangers()
+    assert line.startswith(STRAY)
+    watch.keep(STRAY)
+    assert watch.strangers() == []
+
+
+def test_without_a_session_nothing_is_taken_in(
+    scene: Scene, stray: pane_fake.Pane, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started: list = []
+    monkeypatch.setattr(watch, "_start", lambda *args: started.append(args))
+    watch.ensure_running()
+    assert started == []
+
+
 def test_a_recruited_claude_does_not_become_the_lead(scene: Scene, stray: pane_fake.Pane) -> None:
     helpers._state_path(LEAD).write_text(json.dumps({"terminal_id": scene.lead.terminal}), encoding="utf-8")
     watch.adopt(LEAD)
