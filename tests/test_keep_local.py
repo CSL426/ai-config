@@ -417,6 +417,63 @@ def test_agy_keeps_links_inside_its_own_plugins(machine):
         assert (mine / "b.json").is_symlink() and (mine / "b.json").read_text(encoding="utf-8") == "{}"
 
 
+@pytest.mark.parametrize("tool,folder", [("claude", "claude/skills"), ("codex", "agents")])
+def test_a_cloned_skill_with_read_only_files_does_not_stop_the_apply(machine, tool, folder):
+    name, _, inside = folder.partition("/")
+    skill = getattr(machine, name) / inside / ("mine" if tool == "claude" else "one")
+    (skill / ".git/objects").mkdir(parents=True)
+    packed = skill / ".git/objects/ab"
+    packed.write_bytes(b"x")
+    packed.chmod(0o444)
+    (skill / "notes.md").write_text("n\n", encoding="utf-8")
+    for _ in range(2):
+        machine.apply(tool)
+        assert packed.read_bytes() == b"x" and packed.stat().st_mode & 0o222 == 0
+        assert (skill / "notes.md").is_file()
+    packed.chmod(0o644)
+
+
+def test_an_empty_or_marked_file_is_read_like_a_hard_apply_reads_it(machine, capsys):
+    machine.share({"claude/mcp.json": '{"mcpServers": {"s": {"command": "c"}}}'})
+    (machine.agy / "mcp_config.json").write_text("", encoding="utf-8")
+    machine.apply("agy")
+    assert "s" in json.loads((machine.agy / "mcp_config.json").read_text(encoding="utf-8"))["mcpServers"]
+    (machine.codex / "config.toml").write_text("own = 1\n", encoding="utf-8-sig")
+    machine.apply("codex")
+    assert "own = 1" in (machine.codex / "config.toml").read_text(encoding="utf-8")
+    (machine.agy / "mcp_config.json").write_text("{", encoding="utf-8")
+    capsys.readouterr()
+    assert not apply.apply_tools(["agy"], mode="soft")
+    assert "mcp_config.json" in "".join(capsys.readouterr())
+
+
+def test_status_survives_a_broken_file_and_does_not_threaten_an_untouched_folder(machine, monkeypatch, capsys):
+    monkeypatch.setattr(status, "_report_shared_hook_projection", lambda _: False)
+    config.save_value(keep_local.SETTING, "soft")
+    machine.own({"commands/mine.md": "m\n"})
+    machine.apply()
+    capsys.readouterr()
+    status.status_tool("claude")
+    assert "apply removes" not in capsys.readouterr().out
+    assert (machine.claude / "commands/mine.md").is_file()
+    (machine.agy / "mcp_config.json").write_text("{", encoding="utf-8")
+    machine.share({"claude/mcp.json": "{}"})
+    status.status_tool("agy")
+    assert "mcp_config.json" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("tool,folder", [("codex", "agents"), ("agy", "agy_skills")])
+def test_codex_and_agy_say_which_local_edits_the_shared_version_replaces(machine, tool, folder, capsys):
+    machine.share({"claude/skills/two/SKILL.md": SKILL.format("two", "v1")})
+    machine.apply(tool)
+    (getattr(machine, folder) / "one/SKILL.md").write_text("mine\n", encoding="utf-8")
+    machine.share({"claude/skills/two/SKILL.md": SKILL.format("two", "v2")})
+    capsys.readouterr()
+    machine.apply(tool)
+    line = next(line for line in capsys.readouterr().out.splitlines() if "會換成共用版" in line)
+    assert "one/SKILL.md" in line and "two" not in line
+
+
 def test_agy_keeps_its_own_settings(machine):
     (machine.agy / "settings.json").write_text('{"theme": "light", "mine": 1}', encoding="utf-8")
     machine.apply("agy")

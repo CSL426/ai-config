@@ -238,7 +238,7 @@ def _planned_removals(tool: str, stage_dir: Path, home_dir: Path) -> list[Path]:
         # alone otherwise, so reporting it as pending deletion would contradict
         # apply. Claude instead deletes a managed directory the repo dropped,
         # so there the live-only files really are going away.
-        if tool == "agy" and not (stage_dir / name).is_dir():
+        if (tool == "agy" or keep_local.is_soft()) and not (stage_dir / name).is_dir():
             continue
         removals.extend(
             Path(name) / relative
@@ -364,7 +364,10 @@ def status_tool(tool: str) -> None:
         module.stage_projection(stage_dir)
         log_header(f"Status: {tool}")
         if keep_local.is_soft() and dir_has_files(stage_dir) and tool_home(tool).is_dir():
-            keep_local.report(tool, *keep_local.fold(tool, stage_dir))
+            try:
+                keep_local.report(tool, *keep_local.fold(tool, stage_dir))
+            except (OSError, ValueError) as exc:
+                log_warn(f"算不出這台要保留哪些,下面照 hard 比;apply 會停下來不動:{exc}")
         if tool == "codex":
             _codex_model_notices()
         if tool == "claude":

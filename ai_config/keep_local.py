@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -124,6 +125,8 @@ def _copy(live: Path, stage: Path, relative: Path) -> None:
 
     (stage / relative).parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(live / relative, stage / relative)
+    # 暫存區用完要刪得掉:Windows 刪不掉唯讀檔
+    (stage / relative).chmod((stage / relative).stat().st_mode | stat.S_IWUSR)
 
 
 def _fold_claude_dir(name: str, live: Path, stage: Path, base: _Base, account: "set[str]") -> list[str]:
@@ -245,6 +248,36 @@ def _replaced(live: Path, stage: Path, base: _Base) -> list[str]:
     return changed
 
 
+def _replaced_projection(tool: str, live: Path, stage: Path, base: _Base) -> list[str]:
+    """The same for Codex and agy, whose files come from claude/ under other names."""
+    from .apply_consent import _skill_roots
+
+    root = _skill_roots(tool)[0]
+    changed = [
+        f"skills/{path.as_posix()}" for path in _files(stage / "skills", vendor=True)
+        if (root / path).is_file() and (root / path).read_bytes() != (stage / "skills" / path).read_bytes()
+        and not _still_shared(tool, path.as_posix(), root / path, base)
+    ]
+    others = [("rules", ("codex/rules", "claude/rules")), ("plugins", ("claude/plugins",))]
+    for name, sources in others:
+        changed += [
+            f"{name}/{path.as_posix()}" for path in _files(stage / name, vendor=True)
+            if (live / name / path).is_file()
+            and (live / name / path).read_bytes() != (stage / name / path).read_bytes()
+            and not any(base.same(f"{source}/{path.as_posix()}", live / name / path) for source in sources)
+        ]
+    agents = live / "AGENTS.md"
+    # 連到 ~/.claude/CLAUDE.md 的那種,Claude 那邊已經算過
+    if agents.is_file() and not agents.is_symlink() and (stage / "AGENTS.md").is_file():
+        before = base.text("codex/AGENTS.md", "claude/CLAUDE.md").encode()
+        ours, shared = (
+            _without_block(path.read_bytes().replace(b"\r\n", b"\n")) for path in (agents, stage / "AGENTS.md")
+        )
+        if ours not in (shared, _without_block(before)):
+            changed.append("AGENTS.md")
+    return changed
+
+
 def _without_block(text: bytes) -> bytes:
     begin, end = (mark.encode() for mark in (memory_paths.BLOCK_BEGIN, memory_paths.BLOCK_END))
     if begin in text and end in text:
@@ -306,7 +339,11 @@ def _fold_json(stage: Path, live: Path, before: str, view: "Callable[[str], dict
     if not stage.is_file() or not live.is_file():
         return {}
     shared = view(stage.read_text(encoding="utf-8-sig"))
-    result, kept = fold_document(shared, view(live.read_text(encoding="utf-8-sig")), _parse(before, view))
+    try:
+        ours = _parse(live.read_text(encoding="utf-8-sig"), view)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"{live} 讀不懂,沒辦法留下這台的設定:{exc}") from exc
+    result, kept = fold_document(shared, ours, _parse(before, view))
     if kept:
         stage.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     return kept
@@ -482,6 +519,7 @@ def fold(tool: str, stage: Path, *, category: str = "all") -> tuple[Kept, list[s
 
     # push 會收集的那個檔,對齊到哪是另外記的(pending_config._GATHERED)
     gathered = _Base(tool, gathered=True)
+    replaced = _replaced_projection(tool, live, stage, base)
     if includes(category, "skills"):
         add({_LABELS["skills"]: _fold_managed_skills(tool, stage / "skills", base)})
     if tool == "agy":
@@ -494,8 +532,9 @@ def fold(tool: str, stage: Path, *, category: str = "all") -> tuple[Kept, list[s
         add({"外掛": _fold_plugins(live / "plugins", stage / "plugins", base)})
     elif (stage / "config.toml").is_file() and (live / "config.toml").is_file():
         text, names = fold_codex(
-            (stage / "config.toml").read_text(encoding="utf-8"),
-            (live / "config.toml").read_text(encoding="utf-8"), gathered.text("codex/config.toml"),
+            (stage / "config.toml").read_text(encoding="utf-8-sig"),
+            (live / "config.toml").read_text(encoding="utf-8-sig"),
+            gathered.text("codex/config.toml").lstrip("\ufeff"),
         )
         if names:
             (stage / "config.toml").write_text(text, encoding="utf-8", newline="\n")
