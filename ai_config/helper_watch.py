@@ -230,64 +230,94 @@ def _agent_name(pane: dict) -> str:
     return name
 
 
-def adopt() -> None:
+def _unclaimed(caller: str, session: str) -> "tuple[dict, list[dict]]":
+    """This Claude pane, and the Codex and Antigravity panes in its tab that it should take in."""
+    panes = helpers._panes() if caller else []
+    lead = next((pane for pane in panes if pane.get("pane_id") == caller and pane.get("agent") == "claude"), None)
+    # 小弟自己也是 Claude 時不收:它一回報就會關,之後沒有人收得到通知
+    if lead is None or helpers._owner(lead)[1]:
+        return {}, []
+    return lead, [
+        pane for pane in panes
+        if pane.get("tab_id") == lead.get("tab_id") and pane.get("agent") in ("codex", "agy")
+        and (_wanted(owner := helpers._owner(pane)[1], caller, session) or _renamed(pane, owner))
+    ]
+
+
+def _wanted(owner: dict, caller: str, session: str) -> bool:
+    if owner.get("keep") is True or _one_shot(owner):
+        return False
+    if not _adopted(owner):
+        return True
+    if owner["lead"] == caller and session and owner.get("lead_session") != session:
+        # 同一格 /clear 或重開過:新的對話沒看過之前的通知
+        return True
+    return _lead(owner) is None
+
+
+def _renamed(pane: dict, owner: dict) -> bool:
+    """Named after it was taken in; without the new name a herdr restart would lose the record, `keep` included."""
+    return bool(owner.get("adopted")) and helpers._pane_agent_name(pane) not in ("", owner.get("agent_name"))
+
+
+def adopt(caller: str, session: str = "") -> None:
     """Take in the Codex and Antigravity panes in this Claude session's tab that nobody looks after.
 
     2026-12-29: four of them had been idle for five days. They were opened by
     hand or by an older acg, so the watcher skipped them and only
     `agents tidy` ever named them.
     """
-    caller = os.environ.get("HERDR_PANE_ID", "").strip()
-    panes = helpers._panes() if caller else []
-    lead = next((pane for pane in panes if pane.get("pane_id") == caller and pane.get("agent") == "claude"), None)
-    # 小弟自己也是 Claude 時不收:它一回報就會關,之後沒有人收得到通知
-    if lead is None or helpers._owner(lead)[1]:
-        return
-    for pane in panes:
-        kind = pane.get("agent")
-        if pane.get("tab_id") != lead.get("tab_id") or kind not in ("codex", "agy"):
-            continue
-        path, owner = helpers._owner(pane)
-        if owner.get("adopted") and (current := helpers._pane_agent_name(pane)) not in ("", owner.get("agent_name")):
-            # 收進來之後才改名的:記新的,herdr 重開才認得回來
-            owner = {**owner, "agent_name": current}
-            _write_text_atomic(path, json.dumps(owner) + "\n")
-        if owner.get("keep") is True:
-            continue
-        # 收進來過的,原本那個 Claude 已經不在就沒有人收得到通知:換現在這個接手
-        if _one_shot(owner) or (_adopted(owner) and _lead(owner) is not None):
-            continue
-        name = helpers._field(pane, "pane_id")
+    lead, found = _unclaimed(caller, session)
+    for pane in found:
+        with contextlib.suppress(*_HARMLESS):
+            _take_in(pane, lead, session)
+
+
+def _take_in(pane: dict, lead: dict, session: str) -> None:
+    kind, name = str(pane["agent"]), helpers._field(pane, "pane_id")
+    before = _load(helpers._state_path(name))
+    path, owner = helpers._owner(pane)
+    if _wanted(owner, helpers._field(lead, "pane_id"), session):
         # agent 可能不在窗格當初打開的目錄:沒提交的修改和接回都要看它實際在的那個
         cwd = Path(pane_agents.pane_cwd(pane))
         label = str(pane.get("label") or "").strip()
         if not label:
             # 沒名字的窗格,老大和使用者都看不出是誰、在做什麼
-            label = helpers._label(helpers._helper_name(panes), kind, helpers._task_title(cwd.name))
+            label = helpers._label(helpers._helper_name(helpers._panes()), kind, helpers._task_title(cwd.name))
             helpers._result("pane", "rename", name, label)
-            pane["label"] = label
         title = label.replace("（", "：").replace("）", "")
         record = new_record(name, lead, kind, cwd, title, keep=False)
         record.update(
             terminal_id=helpers._field(pane, "terminal_id"), name=label.partition("（")[0],
-            agent_name=owner.get("agent_name") or _agent_name(pane), adopted=True, keep=None,
+            agent_name=_agent_name(pane), adopted=True, keep=None, lead_session=session,
         )
         if _adopted(owner):
             record["changes"] = owner.get("changes", record["changes"])
-        # 新接手的 Claude 還沒被通知過
-        forget(path)
+    else:
+        record = {**owner, "agent_name": helpers._pane_agent_name(pane)}
+    # git 和 herdr 可能花上好幾秒,都在鎖外做完;這段時間有人說要留,就以他說的為準
+    with pane_driver.pane_lock(name):
+        if _load(path) != before:
+            return
+        if record.get("lead_session") != owner.get("lead_session") or record.get("lead") != owner.get("lead"):
+            # 新接手的 Claude 還沒被通知過
+            forget(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         _write_text_atomic(path, json.dumps(record) + "\n")
 
 
-def ensure_running() -> None:
-    """Start the background process when there are helpers to look after and it is not there."""
-    with contextlib.suppress(*_HARMLESS):
-        adopt()
-    if not _any_helpers():
-        return
+def ensure_running(session: str = "") -> None:
+    """Start the background process when there are panes to look after or take in and it is not there."""
     socket = _socket_key()
-    if not socket or not _watched(socket):
+    if not socket:
+        return
+    caller = os.environ.get("HERDR_PANE_ID", "").strip()
+    with contextlib.suppress(*_HARMLESS):
+        if _unclaimed(caller, session)[1]:
+            # 收編要跑 git,大的 repo 會拖過開場 hook 的 10 秒:交給背景
+            _start(socket, caller, session)
+            return
+    if not _any_helpers() or not _watched(socket):
         return
     with exclusive_lock(_lock_name(socket)) as free:
         pass
@@ -295,21 +325,24 @@ def ensure_running() -> None:
         _start(socket)
 
 
-def _start(socket: str) -> None:
+def _start(socket: str, *lead: str) -> None:
     """The installed acg, not this one: after an update this process may run a version that is gone."""
     from .paths import scheduled_command
 
     subprocess.Popen(
-        [*scheduled_command(), COMMAND], cwd=os.path.expanduser("~"),
+        [*scheduled_command(), COMMAND, *lead], cwd=os.path.expanduser("~"),
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         env={**os.environ, "HERDR_SOCKET_PATH": socket, "PYINSTALLER_RESET_ENVIRONMENT": "1"}, **background(),
     )
 
 
-def run_detached(_args: list[str]) -> int:
+def run_detached(args: list[str]) -> int:
     socket = _socket_key()
     if not socket:
         return 0
+    if args:
+        with contextlib.suppress(*_HARMLESS):
+            adopt(*args[:2])
     started = answered = time.monotonic()
     seen: dict[tuple, dict] = {}
     refused = 0

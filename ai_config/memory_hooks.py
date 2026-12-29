@@ -333,9 +333,9 @@ def _announce_failed_agent_restarts(value: dict) -> None:
     """Tell a new session when a previous stale-agent restart failed."""
     if value.get("hook_event_name") != "SessionStart":
         return
-    from .agents_restart import failures
+    from .agents_restart import forget_closed_panes
 
-    failed = failures()
+    failed = forget_closed_panes()
     if not failed:
         return
     summary = ";".join(
@@ -374,7 +374,7 @@ def _look_after_helpers(value: dict) -> None:
     from . import helper_watch, pane_driver
 
     with contextlib.suppress(OSError, RuntimeError, ValueError, pane_driver.PaneError):
-        helper_watch.ensure_running()
+        helper_watch.ensure_running(str(value.get("session_id") or ""))
 
 
 def _announce_missed_pickups(value: dict) -> None:

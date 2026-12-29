@@ -468,6 +468,27 @@ def test_restart_retries_once_and_never_leaves_a_bare_shell(
     assert agents_restart.failures() == {}
 
 
+def test_a_failure_of_a_closed_pane_stops_being_announced(
+    fake: pane_fake.FakeHerdr, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """2026-12-29: four panes closed for a week were still announced at every start."""
+    fake.add("w1:p9", kind="agy", real="conv")
+    old = {"when": "2026-12-12T20:18:50+00:00", "kind": "codex", "reason": "草稿"}
+    agents_restart._save_failures({"w1:p9": old, "w6:p2": old})
+    agents_restart.record_failure("w8:pE", "codex", "剛剛才失敗")
+    start = {"hook_event_name": "SessionStart"}
+
+    fake.down = True
+    memory_hooks._announce_failed_agent_restarts(start)
+    assert "w6:p2" in capsys.readouterr().out
+
+    fake.down = False
+    memory_hooks._announce_failed_agent_restarts(start)
+    out = capsys.readouterr().out
+    assert "w1:p9" in out and "w8:pE" in out and "w6:p2" not in out
+    assert set(agents_restart.failures()) == {"w1:p9", "w8:pE"}
+
+
 def test_restart_succeeds_on_retry_and_clears_previous_failure(fake: pane_fake.FakeHerdr) -> None:
     agents_restart.record_failure("w1:p9", "agy", "previous failure")
     fake.add("w1:p9", kind="agy", real="conv-keep")

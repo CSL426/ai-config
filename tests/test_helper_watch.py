@@ -513,7 +513,7 @@ def stray(scene: Scene, monkeypatch: pytest.MonkeyPatch) -> pane_fake.Pane:
 
 
 def test_an_idle_stray_is_reported_first_and_closed_much_later(scene: Scene, stray: pane_fake.Pane) -> None:
-    watch.adopt()
+    watch.adopt(LEAD)
     scene.wait(watch.IDLE_TELL_AFTER - 60)
     assert scene.told == []
     scene.wait(180)
@@ -530,21 +530,22 @@ def test_an_idle_stray_is_reported_first_and_closed_much_later(scene: Scene, str
 def test_a_helper_recorded_by_an_older_acg_is_taken_in(scene: Scene, stray: pane_fake.Pane) -> None:
     path = helpers._state_path(STRAY)
     old = {"terminal_id": "term_5", "name": "根本神人", "agent_name": "helper-1"}
+    stray.name = "helper-1"
     path.write_text(json.dumps(old), encoding="utf-8")
-    watch.adopt()
+    watch.adopt(LEAD)
     record = watch._load(path)
     assert watch._adopted(record) and record["agent_name"] == "helper-1"
 
 
 def test_an_unnamed_stray_gets_a_name_and_a_named_one_keeps_it(scene: Scene, stray: pane_fake.Pane) -> None:
     named = scene.fake.add("w1:p6", kind="codex", terminal="term_6", label="我的 Codex")
-    watch.adopt()
+    watch.adopt(LEAD)
     assert stray.label.endswith("（Antigravity work）")
     assert named.label == "我的 Codex"
 
 
 def test_using_a_stray_starts_the_wait_over(scene: Scene, stray: pane_fake.Pane) -> None:
-    watch.adopt()
+    watch.adopt(LEAD)
     scene.wait(watch.IDLE_TELL_AFTER + 120)
     scene.wait(watch.IDLE_CLOSE_AFTER - 600)
     stray.status = "working"
@@ -559,7 +560,7 @@ def test_using_a_stray_starts_the_wait_over(scene: Scene, stray: pane_fake.Pane)
 @pytest.mark.parametrize("case", ["kept", "draft", "changes", "lead gone", "blocked"])
 def test_a_stray_somebody_may_need_is_not_closed(scene: Scene, stray: pane_fake.Pane, case: str) -> None:
     subprocess.run(["git", "init", "-q", str(scene.cwd)], check=True)
-    watch.adopt()
+    watch.adopt(LEAD)
     if case == "kept":
         watch.keep(STRAY)
     elif case == "draft":
@@ -578,16 +579,15 @@ def test_only_panes_beside_a_claude_session_are_taken_in(
     scene: Scene, stray: pane_fake.Pane, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     other = scene.fake.add("w1:p7", kind="codex", terminal="term_7", tab="w1:t2")
-    watch.adopt()
+    watch.adopt(LEAD)
     assert not helpers._state_path("w1:p7").exists() and other.label == ""
     helpers._state_path(STRAY).unlink()
-    monkeypatch.setenv("HERDR_PANE_ID", "w1:p7")   # Codex 自己開 session 不收別人
-    watch.adopt()
+    watch.adopt("w1:p7")   # Codex 自己開 session 不收別人
     assert not helpers._state_path(STRAY).exists()
 
 
 def test_a_report_from_a_stray_does_not_promise_ten_minutes(scene: Scene, stray: pane_fake.Pane) -> None:
-    watch.adopt()
+    watch.adopt(LEAD)
     assert watch.footer(STRAY, LEAD) == ""
     watch.note_reported(STRAY, LEAD)
     scene.wait(watch.CLOSE_AFTER * 2)
@@ -595,7 +595,7 @@ def test_a_report_from_a_stray_does_not_promise_ten_minutes(scene: Scene, stray:
 
 
 def test_the_long_wait_starts_when_the_lead_hears_about_it(scene: Scene, stray: pane_fake.Pane) -> None:
-    watch.adopt()
+    watch.adopt(LEAD)
     scene.lead.status = "blocked"          # 老大整晚停在確認畫面
     scene.wait(watch.IDLE_TELL_AFTER + watch.IDLE_CLOSE_AFTER + 3600)
     assert scene.told == []
@@ -610,14 +610,13 @@ def test_a_new_lead_is_told_before_anything_closes(
     scene: Scene, stray: pane_fake.Pane, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     subprocess.run(["git", "init", "-q", str(scene.cwd)], check=True)
-    watch.adopt()
+    watch.adopt(LEAD)
     scene.wait(watch.IDLE_TELL_AFTER + watch.IDLE_CLOSE_AFTER - 1800)
     del scene.fake.panes[LEAD]
     scene.fake.add("w1:p9", kind="claude", real="b", session="b", terminal="term_9")
-    monkeypatch.setenv("HERDR_PANE_ID", "w1:p9")
     before = watch._load(helpers._state_path(STRAY))["changes"]
     (scene.cwd / "new.txt").write_text("x", encoding="utf-8")
-    watch.adopt()
+    watch.adopt("w1:p9")
     assert watch._load(helpers._state_path(STRAY))["changes"] == before
     (scene.cwd / "new.txt").unlink()
     scene.wait(watch.IDLE_CLOSE_AFTER - 600)
@@ -625,8 +624,52 @@ def test_a_new_lead_is_told_before_anything_closes(
     assert STRAY in scene.fake.panes
 
 
+def test_a_cleared_lead_is_told_again(scene: Scene, stray: pane_fake.Pane) -> None:
+    watch.adopt(LEAD, "one")
+    scene.wait(watch.IDLE_TELL_AFTER + watch.IDLE_CLOSE_AFTER - 1800)
+    assert len(scene.told) == 1
+    watch.adopt(LEAD, "one")               # compact、resume:還是同一段對話
+    assert watch._stamp(helpers._state_path(STRAY), "told-idle")["order"]
+    watch.adopt(LEAD, "two")               # /clear
+    scene.wait(watch.IDLE_CLOSE_AFTER - 600)
+    assert len(scene.told) == 2 and STRAY in scene.fake.panes
+
+
+def test_keep_said_while_a_pane_is_being_taken_in_wins(
+    scene: Scene, stray: pane_fake.Pane, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    changes = watch._changes
+
+    def slow(cwd: Path) -> str:
+        monkeypatch.setattr(watch, "_changes", changes)
+        watch.keep(STRAY)
+        return changes(cwd)
+
+    monkeypatch.setattr(watch, "_changes", slow)
+    watch.adopt(LEAD)
+    assert watch._load(helpers._state_path(STRAY))["keep"] is True
+
+
+def test_the_start_hook_leaves_the_slow_part_to_the_background(
+    scene: Scene, stray: pane_fake.Pane, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started: list = []
+    monkeypatch.setattr(watch, "_start", lambda *args: started.append(args))
+    monkeypatch.setattr(watch, "_changes", lambda cwd: pytest.fail("git ran in the hook"))
+    watch.ensure_running("one")
+    assert started == [(watch._socket_key(), LEAD, "one")]
+
+
+def test_the_background_process_takes_in_what_the_hook_found(
+    scene: Scene, stray: pane_fake.Pane, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(watch, "_watched", lambda socket: {})
+    assert watch.run_detached([LEAD, "one"]) == 0
+    assert watch._load(helpers._state_path(STRAY))["lead_session"] == "one"
+
+
 def test_clearing_a_draft_does_not_close_the_pane_at_once(scene: Scene, stray: pane_fake.Pane) -> None:
-    watch.adopt()
+    watch.adopt(LEAD)
     stray.draft = "還沒送出"
     scene.wait(watch.IDLE_TELL_AFTER + watch.IDLE_CLOSE_AFTER + 600)
     assert len(scene.told) == 2
@@ -636,7 +679,7 @@ def test_clearing_a_draft_does_not_close_the_pane_at_once(scene: Scene, stray: p
 
 
 def test_an_older_watcher_does_not_take_an_adopted_pane_for_its_own(scene: Scene, stray: pane_fake.Pane) -> None:
-    watch.adopt()
+    watch.adopt(LEAD)
     record = watch._load(helpers._state_path(STRAY))
     assert not watch._one_shot(record)     # 1.0.205 只看這個
     assert watch._adopted(record)
@@ -646,24 +689,24 @@ def test_a_conversation_that_cannot_be_reopened_is_not_closed(
     scene: Scene, stray: pane_fake.Pane, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(watch, "describe", lambda *args: {})
-    watch.adopt()
+    watch.adopt(LEAD)
     scene.wait(watch.IDLE_TELL_AFTER + watch.IDLE_CLOSE_AFTER + 600)
     assert STRAY in scene.fake.panes
     assert "接不回來" in scene.told[-1]
 
 
 def test_an_agent_that_ended_leaves_no_record_behind(scene: Scene, stray: pane_fake.Pane) -> None:
-    watch.adopt()
+    watch.adopt(LEAD)
     stray.kind = None
     scene.wait(watch.ASK_AFTER + 120)
     assert not helpers._state_path(STRAY).exists() and scene.told == []
 
 
 def test_keep_survives_a_herdr_restart(scene: Scene, stray: pane_fake.Pane) -> None:
-    watch.adopt()
+    watch.adopt(LEAD)
     watch.keep(STRAY)
     stray.terminal = "term_new"
-    watch.adopt()
+    watch.adopt(LEAD)
     assert watch._load(helpers._state_path(STRAY))["keep"] is True
 
 
@@ -672,18 +715,18 @@ def test_keep_survives_a_herdr_restart_for_a_pane_the_user_named(
     scene: Scene, stray: pane_fake.Pane, renamed_later: bool,
 ) -> None:
     stray.name = "" if renamed_later else "proj-main"
-    watch.adopt()
+    watch.adopt(LEAD)
     watch.keep(STRAY)
     stray.name = "proj-main"
-    watch.adopt()
+    watch.adopt(LEAD)
     stray.terminal = "term_new"
-    watch.adopt()
+    watch.adopt(LEAD)
     assert watch._load(helpers._state_path(STRAY))["keep"] is True
 
 
 def test_keep_before_the_pane_was_taken_in(scene: Scene, stray: pane_fake.Pane) -> None:
     watch.keep(STRAY)
-    watch.adopt()
+    watch.adopt(LEAD)
     scene.wait(watch.IDLE_TELL_AFTER + watch.IDLE_CLOSE_AFTER + 600)
     assert STRAY in scene.fake.panes and scene.told == []
 
@@ -694,13 +737,13 @@ def test_the_folder_the_agent_works_in_counts(
     panes = helpers._panes
     monkeypatch.setattr(helpers, "_panes", lambda: [
         {**pane, "cwd": "/home"} if pane["pane_id"] == STRAY else pane for pane in panes()])
-    watch.adopt()
+    watch.adopt(LEAD)
     assert watch._load(helpers._state_path(STRAY))["cwd"] == str(scene.cwd)
 
 
 def test_a_recruited_claude_does_not_become_the_lead(scene: Scene, stray: pane_fake.Pane) -> None:
     helpers._state_path(LEAD).write_text(json.dumps({"terminal_id": scene.lead.terminal}), encoding="utf-8")
-    watch.adopt()
+    watch.adopt(LEAD)
     assert not helpers._state_path(STRAY).exists()
 
 
