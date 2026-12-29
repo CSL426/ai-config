@@ -473,6 +473,9 @@ def _look_adopted(path: Path, record: dict, status: str, seq: "int | None", mine
             return "已改成保留"
         if _seq(pane_driver.agent(pane)) != seq:
             return "剛剛又有人用了"
+        if _lead(record) is None:
+            # 通知過的那個 Claude 不在了,沒有人能再說要留:等下一個接手的重新通知
+            return "收到通知的 Claude 已經不在"
         return _worth_keeping(pane, record)
 
     why = reason() or helpers.close(pane, unless=reason, only_if_reopens=True)

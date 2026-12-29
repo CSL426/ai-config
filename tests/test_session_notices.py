@@ -100,6 +100,12 @@ def test_a_child_session_is_not_the_panes_own(host: dict, monkeypatch: pytest.Mo
         memory_hooks._look_after_helpers({"hook_event_name": "SessionStart", "session_id": f"s-{pid}"})
     assert asked == ["s-900", ""]
 
+    # 同一個 Claude 跑 codex exec:hook 往上找得到窗格的 Claude,但這是 Codex 的對話
+    monkeypatch.setattr(session_notices.os, "getpid", lambda: 900)
+    monkeypatch.setattr(memory_hooks, "SESSION_NOTICES", (memory_hooks._look_after_helpers,))
+    session_notices.collect(pane_agents.CODEX, {"hook_event_name": "SessionStart", "session_id": "codex-1"})
+    assert asked == ["s-900", "", ""]
+
 
 def test_nothing_outside_herdr_or_without_proc(host: dict, monkeypatch: pytest.MonkeyPatch,
                                                tmp_path: Path) -> None:

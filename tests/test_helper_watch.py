@@ -751,6 +751,15 @@ def test_a_stray_whose_lead_closed_is_listed_again(scene: Scene, stray: pane_fak
     assert watch.strangers() == []
 
 
+def test_a_pane_is_not_closed_once_the_told_lead_is_gone(scene: Scene, stray: pane_fake.Pane) -> None:
+    watch.adopt(LEAD, "one")
+    scene.wait(watch.IDLE_TELL_AFTER + 120)
+    assert len(scene.told) == 1
+    del scene.fake.panes[LEAD]
+    scene.wait(watch.IDLE_CLOSE_AFTER * 2)
+    assert STRAY in scene.fake.panes
+
+
 def test_without_a_session_nothing_is_taken_in(
     scene: Scene, stray: pane_fake.Pane, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -375,7 +375,9 @@ def _look_after_helpers(value: dict) -> None:
 
     with contextlib.suppress(OSError, RuntimeError, ValueError, pane_driver.PaneError):
         # 窗格裡的 Claude 自己跑 claude -p 時,子行程也帶著這格的編號,不能當成老大換了對話
-        own = session_notices.is_the_panes_own(pane_agents.CLAUDE)
+        # Codex 和 agy 的開場提醒也走這裡(例如 Claude 裡跑 codex exec),它們的對話編號更不是老大的
+        own = value.get(session_notices.CALLER, "claude") == "claude"
+        own = own and session_notices.is_the_panes_own(pane_agents.CLAUDE)
         helper_watch.ensure_running(str(value.get("session_id") or "") if own else "")
 
 

@@ -19,6 +19,8 @@ from pathlib import Path
 from . import pane_agents
 
 _MAX_DEPTH = 64
+# collect() 在 hook 的輸入裡加上這一欄:是哪個工具的 session 在開場
+CALLER = "acg_caller"
 
 
 def _own_agent(kind: "pane_agents.Kind", self_pid: int, proc_root: Path) -> "int | None":
@@ -106,7 +108,7 @@ def collect(kind: "pane_agents.Kind", value: dict) -> list[str]:
         buffer = io.StringIO()
         try:
             with contextlib.redirect_stdout(buffer):
-                notice(value)
+                notice({**value, CALLER: kind.name})
         except Exception as exc:  # noqa: BLE001 — 一則提醒壞掉不能讓其他的也說不出來
             from .shared_hooks import _log
 
