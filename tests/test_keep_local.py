@@ -33,8 +33,11 @@ class Machine:
             path = self.data / name
             if text is None:
                 path.unlink()
-                if not any(path.parent.iterdir()):
-                    path.parent.rmdir()
+                # git 不留空資料夾
+                for folder in path.parents:
+                    if folder == self.data or any(folder.iterdir()):
+                        break
+                    folder.rmdir()
                 continue
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8", newline="\n")
@@ -347,6 +350,71 @@ def test_a_change_made_while_the_question_waits_stops_the_apply(machine, monkeyp
     assert not apply.apply_tools(["claude"], mode="soft")
     assert (machine.claude / "agents/late.md").is_file() and not (machine.claude / "skills/one").exists()
     assert "再跑一次" in "".join(capsys.readouterr())
+
+
+def test_a_codex_array_both_have_keeps_this_machines_entries():
+    import tomllib
+
+    def hook(name: str) -> str:
+        return f'[[hooks.Stop]]\nmatcher = "{name}"\n\n[[hooks.Stop.hooks]]\ncommand = "{name}"\n\n'
+
+    text, _ = keep_local.fold_codex(
+        hook("shared") + "[tui]\na = 1\n", hook("shared") + hook("mine") + hook("dropped"), hook("dropped"),
+    )
+    assert [row["matcher"] for row in tomllib.loads(text)["hooks"]["Stop"]] == ["shared", "mine"]
+    assert [row["hooks"] for row in tomllib.loads(text)["hooks"]["Stop"]] == [
+        [{"command": "shared"}], [{"command": "mine"}],
+    ]
+
+
+@pytest.mark.parametrize("tool,folder", [("codex", "agents"), ("agy", "agy_skills")])
+def test_an_edited_skill_stays_when_the_repository_has_no_skills_left(machine, tool, folder):
+    machine.apply(tool)
+    skill = getattr(machine, folder) / "one/SKILL.md"
+    skill.write_text("mine\n", encoding="utf-8")
+    machine.share({"claude/skills/one/SKILL.md": None, "claude/agents/writer.md": None})
+    for _ in range(2):
+        machine.apply(tool)
+        assert skill.read_text(encoding="utf-8") == "mine\n"
+        assert not (skill.parents[1] / "writer").exists()
+
+
+@pytest.mark.parametrize("tool,folder", [("claude", "claude/skills"), ("codex", "agents"), ("agy", "agy_skills")])
+def test_a_dropped_skill_with_a_sign_in_file_stays_and_the_file_is_not_copied(machine, monkeypatch, tool, folder):
+    """The backup leaves these out too, so deleting one is final."""
+    machine.apply(tool)
+    name, _, inside = folder.partition("/")
+    secret = getattr(machine, name) / inside / "one/auth.json"
+    secret.write_text("{}", encoding="utf-8")
+    machine.share({"claude/skills/one/SKILL.md": None, "claude/skills/two/SKILL.md": SKILL.format("two", "v1")})
+    staged = []
+    real = keep_local.fold_all
+
+    def fold_all(stages, **kwargs):
+        real(stages, **kwargs)
+        staged.extend(path.name for stage in stages.values() for path in stage.rglob("*"))
+
+    monkeypatch.setattr(keep_local, "fold_all", fold_all)
+    for _ in range(2):
+        machine.apply(tool)
+        assert secret.is_file()
+    assert staged and "auth.json" not in staged
+
+
+def test_agy_keeps_links_inside_its_own_plugins(machine):
+    machine.share({"claude/plugins/shared/a.json": "{}"})
+    mine = machine.agy / "plugins/mine"
+    (mine / "1.2.0").mkdir(parents=True)
+    (mine / "1.2.0/a.json").write_text("{}", encoding="utf-8")
+    try:
+        (mine / "current").symlink_to("1.2.0", target_is_directory=True)
+        (mine / "b.json").symlink_to("1.2.0/a.json")
+    except OSError:
+        pytest.skip("this machine cannot create symlinks")
+    for _ in range(2):
+        machine.apply("agy")
+        assert (mine / "current").is_symlink() and (mine / "current/a.json").read_text(encoding="utf-8") == "{}"
+        assert (mine / "b.json").is_symlink() and (mine / "b.json").read_text(encoding="utf-8") == "{}"
 
 
 def test_agy_keeps_its_own_settings(machine):

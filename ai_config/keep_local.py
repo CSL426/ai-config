@@ -12,6 +12,7 @@ Something that was shared then, and is still as it was, was dropped and goes.
 
 import hashlib
 import json
+import os
 import re
 import tomllib
 from collections.abc import Callable
@@ -114,6 +115,10 @@ def _files(root: Path, *, vendor: bool = False) -> list[Path]:
     return found
 
 
+def _links(root: Path) -> list[Path]:
+    return sorted(path.relative_to(root) for path in root.rglob("*") if path.is_symlink()) if root.is_dir() else []
+
+
 def _copy(live: Path, stage: Path, relative: Path) -> None:
     import shutil
 
@@ -167,13 +172,12 @@ def _still_shared(tool: str, name: str, live: Path, base: _Base) -> bool:
 def _fold_managed_skills(tool: str, stage: Path, base: _Base) -> list[str]:
     """Codex and agy already keep skills acg never wrote; this is about the ones it did."""
     from .apply_consent import _skill_roots
-    from .skills import managed_skill_orphans
+    from .skills import _holds_credential_files, managed_skill_orphans
 
-    if not stage.is_dir():
-        return []
     root = _skill_roots(tool)[0]
     kept = []
-    for skill in sorted(path for path in stage.iterdir() if path.is_dir()):
+    # 資料庫一個技能都不剩時 stage 沒有這個資料夾,但 apply 照樣會清掉 acg 裝過的
+    for skill in sorted(path for path in stage.iterdir() if path.is_dir()) if stage.is_dir() else []:
         for path in _files(root / skill.name, vendor=True):
             name = f"{skill.name}/{path.as_posix()}"
             if (skill / path).exists() or _still_shared(tool, name, root / name, base):
@@ -183,8 +187,14 @@ def _fold_managed_skills(tool: str, stage: Path, base: _Base) -> list[str]:
     # 資料庫拿掉的技能,apply 會整個刪;這台改過、或分不出來的,整個留下
     for orphan in managed_skill_orphans(stage, root):
         paths = _files(root / orphan, vendor=True)
-        if all(_still_shared(tool, f"{orphan}/{path.as_posix()}", root / orphan / path, base) for path in paths):
+        # 登入檔不進 stage 也不進備份,刪了就救不回來:有的話整個技能都留
+        signed_in = _holds_credential_files(root / orphan)
+        untouched = all(
+            _still_shared(tool, f"{orphan}/{path.as_posix()}", root / orphan / path, base) for path in paths
+        )
+        if untouched and not signed_in:
             continue
+        (stage / orphan).mkdir(parents=True, exist_ok=True)
         for path in paths:
             _copy(root / orphan, stage / orphan, path)
         kept.append(orphan)
@@ -202,6 +212,14 @@ def _fold_plugins(live: Path, stage: Path, base: _Base) -> list[str]:
         if base.same(f"claude/plugins/{path.as_posix()}", live / path):
             continue
         _copy(live, stage, path)
+        if path.parts[0] not in kept:
+            kept.append(path.parts[0])
+    for path in _links(live) if stage.is_dir() else []:
+        if PLUGIN_REGENERABLE_DIRS.intersection(path.parts) or os.path.lexists(stage / path):
+            continue
+        # apply 只收指向 plugins/ 裡面的相對連結,指到外面的它自己會停下來
+        (stage / path).parent.mkdir(parents=True, exist_ok=True)
+        (stage / path).symlink_to((live / path).readlink(), target_is_directory=(live / path).is_dir())
         if path.parts[0] not in kept:
             kept.append(path.parts[0])
     return kept
@@ -396,11 +414,12 @@ def fold_codex(shared: str, live: str, base: str) -> tuple[str, list[str]]:
     lines = shared.rstrip("\n").splitlines()
     kept: list[str] = []
 
-    taken = {root for root, _ in _units(ours)}
-    dropped = [[table.lines() for table in unit] for _, unit in _units(before)]
+    taken = {root for root, unit in _units(ours) if not unit[0].array}
+    # 陣列的項目沒有名字,只能整筆比內容:共用版已有的不重複加,它刪掉的不留
+    known = [[table.lines() for table in unit] for _, unit in _units(ours) + _units(before)]
     for root, unit in _units(theirs):
         written = [table.lines() for table in unit]
-        if root in taken or written in dropped:
+        if root in taken or written in known:
             continue
         for part in written:
             lines += part
@@ -515,4 +534,7 @@ def fingerprint(tools: "list[str]") -> str:
         for path in [home / name for name in singles] + [root / name for root in roots for name in _files(root)]:
             if path.is_file():
                 digest.update(f"{path.as_posix()}\0".encode() + hashlib.sha256(path.read_bytes()).digest())
+        for root in roots:
+            for name in _links(root):
+                digest.update(f"{(root / name).as_posix()}\0{(root / name).readlink()}".encode())
     return digest.hexdigest()
