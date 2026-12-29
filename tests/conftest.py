@@ -41,6 +41,35 @@ def _real_data_tools() -> "tuple[Path, ...]":
 _GUARDED += _real_data_tools()
 
 
+# 2026-12-29:一個測試只換掉 paths 裡的路徑,漏了工具模組 import 進去的那份,
+# apply 就把真的 ~/.agents/skills 清到只剩兩個假技能。事後比對救不回檔案,所以動手前就擋
+_NEVER_WRITTEN = tuple(str(_REAL_HOME / name) for name in (
+    ".agents/skills", ".gemini/config/skills", ".codex/skills", ".claude/skills",
+    ".claude/agents", ".claude/commands", ".claude/rules",
+))
+_WRITES = {
+    "os.mkdir": 1, "os.remove": 1, "os.rmdir": 1, "os.rename": 2, "os.symlink": 2, "os.link": 2,
+    "shutil.rmtree": 1, "shutil.move": 2,
+}
+
+
+def _refuse_real_deployments(event: str, args: tuple) -> None:
+    if event == "open":
+        flags = args[2] if len(args) > 2 and isinstance(args[2], int) else 0
+        targets = args[:1] if flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT) else ()
+    else:
+        targets = args[:_WRITES.get(event, 0)]
+    for target in targets:
+        if not isinstance(target, (str, bytes, os.PathLike)):
+            continue
+        name = os.path.abspath(os.fsdecode(target))
+        if any(name == root or name.startswith(root + os.sep) for root in _NEVER_WRITTEN):
+            raise RuntimeError(f"測試要寫進這台真的設定:{name}({event})")
+
+
+sys.addaudithook(_refuse_real_deployments)
+
+
 def _tree_fingerprint(root: Path) -> str:
     digest = hashlib.sha256()
     for path in sorted(root.rglob("*")):

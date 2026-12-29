@@ -14,7 +14,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import apply_consent, herdr, paths, review
+from . import apply_consent, herdr, keep_local, paths, review
 from .categories import validate_category
 from .safety import is_reparse_point
 
@@ -182,6 +182,8 @@ def plan(tools: list[str], category: str, *, include_herdr: bool = False) -> App
                 sources.append(herdr_change.herdr.config)
         source_identity = review.fingerprint(sources)
         with staged_projections(tools, _TOOLS, _HEADERS, category=category) as stages:
+            if keep_local.is_soft():
+                keep_local.fold_all(stages, category=category)
             assert_tool_destinations_safe(tools, stages, category=category)
             preflight_windows_links(tools, category=category)
             prepare_instruction_blocks(stages, category=category)

@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Protocol
 
-from .. import applied_state, apply_consent, herdr, shared_hooks
+from .. import applied_state, apply_consent, herdr, keep_local, shared_hooks
 from ..backup import create_backup
 from ..categories import validate_category
 from ..claude_synced import record_left_out
@@ -39,11 +39,13 @@ _HEADERS = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity CLI"}
 
 def apply_tools(
     tools: list[str], *, category: str = "all", include_herdr: bool = False,
-    accept: "str | None" = None,
+    accept: "str | None" = None, mode: "str | None" = None,
 ) -> bool:
     """Deploy to these tools, after a yes for anything new that can run.
 
     ``accept`` is the code of a list shown earlier, for a run with no terminal.
+    ``mode`` is soft (keep what only this machine has) or hard (mirror the
+    repository); None uses this machine's own setting.
     """
     validate_category(category)
     if (not tools and not include_herdr) or any(tool not in ALL_TOOLS for tool in tools):
@@ -54,7 +56,11 @@ def apply_tools(
     try:
         if not tools and herdr.plan() is None:
             return True
+        soft = keep_local.is_soft(mode)
         with staged_projections(tools, _TOOLS, _HEADERS, category=category) as stages:
+            before = keep_local.fingerprint(tools) if soft else ""
+            if soft:
+                keep_local.fold_all(stages, category=category)
             assert_tool_destinations_safe(tools, stages, category=category)
             prepare_instruction_blocks(stages, category=category)
             preflight_windows_links(tools, category=category)
@@ -73,6 +79,8 @@ def apply_tools(
                 )
                 if apply_consent.code(current) != apply_consent.code(shown):
                     raise RuntimeError("清單在等你回答時變了,什麼都沒有改;請再跑一次")
+                if soft and keep_local.fingerprint(tools) != before:
+                    raise RuntimeError("這台的設定在等你回答時變了,什麼都沒有改;請再跑一次")
                 extra = (
                     [("herdr", herdr.CONFIG, herdr_change.herdr.config)]
                     if herdr_change and herdr_change.writes_config else []

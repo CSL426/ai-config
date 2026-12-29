@@ -1,6 +1,9 @@
 """File operations mirroring the bash helpers (cp -L, rsync -a/-aL semantics)."""
 
+import filecmp
+import os
 import shutil
+import stat
 from pathlib import Path
 
 from .console import log_warn
@@ -171,6 +174,11 @@ def mirror_dir(
             target.parent.mkdir(parents=True, exist_ok=True)
             if target.is_symlink():
                 target.unlink()
+            elif target.is_file() and not os.access(target, os.W_OK):
+                # git 的物件檔是唯讀的:內容一樣就不用動,不一樣才解開來寫
+                if filecmp.cmp(item, target, shallow=False):
+                    continue
+                target.chmod(target.stat().st_mode | stat.S_IWUSR)
             shutil.copy2(item, target)
 
     protected_directories: set[Path] = set()
