@@ -28,7 +28,7 @@ project, status, pull, push, and sync.
 |---|---|
 | `status [tool] [--category herdr]` | diff repo vs live config and show the first listed Codex model if different (read-only) |
 | `init [tool] [--category herdr]` | gather live config from home dirs INTO the repo |
-| `apply [tool] [--category settings|skills|herdr|all] [--accept <code>]` | deploy selected config OUT to home dirs (auto-backs up first); lists anything new that can run and waits for a yes |
+| `apply [tool] [--category settings|skills|herdr|all] [--soft|--hard] [--accept <code>]` | deploy selected config OUT to home dirs (auto-backs up first); lists anything new that can run and waits for a yes |
 | `project [tool] [--accept <code>]` | project live ~/.claude/ straight to Codex/agy; asks the way apply does |
 | `pull [tool]` | fast-forward the data repo, then show status |
 | `sync [tool]` | alias for pull |
@@ -144,6 +144,19 @@ the repository, so a skill deleted on another machine is deleted here too, and
 `apply` that includes Claude, or apply only `codex`/`agy`
 (`apply codex --category skills`); apply backs up first, so a skill removed by
 mistake can be restored from `~/.ai-config-backup/<timestamp>/claude/skills/`.
+
+That mirror is a hard apply, the default. `apply --soft` adds and updates the
+shared content but keeps what only this machine has: skills, agents, commands
+and rules, plugin switches and marketplaces, the user's own hooks, MCP servers
+and settings keys. `apply mode soft` makes it this machine's default, which
+`status` and the desktop app follow; `apply mode hard` goes back. Rules:
+- Both sides have it but differ: the shared version wins. Files this machine had
+  changed are listed, and the old ones are in the backup.
+- The repository dropped it: it goes here too if it is still as it was shared at
+  this machine's last apply. If this machine changed it since, it stays. On a
+  machine that never applied, everything extra counts as its own.
+- `push` does not know the difference: a push of `claude` from a soft machine
+  still gathers its own skills and settings for everyone.
 
 The old skills folders are different: Codex still reads `~/.codex/skills` next
 to `~/.agents/skills`, so a skill acg wrote there before the move loads twice.

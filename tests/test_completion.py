@@ -87,7 +87,7 @@ def test_bash_completion_all_tool_commands(
     if command in CATEGORY_COMMANDS:
         expected.append("--category")
     if command == "apply":
-        expected.append("--accept")
+        expected += ["--accept", "--soft", "--hard", "mode"]
     assert _bash_candidates([executable, command, ""]) == expected
 
 

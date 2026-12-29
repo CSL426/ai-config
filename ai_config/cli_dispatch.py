@@ -54,6 +54,25 @@ def _refresh_windows_schedules() -> None:
 _YES_FLAGS = ("--yes", "-y", "--force", "-f")
 
 
+def _apply_mode(args: list[str]) -> int:
+    """`apply mode [soft|hard]`: show or set how this machine applies."""
+    from . import config, keep_local
+
+    if len(args) > 1 or (args and args[0] not in keep_local.MODES):
+        log_error(f"Usage: {ENTRYPOINT} apply mode [soft|hard]")
+        return 1
+    try:
+        if args:
+            config.save_value(keep_local.SETTING, None if args[0] == "hard" else args[0])
+        current = keep_local.mode()
+    except config.ConfigError as exc:
+        log_error(str(exc))
+        return 1
+    meaning = "這台獨有的留著" if current == "soft" else "完全照共用版,多的會刪掉或停用"
+    log_info(f"這台套用的方式:{current}({meaning})")
+    return 0
+
+
 def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
     """Parse the arguments and run the command; usage() prints --help."""
     args = sys.argv[1:] if argv is None else argv
@@ -517,6 +536,17 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
             log_error(str(exc))
             return 1
 
+    apply_mode: str | None = None
+    if cmd == "apply":
+        if args[1:2] == ["mode"]:
+            return _apply_mode(args[2:])
+        flags = [token for token in args if token in ("--soft", "--hard")]
+        if len(flags) > 1:
+            log_error("--soft 和 --hard 只能給一個")
+            return 1
+        args = [token for token in args if token not in flags]
+        apply_mode = flags[0].removeprefix("--") if flags else None
+
     category = "all"
     if cmd in ("init", "apply", "status"):
         remaining = iter(args[1:])
@@ -586,6 +616,7 @@ def main(argv: "list[str] | None", usage: "Callable[[], None]") -> int:
         selected = [t for t in ALL_TOOLS if tool in ("all", t)]
         if not apply_tools(
             selected, category=category, include_herdr=tool == category == "all", accept=accept,
+            mode=apply_mode,
         ):
             return 1
         from .hooks import refresh_all

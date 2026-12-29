@@ -9,7 +9,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from .. import herdr
+from .. import herdr, keep_local
 from ..claude_plugin import report_plugin_status
 from ..console import (
     GREEN,
@@ -363,6 +363,8 @@ def status_tool(tool: str) -> None:
     try:
         module.stage_projection(stage_dir)
         log_header(f"Status: {tool}")
+        if keep_local.is_soft() and dir_has_files(stage_dir) and tool_home(tool).is_dir():
+            keep_local.report(tool, *keep_local.fold(tool, stage_dir))
         if tool == "codex":
             _codex_model_notices()
         if tool == "claude":

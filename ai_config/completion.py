@@ -101,7 +101,7 @@ def bash_completion() -> str:
                     COMPREPLY=( $(compgen -W 'herdr all' -- "$current") )
                 fi
             elif [[ "$command" == apply ]]; then
-                COMPREPLY=( $(compgen -W '{tools} --category --accept' -- "$current") )
+                COMPREPLY=( $(compgen -W '{tools} --category --accept --soft --hard mode' -- "$current") )
             else
                 COMPREPLY=( $(compgen -W '{tools} --category' -- "$current") )
             fi
@@ -233,7 +233,7 @@ def powershell_completion() -> str:
             }}
             else {{
                 $candidates = $tools + @('--category')
-                if ($command -eq 'apply') {{ $candidates += '--accept' }}
+                if ($command -eq 'apply') {{ $candidates += @('--accept', '--soft', '--hard', 'mode') }}
             }}
         }}
         elseif ($toolCommands -contains $command) {{

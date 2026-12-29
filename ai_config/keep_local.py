@@ -1,0 +1,374 @@
+"""Soft apply: what only this machine has is folded into the stage before it is deployed.
+
+Apply mirrors: a skill, agent, plugin switch or hook the repository does not
+have is removed. Soft apply adds those to the staged copy first, so the same
+code deploys them back unchanged and the preview, the consent list and
+status all see one result. Shared content still wins where both have it.
+
+"Only this machine has it" is not "the repository lacks it": the repository
+may have dropped it since. The commit this machine last applied decides.
+Something that was shared then, and is still as it was, was dropped and goes.
+"""
+
+import hashlib
+import json
+import re
+import tomllib
+from collections.abc import Callable
+from pathlib import Path
+
+from . import applied_state, memory_paths
+from .categories import includes
+from .config import ConfigError, load_config
+from .console import log_info, log_warn
+from .fsops import is_excluded
+from .paths import CLAUDE_MANAGED_DIRS, CLAUDE_VENDOR_SKILL_DIRS, tool_home
+
+MODES = ("hard", "soft")
+SETTING = "apply_mode"
+# 這幾塊是「名稱 → 值」的清單,一項一項併;其他鍵兩邊都有時整塊以共用版為準
+_KEYED = ("enabledPlugins", "extraKnownMarketplaces", "skillOverrides", "mcpServers")
+_LABELS = {
+    "skills": "技能", "agents": "代理", "commands": "指令", "rules": "規則",
+    "enabledPlugins": "外掛開關", "extraKnownMarketplaces": "外掛來源",
+    "skillOverrides": "技能開關", "mcpServers": "MCP", "hooks": "hook",
+}
+_SHOWN = 6
+
+Kept = dict[str, list[str]]
+
+
+def mode() -> str:
+    """How this machine applies when the command does not say."""
+    value = load_config().get(SETTING, "hard")
+    if value not in MODES:
+        raise ConfigError(f"{SETTING} 只能是 {' 或 '.join(MODES)},現在是 {value!r}")
+    return value
+
+
+def is_soft(chosen: "str | None" = None) -> bool:
+    return (chosen or mode()) == "soft"
+
+
+# ─── what was shared when this machine last applied ───────────
+
+class _Base:
+    """The repository as this machine last applied it; empty when it never did."""
+
+    def __init__(self, tool: str) -> None:
+        recorded = applied_state.recorded_commits() if tool == "claude" else applied_state.projected_commits()
+        self.commit = recorded.get(tool, "")
+        listing = applied_state._git(
+            "ls-tree", "-r", "-z", self.commit, "--", "claude/", f"{tool}/",
+        ) if self.commit else ""
+        if self.commit and listing is None:
+            log_warn("上次套用的版本已經不在資料庫的歷史裡,分不出哪些是共用版刪掉的:這次多的都先留著")
+        self.blobs: dict[str, str] = {}
+        for entry in (listing or "").split("\0"):
+            meta, _, path = entry.partition("\t")
+            if path:
+                self.blobs[path] = meta.split()[2]
+
+    def text(self, *paths: str) -> str:
+        """The first of these files that existed then."""
+        found = next((path for path in paths if path in self.blobs), None)
+        return (applied_state._git("show", f"{self.commit}:{found}") or "") if found else ""
+
+    def same(self, path: str, live: Path) -> bool:
+        """Whether the live file is still what was shared under that path."""
+        blob = self.blobs.get(path)
+        if not blob:
+            return False
+        content = live.read_bytes()
+        algorithm = "sha1" if len(blob) == 40 else "sha256"
+        # Windows 的 checkout 可能是 CRLF,部署出去的檔也跟著是
+        return any(
+            hashlib.new(algorithm, b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest() == blob
+            for data in (content, content.replace(b"\r\n", b"\n"))
+        )
+
+
+# ─── files ────────────────────────────────────────────────────
+
+def _files(root: Path, *, vendor: bool = False) -> list[Path]:
+    if not root.is_dir():
+        return []
+    found = []
+    for path in sorted(root.rglob("*")):
+        relative = path.relative_to(root)
+        if path.is_symlink() or not path.is_file() or any(is_excluded(part) for part in relative.parts):
+            continue
+        if "__pycache__" in relative.parts or (not vendor and CLAUDE_VENDOR_SKILL_DIRS.intersection(relative.parts)):
+            continue
+        found.append(relative)
+    return found
+
+
+def _copy(live: Path, stage: Path, relative: Path) -> None:
+    import shutil
+
+    (stage / relative).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(live / relative, stage / relative)
+
+
+def _fold_claude_dir(name: str, live: Path, stage: Path, base: _Base, account: "set[str]") -> list[str]:
+    """Keep the live-only files; a whole skill stays or goes as one."""
+    extra = [path for path in _files(live) if not (stage / path).exists()]
+    groups: dict[str, list[Path]] = {}
+    for path in extra:
+        top, *inside = path.parts
+        whole = name == "skills" and inside and not (stage / top).exists()
+        groups.setdefault(top if whole else path.as_posix(), []).append(path)
+    kept = []
+    for label, paths in groups.items():
+        # claude.ai 帳號已經同步的技能,apply 故意不留本機那份
+        if label in account or all(base.same(f"claude/{name}/{path.as_posix()}", live / path) for path in paths):
+            continue
+        for path in paths:
+            _copy(live, stage, path)
+        kept.append(label)
+    return kept
+
+
+def _fold_managed_skills(tool: str, stage: Path, base: _Base) -> list[str]:
+    """Codex and agy keep unmanaged skills already; keep files added inside a shared one too."""
+    from .apply_consent import _live_path
+    from .pending_config import _skill_sources
+
+    kept = []
+    for skill in sorted(path for path in stage.iterdir() if path.is_dir()) if stage.is_dir() else []:
+        live = _live_path(tool, Path("skills", skill.name, "SKILL.md")).parent
+        for path in _files(live, vendor=True):
+            if (skill / path).exists():
+                continue
+            name = f"{skill.name}/{path.as_posix()}"
+            if any(base.same(f"{source}{name}", live / path) for source in _skill_sources(tool)):
+                continue
+            _copy(live, skill, path)
+            kept.append(name)
+    return kept
+
+
+def _replaced(live: Path, stage: Path, base: _Base) -> list[str]:
+    """Shared files this machine had changed itself; the shared version replaces them."""
+    def own(path: Path) -> bytes:
+        return _without_block(path.read_bytes().replace(b"\r\n", b"\n"))
+
+    names = [Path(name) for name in ("CLAUDE.md", "keybindings.json", "statusline.sh")]
+    names += [Path(name) / path for name in CLAUDE_MANAGED_DIRS for path in _files(stage / name)]
+    changed = []
+    for name in names:
+        if not (live / name).is_file() or not (stage / name).is_file():
+            continue
+        if own(live / name) == own(stage / name) or base.same(f"claude/{name.as_posix()}", live / name):
+            continue
+        # CLAUDE.md 裡 acg 自己維護的區塊不算使用者改的
+        if name.name == "CLAUDE.md" and own(live / name) == _without_block(base.text("claude/CLAUDE.md").encode()):
+            continue
+        changed.append(name.as_posix())
+    return changed
+
+
+def _without_block(text: bytes) -> bytes:
+    begin, end = (mark.encode() for mark in (memory_paths.BLOCK_BEGIN, memory_paths.BLOCK_END))
+    if begin in text and end in text:
+        text = text[:text.index(begin)] + text[text.index(end) + len(end):]
+    return text.strip()
+
+
+# ─── JSON settings ────────────────────────────────────────────
+
+def _parse(text: str, view: "Callable[[str], dict[str, object]]") -> dict:
+    return view(text) if text.strip() else {}
+
+
+def _hook_entries(document: dict) -> list[tuple[str, dict, dict]]:
+    events = document.get("hooks")
+    return [
+        (event, row, entry)
+        for event, rows in (events.items() if isinstance(events, dict) else [])
+        for row in (rows if isinstance(rows, list) else [])
+        if isinstance(row, dict) and isinstance(row.get("hooks"), list)
+        for entry in row["hooks"] if isinstance(entry, dict)
+    ]
+
+
+def fold_document(shared: dict, live: dict, base: dict) -> tuple[dict, Kept]:
+    """The shared document plus what only ``live`` has and ``base`` did not share."""
+    result = json.loads(json.dumps(shared))
+    kept: Kept = {}
+    for key, value in live.items():
+        if key == "hooks":
+            continue
+        if key not in shared and key not in _KEYED:
+            if key not in base or base[key] != value:
+                result[key] = value
+                kept.setdefault("設定", []).append(key)
+            continue
+        ours, before = shared.get(key, {}), base.get(key, {})
+        if key not in _KEYED or not isinstance(value, dict) or not isinstance(ours, dict):
+            continue
+        for name, item in value.items():
+            if name in ours or (isinstance(before, dict) and name in before and before[name] == item):
+                continue
+            result.setdefault(key, {})[name] = item
+            kept.setdefault(_LABELS[key], []).append(name)
+
+    def identity(event: str, row: dict, entry: dict) -> str:
+        return json.dumps([event, {k: v for k, v in row.items() if k != "hooks"}, entry], sort_keys=True)
+
+    known = {identity(*item) for document in (shared, base) for item in _hook_entries(document)}
+    for event, row, entry in _hook_entries(live):
+        if identity(event, row, entry) in known:
+            continue
+        result.setdefault("hooks", {}).setdefault(event, []).append({**row, "hooks": [entry]})
+        kept.setdefault("hook", []).append(event)
+    return result, kept
+
+
+def _fold_json(stage: Path, live: Path, before: str, view: "Callable[[str], dict[str, object]]") -> Kept:
+    if not stage.is_file() or not live.is_file():
+        return {}
+    shared = view(stage.read_text(encoding="utf-8-sig"))
+    result, kept = fold_document(shared, view(live.read_text(encoding="utf-8-sig")), _parse(before, view))
+    if kept:
+        stage.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return kept
+
+
+def _plain(text: str) -> dict[str, object]:
+    value = json.loads(text.lstrip("\ufeff"))
+    if not isinstance(value, dict):
+        raise TypeError("設定檔的最外層必須是物件")
+    return value
+
+
+# ─── Codex config.toml ────────────────────────────────────────
+
+_HEADER = re.compile(r"^\s*\[")
+_KEY = re.compile(r"""^\s*((?:[A-Za-z0-9_-]+|"[^"]*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_-]+|"[^"]*"|'[^']*'))*)\s*=""")
+
+
+def _tables(text: str) -> list[tuple[str, dict[str, str]]]:
+    """Each table's header line with its statements as written, multi-line values whole."""
+    tables: list[tuple[str, dict[str, str]]] = [("", {})]
+    pending: list[str] = []
+    for line in text.splitlines():
+        if not pending:
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            if _HEADER.match(line):
+                tables.append((line.split("#", 1)[0].strip(), {}))
+                continue
+        pending.append(line)
+        statement = "\n".join(pending)
+        try:
+            tomllib.loads(statement)
+        except tomllib.TOMLDecodeError:
+            continue
+        key = _KEY.match(statement)
+        if key:
+            tables[-1][1][key.group(1)] = statement
+        pending = []
+    if pending:
+        raise ValueError(f"Codex 的 config.toml 有讀不懂的地方:{pending[0]}")
+    return tables
+
+
+def fold_codex(shared: str, live: str, base: str) -> tuple[str, list[str]]:
+    """The shared config.toml plus the tables and keys only ``live`` has."""
+    from .tools import codex
+
+    declared = codex.declared_marketplaces(shared)
+    ours, before = dict(_tables(shared)), dict(_tables(base))
+    lines = shared.rstrip("\n").splitlines()
+    top: list[str] = []
+    kept = []
+    for header, statements in _tables(codex.filter_codex_config(live, declared=declared)):
+        if header.startswith("[["):
+            # 陣列表格沒有名字可以逐項對,共用版有這個陣列就整個以它為準
+            if header in ours or before.get(header) == statements:
+                continue
+            lines += ["", header, *statements.values()]
+            kept.append(header)
+            continue
+        extra = {
+            key: text for key, text in statements.items()
+            if key not in ours.get(header, {}) and before.get(header, {}).get(key) != text
+        }
+        if not extra:
+            continue
+        kept += [f"{header} {key}".strip() for key in extra]
+        if not header:
+            top = list(extra.values())
+        elif header in ours:
+            at = next(i for i, line in enumerate(lines) if line.split("#", 1)[0].strip() == header)
+            lines[at + 1:at + 1] = extra.values()
+        else:
+            lines += ["", header, *extra.values()]
+    result = "\n".join([*top, *lines]) + "\n"
+    tomllib.loads(result)  # 併出來的檔 Codex 讀不懂,寧可整個停下,也不要寫出去
+    return result, kept
+
+
+# ─── entry points ─────────────────────────────────────────────
+
+def fold(tool: str, stage: Path, *, category: str = "all") -> tuple[Kept, list[str]]:
+    """Add this machine's own items to the stage: (what was kept, shared files that replace local edits)."""
+    live, base = tool_home(tool), _Base(tool)
+    kept: Kept = {}
+    replaced: list[str] = []
+
+    def add(found: Kept) -> None:
+        for label, names in found.items():
+            if names:
+                kept.setdefault(label, []).extend(names)
+
+    if tool == "claude":
+        from .tools import claude
+
+        account = set(claude.skills_left_out(stage)) if includes(category, "skills") else set()
+        replaced = _replaced(live, stage, base)
+        for name in CLAUDE_MANAGED_DIRS:
+            # 共用版整個資料夾都沒有時,apply 本來就不碰
+            if (stage / name).is_dir():
+                add({_LABELS[name]: _fold_claude_dir(name, live / name, stage / name, base, account)})
+        add(_fold_json(stage / "settings.json", live / "settings.json",
+                       base.text("claude/settings.json"), claude.shared_claude_settings))
+        add(_fold_json(stage / "mcp.json", live / "mcp.json", base.text("claude/mcp.json"), _plain))
+        return kept, replaced
+
+    add({_LABELS["skills"]: _fold_managed_skills(tool, stage / "skills", base)})
+    if tool == "agy":
+        from .tools import agy
+
+        add(_fold_json(stage / "settings.json", live / "settings.json",
+                       base.text("agy/settings.json"), agy.shared_agy_settings))
+        add(_fold_json(stage / "mcp_config.json", live / "mcp_config.json",
+                       base.text("agy/mcp_config.json", "claude/mcp.json"), _plain))
+    elif (stage / "config.toml").is_file() and (live / "config.toml").is_file():
+        text, names = fold_codex(
+            (stage / "config.toml").read_text(encoding="utf-8"),
+            (live / "config.toml").read_text(encoding="utf-8"), base.text("codex/config.toml"),
+        )
+        if names:
+            (stage / "config.toml").write_text(text, encoding="utf-8", newline="\n")
+        add({"設定": names})
+    return kept, replaced
+
+
+def _listed(names: list[str]) -> str:
+    shown = "、".join(names[:_SHOWN])
+    return shown + (f" 等 {len(names)} 個" if len(names) > _SHOWN else "")
+
+
+def report(tool: str, kept: Kept, replaced: list[str]) -> None:
+    for label, names in kept.items():
+        log_info(f"{tool} 這台保留的{label}:{_listed(names)}")
+    if replaced:
+        log_info(f"{tool} 這台改過、會換成共用版的檔(舊的在備份裡):{_listed(replaced)}")
+
+
+def fold_all(stages: "dict[str, Path]", *, category: str = "all") -> None:
+    for tool, stage in stages.items():
+        report(tool, *fold(tool, stage, category=category))
