@@ -529,7 +529,8 @@ def test_an_idle_stray_is_reported_first_and_closed_much_later(scene: Scene, str
 
 def test_a_helper_recorded_by_an_older_acg_is_taken_in(scene: Scene, stray: pane_fake.Pane) -> None:
     path = helpers._state_path(STRAY)
-    path.write_text(json.dumps({"terminal_id": "term_5", "name": "根本神人", "agent_name": "helper-1"}), encoding="utf-8")
+    old = {"terminal_id": "term_5", "name": "根本神人", "agent_name": "helper-1"}
+    path.write_text(json.dumps(old), encoding="utf-8")
     watch.adopt()
     record = watch._load(path)
     assert watch._one_shot(record) and record["adopted"] and record["agent_name"] == "helper-1"

@@ -233,7 +233,10 @@ def adopt() -> None:
         if pane.get("tab_id") != lead.get("tab_id") or kind not in ("codex", "agy"):
             continue
         path, owner = helpers._owner(pane)
-        if owner.get("keep") is True or _one_shot(owner) and not (owner.get("adopted") and _lead(owner) is None):
+        if owner.get("keep") is True:
+            continue
+        # 原本那個 Claude 已經不在,就沒有人收得到通知:換現在這個接手
+        if _one_shot(owner) and not (owner.get("adopted") and _lead(owner) is None):
             continue
         name = helpers._field(pane, "pane_id")
         label = str(pane.get("label") or "").strip()
