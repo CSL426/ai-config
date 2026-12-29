@@ -595,7 +595,7 @@ def send(pane: str, text: str) -> str:
     return f"已送給 {shown}"
 
 
-def close(pane: str, *, unless: "Callable[[], str] | None" = None) -> str:
+def close(pane: str, *, unless: "Callable[[], str] | None" = None, only_if_reopens: bool = False) -> str:
     """Close a helper pane acg made; `unless` is asked last, under the lock, for a reason not to."""
     from . import helper_watch
 
@@ -623,6 +623,8 @@ def close(pane: str, *, unless: "Callable[[], str] | None" = None) -> str:
         closing = helper_watch.describe(current, owner, pid, target)
         if current.get("terminal_id") != _pane(pane).get("terminal_id"):
             raise HelperError(f"窗格 {pane} 的終端已更換")
+        if only_if_reopens and not closing.get("session"):
+            return f"沒有關閉 {pane}：認不出裡面的對話，關了接不回來"
         if unless is not None and (reason := unless()):
             return f"沒有關閉 {pane}：{reason}"
         _result("pane", "close", pane)

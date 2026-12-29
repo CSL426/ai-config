@@ -85,10 +85,15 @@ def _one_shot(record: dict) -> bool:
     )
 
 
+def _adopted(record: dict) -> bool:
+    """A pane acg took in. `keep` is None, not False: a watcher from before 1.0.206 would close it in ten minutes."""
+    return record.get("adopted") is True and _one_shot({**record, "keep": record.get("keep") is not None})
+
+
 def _watched(socket: str) -> dict[Path, dict]:
     return {
         path: record for path in (helpers.state_dir() / "agent-helpers").glob("*.json")
-        if _one_shot(record := _load(path)) and record["socket"] == socket
+        if (_one_shot(record := _load(path)) or _adopted(record)) and record["socket"] == socket
     }
 
 
@@ -134,7 +139,7 @@ def _reporting(sender: str, target: str) -> "tuple[Path, dict, bool]":
     if not sender or not target:
         return Path(), {}, False
     path, record = _helper(sender)
-    if not record or record.get("adopted") or record["lead"] != target:
+    if not record or record["lead"] != target:
         return path, {}, False
     thread = pane_agents.codex_env_session()
     if not thread:
@@ -226,7 +231,8 @@ def adopt() -> None:
     caller = os.environ.get("HERDR_PANE_ID", "").strip()
     panes = helpers._panes() if caller else []
     lead = next((pane for pane in panes if pane.get("pane_id") == caller and pane.get("agent") == "claude"), None)
-    if lead is None:
+    # 小弟自己也是 Claude 時不收:它一回報就會關,之後沒有人收得到通知
+    if lead is None or helpers._owner(lead)[1]:
         return
     for pane in panes:
         kind = pane.get("agent")
@@ -235,8 +241,8 @@ def adopt() -> None:
         path, owner = helpers._owner(pane)
         if owner.get("keep") is True:
             continue
-        # 原本那個 Claude 已經不在,就沒有人收得到通知:換現在這個接手
-        if _one_shot(owner) and not (owner.get("adopted") and _lead(owner) is None):
+        # 收進來過的,原本那個 Claude 已經不在就沒有人收得到通知:換現在這個接手
+        if _one_shot(owner) or (_adopted(owner) and _lead(owner) is not None):
             continue
         name = helpers._field(pane, "pane_id")
         label = str(pane.get("label") or "").strip()
@@ -247,10 +253,19 @@ def adopt() -> None:
             helpers._result("pane", "rename", name, label)
             pane["label"] = label
         title = label.replace("（", "：").replace("）", "")
+        terminal = helpers._field(pane, "terminal_id")
         record = new_record(name, lead, kind, Path(str(pane.get("cwd") or "")), title, keep=False)
-        record.update(terminal_id=helpers._field(pane, "terminal_id"), name=label.partition("（")[0], adopted=True)
+        record.update(terminal_id=terminal, name=label.partition("（")[0], adopted=True, keep=None)
         if owner.get("agent_name"):
             record["agent_name"] = owner["agent_name"]
+        elif not helpers._pane_agent_name(pane):
+            # herdr 重開後 terminal_id 會換,要靠這個名稱才認得回來,不然 keep 會失效
+            record["agent_name"] = helpers._managed_agent_name(terminal)
+            helpers._result("agent", "rename", name, record["agent_name"])
+        if _adopted(owner):
+            record["changes"] = owner.get("changes", record["changes"])
+        # 新接手的 Claude 還沒被通知過
+        forget(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         _write_text_atomic(path, json.dumps(record) + "\n")
 
@@ -356,15 +371,19 @@ def _look(path: Path, record: dict, current: dict, mine: dict) -> None:
     if status == "working":
         return
     quiet = now - mine.setdefault("quiet", now)
+    if record.get("adopted"):
+        if status == "gone":
+            if quiet >= ASK_AFTER:
+                forget(path)   # 之後在這格再開 agent,下次還收得進來
+        else:
+            _look_adopted(path, record, status, seq, mine)
+        return
     if status == "gone":
         # 只剩 shell,不佔多少記憶體,使用者可能正在裡面做別的事:不關,也不用再看
         if quiet >= ASK_AFTER:
             if not done:
                 _tell(path, record, "gone", asked, "裡面的 agent 已經結束,沒有回報")
             _set_keep(path)
-        return
-    if record.get("adopted"):
-        _look_adopted(path, record, status, seq, quiet)
         return
     if status == "blocked":
         if quiet >= BLOCKED_AFTER:
@@ -384,21 +403,23 @@ def _look(path: Path, record: dict, current: dict, mine: dict) -> None:
     helpers.close(pane, unless=lambda: _changed_since(path, record, reported) or _worth_keeping(pane, record))
 
 
-def _look_adopted(path: Path, record: dict, status: str, seq: "int | None", quiet: float) -> None:
-    """Point out an idle pane acg did not open; close it only long after its lead was told."""
-    pane = record["pane"]
+def _look_adopted(path: Path, record: dict, status: str, seq: "int | None", mine: dict) -> None:
+    """Point out an idle pane acg did not open; close it only a long idle stretch after its lead was told."""
+    pane, now = record["pane"], time.monotonic()
     # 沒有流水號就分不出後來有沒有人用過;停在問題畫面的也不關
-    if seq is None or status not in pane_driver.STOPPED or quiet < IDLE_TELL_AFTER:
+    if seq is None or status not in pane_driver.STOPPED or now - mine["quiet"] < IDLE_TELL_AFTER:
         return
     told = _stamp(path, "told-idle")
     if not told["order"] or told.get("task") != seq:
         _tell(
             path, record, "idle", seq,
-            f"閒置超過 {int(IDLE_TELL_AFTER // 3600)} 小時了。用不到就關掉;"
-            f"還要用請執行 acg agents keep {pane},否則再閒置 {int(IDLE_CLOSE_AFTER // 3600)} 小時會自動關閉",
+            f"閒置超過 {int(IDLE_TELL_AFTER // 3600)} 小時了。用不到就關掉;還要用請執行 acg agents keep {pane}。"
+            f"都沒做的話,再閒置 {int(IDLE_CLOSE_AFTER // 3600)} 小時、對話又接得回來的會自動關閉",
         )
+        mine["told"] = now
         return
-    if quiet < IDLE_TELL_AFTER + IDLE_CLOSE_AFTER:
+    # 從通知送到的那一刻起算,不是從開始閒置:通知可能晚了一整夜才送得出去。重新啟動後不知道何時送的,重新起算
+    if now - mine.setdefault("told", now) < IDLE_CLOSE_AFTER:
         return
 
     def reason() -> str:
@@ -408,10 +429,11 @@ def _look_adopted(path: Path, record: dict, status: str, seq: "int | None", quie
             return "剛剛又有人用了"
         return _worth_keeping(pane, record)
 
-    if why := reason():
-        _tell(path, record, "kept", seq, f"一直閒置,但{why},所以沒有自動關閉")
-        return
-    helpers.close(pane, unless=reason)
+    why = reason() or helpers.close(pane, unless=reason, only_if_reopens=True)
+    if any(row.get("pane_id") == pane for row in helpers._panes()):
+        _tell(path, record, "kept", seq, f"一直閒置,但沒有自動關閉({why})")
+        # 草稿剛清掉、剛提交完不能馬上關:重新等一段
+        mine["told"] = now
 
 
 def _settle(path: Path, reported: dict, status: str, seq: "int | None") -> str:

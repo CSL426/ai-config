@@ -693,6 +693,10 @@ def resolve(target: str, peers: "list | None" = None) -> Peer:
         exact = [p for p in peers if p.id.startswith(target)]
     if not exact and target.isdigit():
         exact = [p for p in peers if p.pid and str(p.pid) == target]
+    if not exact and any(p.via == "herdr" for p in peers):
+        # acg msg list 顯示的是窗格名稱,照著打要送得到
+        labels = pane_labels()
+        exact = [p for p in peers if p.via == "herdr" and target in {labels.get(p.id), labels.get(p.pane)} - {"", None}]
     if len(exact) == 1:
         return exact[0]
     if not exact:

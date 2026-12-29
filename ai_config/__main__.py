@@ -169,7 +169,7 @@ def usage() -> None:
     print("                  closed 10 idle minutes after it reports unless --keep; the lead is")
     print("                  told when it stops without reporting or holds unsaved work;")
     print("                  idle Codex/agy panes opened by hand beside a Claude session are")
-    print("                  named, reported after 1 hour and closed 8 idle hours later")
+    print("                  named, reported after 1 hour and closed 8 idle hours after that")
     print("  agents keep <pane> | reopen [<id>]")
     print("                  never close this helper by itself; list closed helpers or resume one")
     print("  agents send <pane> <text> | close <pane> | switch-account <pane> [--account <name>]")

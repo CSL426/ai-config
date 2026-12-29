@@ -185,6 +185,12 @@ def test_a_helper_is_listed_by_its_pane_name(
     assert "(未命名)" in other
 
 
+def test_the_listed_pane_name_can_be_sent_to(monkeypatch: pytest.MonkeyPatch) -> None:
+    peers = [messaging.Peer("codex", pane, "helper-1", "herdr", "", "idle", via="herdr") for pane in ("w1:p2", "w1:p3")]
+    monkeypatch.setattr(messaging, "pane_labels", lambda: {"w1:p2": "我的刀盾（Codex 審查）", "w1:p3": ""})
+    assert messaging.resolve("我的刀盾（Codex 審查）", peers).id == "w1:p2"
+
+
 def test_no_hint_when_every_antigravity_can_receive(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
 ) -> None:
