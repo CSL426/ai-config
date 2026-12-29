@@ -185,6 +185,20 @@ def test_a_helper_is_listed_by_its_pane_name(
     assert "(未命名)" in other
 
 
+def test_a_merged_codex_goes_by_its_pane_name_too(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+) -> None:
+    from ai_config.commands import msg
+
+    codex = messaging.Peer("codex", "01a27297-c45f", "", "set", "", "idle", pane="w1:p2")
+    monkeypatch.setattr(messaging, "list_peers", lambda: [codex])
+    monkeypatch.setattr(messaging, "pane_labels", lambda: {"w1:p2": "我的刀盾（Codex 審查）"})
+    assert msg.run_msg(["list"]) == 0
+    assert "我的刀盾（Codex 審查）" in capsys.readouterr().out
+    found = messaging.resolve("我的刀盾（Codex 審查）", [codex])
+    assert messaging._through_pane(found, "我的刀盾（Codex 審查）", 0)
+
+
 def test_the_listed_pane_name_can_be_sent_to(monkeypatch: pytest.MonkeyPatch) -> None:
     peers = [messaging.Peer("codex", pane, "helper-1", "herdr", "", "idle", via="herdr") for pane in ("w1:p2", "w1:p3")]
     monkeypatch.setattr(messaging, "pane_labels", lambda: {"w1:p2": "我的刀盾（Codex 審查）", "w1:p3": ""})

@@ -667,6 +667,37 @@ def test_keep_survives_a_herdr_restart(scene: Scene, stray: pane_fake.Pane) -> N
     assert watch._load(helpers._state_path(STRAY))["keep"] is True
 
 
+@pytest.mark.parametrize("renamed_later", [False, True])
+def test_keep_survives_a_herdr_restart_for_a_pane_the_user_named(
+    scene: Scene, stray: pane_fake.Pane, renamed_later: bool,
+) -> None:
+    stray.name = "" if renamed_later else "proj-main"
+    watch.adopt()
+    watch.keep(STRAY)
+    stray.name = "proj-main"
+    watch.adopt()
+    stray.terminal = "term_new"
+    watch.adopt()
+    assert watch._load(helpers._state_path(STRAY))["keep"] is True
+
+
+def test_keep_before_the_pane_was_taken_in(scene: Scene, stray: pane_fake.Pane) -> None:
+    watch.keep(STRAY)
+    watch.adopt()
+    scene.wait(watch.IDLE_TELL_AFTER + watch.IDLE_CLOSE_AFTER + 600)
+    assert STRAY in scene.fake.panes and scene.told == []
+
+
+def test_the_folder_the_agent_works_in_counts(
+    scene: Scene, stray: pane_fake.Pane, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    panes = helpers._panes
+    monkeypatch.setattr(helpers, "_panes", lambda: [
+        {**pane, "cwd": "/home"} if pane["pane_id"] == STRAY else pane for pane in panes()])
+    watch.adopt()
+    assert watch._load(helpers._state_path(STRAY))["cwd"] == str(scene.cwd)
+
+
 def test_a_recruited_claude_does_not_become_the_lead(scene: Scene, stray: pane_fake.Pane) -> None:
     helpers._state_path(LEAD).write_text(json.dumps({"terminal_id": scene.lead.terminal}), encoding="utf-8")
     watch.adopt()

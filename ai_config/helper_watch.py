@@ -221,6 +221,15 @@ def _lock_name(socket: str) -> str:
     return f".ai-config-helpers-{hashlib.sha256(socket.encode()).hexdigest()[:12]}.lock"
 
 
+def _agent_name(pane: dict) -> str:
+    """The pane's herdr agent name, given one if it has none: herdr restarts change terminal_id but keep this."""
+    name = helpers._pane_agent_name(pane)
+    if not name:
+        name = helpers._managed_agent_name(helpers._field(pane, "terminal_id"))
+        helpers._result("agent", "rename", helpers._field(pane, "pane_id"), name)
+    return name
+
+
 def adopt() -> None:
     """Take in the Codex and Antigravity panes in this Claude session's tab that nobody looks after.
 
@@ -239,29 +248,30 @@ def adopt() -> None:
         if pane.get("tab_id") != lead.get("tab_id") or kind not in ("codex", "agy"):
             continue
         path, owner = helpers._owner(pane)
+        if owner.get("adopted") and (current := helpers._pane_agent_name(pane)) not in ("", owner.get("agent_name")):
+            # 收進來之後才改名的:記新的,herdr 重開才認得回來
+            owner = {**owner, "agent_name": current}
+            _write_text_atomic(path, json.dumps(owner) + "\n")
         if owner.get("keep") is True:
             continue
         # 收進來過的,原本那個 Claude 已經不在就沒有人收得到通知:換現在這個接手
         if _one_shot(owner) or (_adopted(owner) and _lead(owner) is not None):
             continue
         name = helpers._field(pane, "pane_id")
+        # agent 可能不在窗格當初打開的目錄:沒提交的修改和接回都要看它實際在的那個
+        cwd = Path(pane_agents.pane_cwd(pane))
         label = str(pane.get("label") or "").strip()
         if not label:
             # 沒名字的窗格,老大和使用者都看不出是誰、在做什麼
-            folder = Path(str(pane.get("cwd") or "")).name
-            label = helpers._label(helpers._helper_name(panes), kind, helpers._task_title(folder))
+            label = helpers._label(helpers._helper_name(panes), kind, helpers._task_title(cwd.name))
             helpers._result("pane", "rename", name, label)
             pane["label"] = label
         title = label.replace("（", "：").replace("）", "")
-        terminal = helpers._field(pane, "terminal_id")
-        record = new_record(name, lead, kind, Path(str(pane.get("cwd") or "")), title, keep=False)
-        record.update(terminal_id=terminal, name=label.partition("（")[0], adopted=True, keep=None)
-        if owner.get("agent_name"):
-            record["agent_name"] = owner["agent_name"]
-        elif not helpers._pane_agent_name(pane):
-            # herdr 重開後 terminal_id 會換,要靠這個名稱才認得回來,不然 keep 會失效
-            record["agent_name"] = helpers._managed_agent_name(terminal)
-            helpers._result("agent", "rename", name, record["agent_name"])
+        record = new_record(name, lead, kind, cwd, title, keep=False)
+        record.update(
+            terminal_id=helpers._field(pane, "terminal_id"), name=label.partition("（")[0],
+            agent_name=owner.get("agent_name") or _agent_name(pane), adopted=True, keep=None,
+        )
         if _adopted(owner):
             record["changes"] = owner.get("changes", record["changes"])
         # 新接手的 Claude 還沒被通知過
@@ -576,10 +586,19 @@ def keep(pane: str) -> str:
     """Never close this helper on its own."""
     # 跟自動關閉搶同一把鎖:說了會留著就一定留著
     with pane_driver.pane_lock(pane):
-        path, owner = helpers._owner(helpers._pane(pane))
-        if not owner:
-            raise helpers.HelperError(f"窗格 {pane} 不在 acg 看管的名單裡,本來就不會自動關閉")
-        _set_keep(path)
+        current = helpers._pane(pane)
+        path, owner = helpers._owner(current)
+        if owner:
+            _set_keep(path)
+        elif current.get("agent") in ("codex", "agy"):
+            # 還沒收進來的先記下要留,之後才不會被收走
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _write_text_atomic(path, json.dumps({
+                "terminal_id": helpers._field(current, "terminal_id"), "agent_name": _agent_name(current),
+                "adopted": True, "keep": True,
+            }) + "\n")
+        else:
+            raise helpers.HelperError(f"窗格 {pane} 裡不是 Codex 或 Antigravity 小弟,本來就不會自動關閉")
     return f"{pane} 會留著,做完不會自動關閉;要關用 acg agents close {pane}"
 
 

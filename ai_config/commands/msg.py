@@ -30,11 +30,11 @@ def _list(remote: bool = False) -> int:
         log_info("Codex 與 Antigravity 要在 herdr 的窗格裡開才收得到")
         return 0
     shared = messaging.shared_ids(peers)
-    labels = messaging.pane_labels() if any(peer.via == "herdr" and _nameless(peer) for peer in peers) else {}
+    labels = messaging.pane_labels() if any(messaging.local_pane(peer) and _nameless(peer) for peer in peers) else {}
     for peer in peers:
         mark = "○" if peer.unreachable else "●"
         tool = f"{peer.tool} {peer.account}".strip()
-        label = labels.get(peer.id, "") if _nameless(peer) and not peer.machine else ""
+        label = labels.get(messaging.local_pane(peer), "") if _nameless(peer) else ""
         name = label or peer.name or "(未命名)"
         where = f"  {peer.cwd}" if peer.cwd else ""
         # 平常 id 就夠辨識;撞 id 時才補 pid,免得兩行長得一模一樣

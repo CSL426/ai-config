@@ -578,6 +578,13 @@ def _herdr_agents(machine: str = "") -> "list | None":
     return peers
 
 
+def local_pane(peer: Peer) -> str:
+    """The local herdr pane a peer sits in, "" for none; a merged Codex keeps it beside its thread id."""
+    if peer.machine:
+        return ""
+    return peer.id if peer.via == "herdr" else peer.pane
+
+
 def pane_labels() -> "dict[str, str]":
     """The name on each local herdr pane."""
     panes = ((_herdr("pane", "list", timeout=5.0) or {}).get("result") or {}).get("panes")
@@ -693,10 +700,10 @@ def resolve(target: str, peers: "list | None" = None) -> Peer:
         exact = [p for p in peers if p.id.startswith(target)]
     if not exact and target.isdigit():
         exact = [p for p in peers if p.pid and str(p.pid) == target]
-    if not exact and any(p.via == "herdr" for p in peers):
-        # acg msg list 顯示的是窗格名稱,照著打要送得到
+    if not exact and any(local_pane(p) for p in peers):
+        # acg msg list 顯示的是窗格名稱,照著打要送得到;pane_name 記下來,Codex 才會走那個窗格
         labels = pane_labels()
-        exact = [p for p in peers if p.via == "herdr" and target in {labels.get(p.id), labels.get(p.pane)} - {"", None}]
+        exact = [replace(p, pane_name=target) for p in peers if target and labels.get(local_pane(p)) == target]
     if len(exact) == 1:
         return exact[0]
     if not exact:

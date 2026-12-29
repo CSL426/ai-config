@@ -139,7 +139,8 @@ def _owner(pane: dict) -> tuple[Path, dict]:
     # herdr 重開恢復後 terminal_id 可能換新,但幫手專屬的 agent 名稱 helper-<hash> 會保留
     if isinstance(recorded_terminal, str) and recorded_terminal:
         expected = record.get("agent_name")
-        if not isinstance(expected, str) or not expected.startswith("helper-"):
+        # 收進來的窗格可能本來就有使用者取的名稱,照它認
+        if not isinstance(expected, str) or not (expected.startswith("helper-") or (expected and record.get("adopted"))):
             expected = _managed_agent_name(recorded_terminal)
         if _pane_agent_name(pane) == expected:
             return key, record
