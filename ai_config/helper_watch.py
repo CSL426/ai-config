@@ -7,6 +7,10 @@ helper that reported to its lead and then stayed idle is closed; one that
 stopped without reporting, or has something worth keeping, is only pointed
 out to its lead, once per task.
 
+An idle Codex or Antigravity pane beside a Claude session that acg did not
+open (or opened before 1.0.193) is taken in too, on a much longer clock: the
+Claude session is told first, and only a pane it was told about is closed.
+
 What a helper was asked and what it reported are separate stamp files next
 to its ownership record, so the processes writing them never rewrite each
 other's.
@@ -32,6 +36,9 @@ CLOSE_AFTER = 600.0
 # 停下來卻沒回報,多等一會兒再問:它可能只是兩輪之間的空檔
 ASK_AFTER = 300.0
 BLOCKED_AFTER = 60.0
+# 不是 spawn 開的窗格可能是使用者自己在用:先說,再等很久。兩段加起來要短於 LIFETIME,換手時才不會一直重算
+IDLE_TELL_AFTER = 3600.0
+IDLE_CLOSE_AFTER = 8 * 3600.0
 POLL_SECONDS = 30.0
 # herdr 這麼久沒回應就收工;一支也不跑超過半天,更新後才會換成新版
 GIVE_UP_AFTER = 1800.0
@@ -78,10 +85,15 @@ def _one_shot(record: dict) -> bool:
     )
 
 
+def _adopted(record: dict) -> bool:
+    """A pane acg took in. `keep` is None, not False: a watcher from before 1.0.206 would close it in ten minutes."""
+    return record.get("adopted") is True and _one_shot({**record, "keep": record.get("keep") is not None})
+
+
 def _watched(socket: str) -> dict[Path, dict]:
     return {
         path: record for path in (helpers.state_dir() / "agent-helpers").glob("*.json")
-        if _one_shot(record := _load(path)) and record["socket"] == socket
+        if (_one_shot(record := _load(path)) or _adopted(record)) and record["socket"] == socket
     }
 
 
@@ -209,12 +221,106 @@ def _lock_name(socket: str) -> str:
     return f".ai-config-helpers-{hashlib.sha256(socket.encode()).hexdigest()[:12]}.lock"
 
 
-def ensure_running() -> None:
-    """Start the background process when there are helpers to look after and it is not there."""
-    if not _any_helpers():
-        return
+def _agent_name(pane: dict) -> str:
+    """The pane's herdr agent name, given one if it has none: herdr restarts change terminal_id but keep this."""
+    name = helpers._pane_agent_name(pane)
+    if not name:
+        name = helpers._managed_agent_name(helpers._field(pane, "terminal_id"))
+        helpers._result("agent", "rename", helpers._field(pane, "pane_id"), name)
+    return name
+
+
+def _unclaimed(caller: str, session: str) -> "tuple[dict, list[dict]]":
+    """This Claude pane, and the Codex and Antigravity panes in its tab that it should take in."""
+    panes = helpers._panes() if caller else []
+    lead = next((pane for pane in panes if pane.get("pane_id") == caller and pane.get("agent") == "claude"), None)
+    # 小弟自己也是 Claude 時不收:它一回報就會關,之後沒有人收得到通知
+    if lead is None or helpers._owner(lead)[1]:
+        return {}, []
+    return lead, [
+        pane for pane in panes
+        if pane.get("tab_id") == lead.get("tab_id") and pane.get("agent") in ("codex", "agy")
+        and (_wanted(owner := helpers._owner(pane)[1], caller, session) or _renamed(pane, owner))
+    ]
+
+
+def _wanted(owner: dict, caller: str, session: str) -> bool:
+    if owner.get("keep") is True or _one_shot(owner):
+        return False
+    if not _adopted(owner):
+        return True
+    if owner["lead"] == caller and session and owner.get("lead_session") != session:
+        # 同一格 /clear 或重開過:新的對話沒看過之前的通知
+        return True
+    return _lead(owner) is None
+
+
+def _renamed(pane: dict, owner: dict) -> bool:
+    """Named after it was taken in; without the new name a herdr restart would lose the record, `keep` included."""
+    return bool(owner.get("adopted")) and helpers._pane_agent_name(pane) not in ("", owner.get("agent_name"))
+
+
+def adopt(caller: str, session: str = "") -> None:
+    """Take in the Codex and Antigravity panes in this Claude session's tab that nobody looks after.
+
+    2026-12-29: four of them had been idle for five days. They were opened by
+    hand or by an older acg, so the watcher skipped them and only
+    `agents tidy` ever named them.
+    """
+    lead, found = _unclaimed(caller, session)
+    for pane in found:
+        with contextlib.suppress(*_HARMLESS):
+            _take_in(pane, lead, session)
+
+
+def _take_in(pane: dict, lead: dict, session: str) -> None:
+    kind, name = str(pane["agent"]), helpers._field(pane, "pane_id")
+    before = _load(helpers._state_path(name))
+    path, owner = helpers._owner(pane)
+    if _wanted(owner, helpers._field(lead, "pane_id"), session):
+        # agent 可能不在窗格當初打開的目錄:沒提交的修改和接回都要看它實際在的那個
+        cwd = Path(pane_agents.pane_cwd(pane))
+        label = str(pane.get("label") or "").strip()
+        if not label:
+            # 沒名字的窗格,老大和使用者都看不出是誰、在做什麼
+            label = helpers._label(helpers._helper_name(helpers._panes()), kind, helpers._task_title(cwd.name))
+            helpers._result("pane", "rename", name, label)
+        title = label.replace("（", "：").replace("）", "")
+        record = new_record(name, lead, kind, cwd, title, keep=False)
+        record.update(
+            terminal_id=helpers._field(pane, "terminal_id"), name=label.partition("（")[0],
+            agent_name=_agent_name(pane), adopted=True, keep=None, lead_session=session,
+        )
+        if _adopted(owner):
+            record["changes"] = owner.get("changes", record["changes"])
+    else:
+        record = {**owner, "agent_name": helpers._pane_agent_name(pane)}
+    # git 和 herdr 可能花上好幾秒,都在鎖外做完;這段時間有人說要留,就以他說的為準
+    with pane_driver.pane_lock(name):
+        if _load(path) != before:
+            return
+        if record.get("lead_session") != owner.get("lead_session") or record.get("lead") != owner.get("lead"):
+            # 新接手的 Claude 還沒被通知過
+            forget(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_text_atomic(path, json.dumps(record) + "\n")
+
+
+def ensure_running(session: str = "") -> None:
+    """Start the background process when there are panes to look after and it is not there.
+
+    With the pane's own Claude `session`, also when there are panes to take in.
+    """
     socket = _socket_key()
-    if not socket or not _watched(socket):
+    if not socket:
+        return
+    caller = os.environ.get("HERDR_PANE_ID", "").strip()
+    with contextlib.suppress(*_HARMLESS):
+        if session and _unclaimed(caller, session)[1]:
+            # 收編要跑 git,大的 repo 會拖過開場 hook 的 10 秒:交給背景
+            _start(socket, caller, session)
+            return
+    if not _any_helpers() or not _watched(socket):
         return
     with exclusive_lock(_lock_name(socket)) as free:
         pass
@@ -222,21 +328,24 @@ def ensure_running() -> None:
         _start(socket)
 
 
-def _start(socket: str) -> None:
+def _start(socket: str, *lead: str) -> None:
     """The installed acg, not this one: after an update this process may run a version that is gone."""
     from .paths import scheduled_command
 
     subprocess.Popen(
-        [*scheduled_command(), COMMAND], cwd=os.path.expanduser("~"),
+        [*scheduled_command(), COMMAND, *lead], cwd=os.path.expanduser("~"),
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         env={**os.environ, "HERDR_SOCKET_PATH": socket, "PYINSTALLER_RESET_ENVIRONMENT": "1"}, **background(),
     )
 
 
-def run_detached(_args: list[str]) -> int:
+def run_detached(args: list[str]) -> int:
     socket = _socket_key()
     if not socket:
         return 0
+    if args:
+        with contextlib.suppress(*_HARMLESS):
+            adopt(*args[:2])
     started = answered = time.monotonic()
     seen: dict[tuple, dict] = {}
     refused = 0
@@ -308,6 +417,13 @@ def _look(path: Path, record: dict, current: dict, mine: dict) -> None:
     if status == "working":
         return
     quiet = now - mine.setdefault("quiet", now)
+    if record.get("adopted"):
+        if status == "gone":
+            if quiet >= ASK_AFTER:
+                forget(path)   # 之後在這格再開 agent,下次還收得進來
+        else:
+            _look_adopted(path, record, status, seq, mine)
+        return
     if status == "gone":
         # 只剩 shell,不佔多少記憶體,使用者可能正在裡面做別的事:不關,也不用再看
         if quiet >= ASK_AFTER:
@@ -331,6 +447,42 @@ def _look(path: Path, record: dict, current: dict, mine: dict) -> None:
         mine["quiet"] = now
         return
     helpers.close(pane, unless=lambda: _changed_since(path, record, reported) or _worth_keeping(pane, record))
+
+
+def _look_adopted(path: Path, record: dict, status: str, seq: "int | None", mine: dict) -> None:
+    """Point out an idle pane acg did not open; close it only a long idle stretch after its lead was told."""
+    pane, now = record["pane"], time.monotonic()
+    # 沒有流水號就分不出後來有沒有人用過;停在問題畫面的也不關
+    if seq is None or status not in pane_driver.STOPPED or now - mine["quiet"] < IDLE_TELL_AFTER:
+        return
+    told = _stamp(path, "told-idle")
+    if not told["order"] or told.get("task") != seq:
+        _tell(
+            path, record, "idle", seq,
+            f"閒置超過 {int(IDLE_TELL_AFTER // 3600)} 小時了。用不到就關掉;還要用請執行 acg agents keep {pane}。"
+            f"都沒做的話,再閒置 {int(IDLE_CLOSE_AFTER // 3600)} 小時、對話又接得回來的會自動關閉",
+        )
+        mine["told"] = now
+        return
+    # 從通知送到的那一刻起算,不是從開始閒置:通知可能晚了一整夜才送得出去。重新啟動後不知道何時送的,重新起算
+    if now - mine.setdefault("told", now) < IDLE_CLOSE_AFTER:
+        return
+
+    def reason() -> str:
+        if _load(path) != record:
+            return "已改成保留"
+        if _seq(pane_driver.agent(pane)) != seq:
+            return "剛剛又有人用了"
+        if _lead(record) is None:
+            # 通知過的那個 Claude 不在了,沒有人能再說要留:等下一個接手的重新通知
+            return "收到通知的 Claude 已經不在"
+        return _worth_keeping(pane, record)
+
+    why = reason() or helpers.close(pane, unless=reason, only_if_reopens=True)
+    if any(row.get("pane_id") == pane for row in helpers._panes()):
+        _tell(path, record, "kept", seq, f"一直閒置,但沒有自動關閉({why})")
+        # 草稿剛清掉、剛提交完不能馬上關:重新等一段
+        mine["told"] = now
 
 
 def _settle(path: Path, reported: dict, status: str, seq: "int | None") -> str:
@@ -426,7 +578,11 @@ def _lead(record: dict) -> "dict | None":
     name = record.get("lead_name")
     if pane.get("terminal_id") != record["lead_terminal"] and not (name and helpers._pane_agent_name(pane) == name):
         return None
-    return pane_driver.agent(record["lead"])
+    agent = pane_driver.agent(record["lead"])
+    if record.get("adopted") and (agent or {}).get("agent") != "claude":
+        # 同一格退出 Claude 改開 Codex:終端沒變,但收到通知的那個已經不在
+        return None
+    return agent
 
 
 def _tell(path: Path, record: dict, what: str, asked: int, message: str) -> None:
@@ -451,11 +607,14 @@ def _tell(path: Path, record: dict, what: str, asked: int, message: str) -> None
 
 
 def strangers() -> list[str]:
-    """Idle Codex and Antigravity panes acg did not open: never closed by it, only pointed out."""
+    """Idle Codex and Antigravity panes nobody looks after, such as one with no Claude in its tab."""
     lines = []
     for pane in helpers._panes():
-        idle = pane.get("agent") in ("codex", "agy") and pane.get("agent_status") in pane_driver.STOPPED
-        if idle and not helpers._owner(pane)[1]:
+        if pane.get("agent") not in ("codex", "agy") or pane.get("agent_status") not in pane_driver.STOPPED:
+            continue
+        owner = helpers._owner(pane)[1]
+        # 收進來之後那個 Claude 關掉了,一樣沒有人看管
+        if not owner or (_adopted(owner) and _lead(owner) is None):
             label = pane.get("label") or pane.get("agent")
             lines.append(f"{pane.get('pane_id')}  {label}  {pane.get('cwd') or ''}")
     return lines
@@ -473,10 +632,19 @@ def keep(pane: str) -> str:
     """Never close this helper on its own."""
     # 跟自動關閉搶同一把鎖:說了會留著就一定留著
     with pane_driver.pane_lock(pane):
-        path, owner = helpers._owner(helpers._pane(pane))
-        if not owner:
-            raise helpers.HelperError(f"窗格 {pane} 不是 acg 建立的幫手窗格,本來就不會自動關閉")
-        _set_keep(path)
+        current = helpers._pane(pane)
+        path, owner = helpers._owner(current)
+        if owner:
+            _set_keep(path)
+        elif current.get("agent") in ("codex", "agy"):
+            # 還沒收進來的先記下要留,之後才不會被收走
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _write_text_atomic(path, json.dumps({
+                "terminal_id": helpers._field(current, "terminal_id"), "agent_name": _agent_name(current),
+                "adopted": True, "keep": True,
+            }) + "\n")
+        else:
+            raise helpers.HelperError(f"窗格 {pane} 裡不是 Codex 或 Antigravity 小弟,本來就不會自動關閉")
     return f"{pane} 會留著,做完不會自動關閉;要關用 acg agents close {pane}"
 
 

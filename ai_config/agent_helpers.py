@@ -139,7 +139,9 @@ def _owner(pane: dict) -> tuple[Path, dict]:
     # herdr 重開恢復後 terminal_id 可能換新,但幫手專屬的 agent 名稱 helper-<hash> 會保留
     if isinstance(recorded_terminal, str) and recorded_terminal:
         expected = record.get("agent_name")
-        if not isinstance(expected, str) or not expected.startswith("helper-"):
+        # 收進來的窗格可能本來就有使用者取的名稱,照它認
+        known = isinstance(expected, str) and expected and (expected.startswith("helper-") or record.get("adopted"))
+        if not known:
             expected = _managed_agent_name(recorded_terminal)
         if _pane_agent_name(pane) == expected:
             return key, record
@@ -595,7 +597,7 @@ def send(pane: str, text: str) -> str:
     return f"已送給 {shown}"
 
 
-def close(pane: str, *, unless: "Callable[[], str] | None" = None) -> str:
+def close(pane: str, *, unless: "Callable[[], str] | None" = None, only_if_reopens: bool = False) -> str:
     """Close a helper pane acg made; `unless` is asked last, under the lock, for a reason not to."""
     from . import helper_watch
 
@@ -623,6 +625,8 @@ def close(pane: str, *, unless: "Callable[[], str] | None" = None) -> str:
         closing = helper_watch.describe(current, owner, pid, target)
         if current.get("terminal_id") != _pane(pane).get("terminal_id"):
             raise HelperError(f"窗格 {pane} 的終端已更換")
+        if only_if_reopens and not closing.get("session"):
+            return f"沒有關閉 {pane}：認不出裡面的對話，關了接不回來"
         if unless is not None and (reason := unless()):
             return f"沒有關閉 {pane}：{reason}"
         _result("pane", "close", pane)

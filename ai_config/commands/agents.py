@@ -246,7 +246,7 @@ def _list_strangers() -> None:
         return
     if lines:
         log_info(
-            "閒置、但不是用 acg agents spawn 開的窗格,acg 不會關;確定不用了就 herdr pane close <窗格>:\n  "
+            "閒置、沒有人看管的窗格(同分頁沒有 Claude,或還沒收進來),acg 不會關;不用了就 herdr pane close <窗格>:\n  "
             + "\n  ".join(lines)
         )
 

@@ -19,6 +19,8 @@ from pathlib import Path
 from . import pane_agents
 
 _MAX_DEPTH = 64
+# collect() 在 hook 的輸入裡加上這一欄:是哪個工具的 session 在開場
+CALLER = "acg_caller"
 
 
 def _own_agent(kind: "pane_agents.Kind", self_pid: int, proc_root: Path) -> "int | None":
@@ -35,6 +37,21 @@ def _own_agent(kind: "pane_agents.Kind", self_pid: int, proc_root: Path) -> "int
         if current > 1 and pane_agents._matches_proc_kind(proc_root / str(current), kind)[0]:
             return current
     return None
+
+
+def is_the_panes_own(
+    kind: "pane_agents.Kind", *, proc_root: "Path | None" = None, self_pid: "int | None" = None,
+) -> bool:
+    """Whether the session calling this hook is the one in its pane, not a child it started; True when unknown."""
+    root = proc_root if proc_root is not None else pane_agents.PROC_ROOT
+    pane = os.environ.get("HERDR_PANE_ID", "").strip()
+    if not pane or not pane_agents._is_proc_available(root):
+        return True
+    pid = pane_agents.pane_pid(
+        pane, kind, socket_path=os.environ.get("HERDR_SOCKET_PATH", "").strip(), proc_root=root,
+    )
+    caller = _own_agent(kind, self_pid or os.getpid(), root)
+    return pid is None or caller is None or pid == caller
 
 
 def stale_line(
@@ -91,7 +108,7 @@ def collect(kind: "pane_agents.Kind", value: dict) -> list[str]:
         buffer = io.StringIO()
         try:
             with contextlib.redirect_stdout(buffer):
-                notice(value)
+                notice({**value, CALLER: kind.name})
         except Exception as exc:  # noqa: BLE001 — 一則提醒壞掉不能讓其他的也說不出來
             from .shared_hooks import _log
 

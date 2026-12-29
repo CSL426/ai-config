@@ -17,7 +17,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from . import agy_accounts, pane_agents, pane_driver, paths, rc_autostart
@@ -129,6 +129,28 @@ def record_failure(pane: str, kind: str, reason: str) -> None:
         "reason": reason[:300],
     }
     _save_failures(records)
+
+
+def forget_closed_panes() -> dict[str, dict[str, str]]:
+    """The failures still worth telling: a pane closed since can never succeed, so its line never went away.
+
+    Only after a day: a herdr that just came back may not list every pane yet.
+    """
+    records = failures()
+    if not records:
+        return {}
+    try:
+        panes = pane_driver.result("pane", "list").get("panes")
+    except (OSError, RuntimeError, ValueError, pane_driver.PaneError):
+        return records
+    if not isinstance(panes, list):
+        return records
+    here = {pane.get("pane_id") for pane in panes if isinstance(pane, dict)}
+    yesterday = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    kept = {pane: entry for pane, entry in records.items() if pane in here or entry["when"] > yesterday}
+    if kept != records:
+        _save_failures(kept)
+    return kept
 
 
 def clear_failure(pane: str) -> None:

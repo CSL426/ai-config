@@ -496,6 +496,14 @@ update) the hook says when its own pane's binary is not the installed one
 and suggests `agents restart <pane>` or a handoff. It compares only what it
 can read without running the CLI, and says nothing when it cannot tell.
 
+Helpers opened with `agents spawn` close ten idle minutes after they report.
+A Codex or Antigravity pane opened any other way in the same tab as a Claude
+session is taken in when that session starts or clears: it gets a pane name if
+it has none, the Claude session is told after one idle hour, and the pane is
+closed eight idle hours after that message arrived. `agents keep <pane>` leaves
+it alone; a draft, new uncommitted changes or a conversation `agents reopen`
+could not bring back also stop the close.
+
 `{entrypoint} agents reload-plugins [--dry-run] [--wait]` refreshes every idle,
 empty-box agent pane in local herdr after an acg plugin update: Claude Code
 panes receive `/reload-plugins` in place through `pane_driver` (respecting its

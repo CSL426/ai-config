@@ -168,6 +168,43 @@ def test_listing_an_antigravity_outside_herdr_says_how_to_reach_it(
     assert ("herdr.dev/install" in text) is not installed
 
 
+@pytest.mark.parametrize("own", ["", "helper-df2ef410da8af8e4"])
+def test_a_helper_is_listed_by_its_pane_name(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, own: str,
+) -> None:
+    from ai_config.commands import msg
+
+    here = messaging.Peer("codex", "w1:p2", own, "herdr", "", "idle", via="herdr")
+    far = messaging.Peer("codex", "w1:p2", "", "herdr", "", "idle", via="herdr", machine="other")
+    monkeypatch.setattr(messaging, "list_peers", lambda: [here])
+    monkeypatch.setattr(messaging, "remote_peers", lambda: ([far], []))
+    monkeypatch.setattr(messaging, "pane_labels", lambda: {"w1:p2": "我的刀盾（Codex 審查）"})
+    assert msg.run_msg(["list", "--remote"]) == 0
+    mine, other = [line for line in capsys.readouterr().out.splitlines() if "w1:p2" in line]
+    assert "我的刀盾（Codex 審查）" in mine and own not in mine.split()
+    assert "(未命名)" in other
+
+
+def test_a_merged_codex_goes_by_its_pane_name_too(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+) -> None:
+    from ai_config.commands import msg
+
+    codex = messaging.Peer("codex", "01a27297-c45f", "", "set", "", "idle", pane="w1:p2")
+    monkeypatch.setattr(messaging, "list_peers", lambda: [codex])
+    monkeypatch.setattr(messaging, "pane_labels", lambda: {"w1:p2": "我的刀盾（Codex 審查）"})
+    assert msg.run_msg(["list"]) == 0
+    assert "我的刀盾（Codex 審查）" in capsys.readouterr().out
+    found = messaging.resolve("我的刀盾（Codex 審查）", [codex])
+    assert messaging._through_pane(found, "我的刀盾（Codex 審查）", 0)
+
+
+def test_the_listed_pane_name_can_be_sent_to(monkeypatch: pytest.MonkeyPatch) -> None:
+    peers = [messaging.Peer("codex", pane, "helper-1", "herdr", "", "idle", via="herdr") for pane in ("w1:p2", "w1:p3")]
+    monkeypatch.setattr(messaging, "pane_labels", lambda: {"w1:p2": "我的刀盾（Codex 審查）", "w1:p3": ""})
+    assert messaging.resolve("我的刀盾（Codex 審查）", peers).id == "w1:p2"
+
+
 def test_no_hint_when_every_antigravity_can_receive(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
 ) -> None:
