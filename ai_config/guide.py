@@ -93,6 +93,12 @@ link cannot be made (Windows without Developer Mode) it copies as before and
 prints the command that makes it; when `CLAUDE.md` has local edits it copies
 and says to apply claude first.
 
+`apply agy` with settings installs `~/.gemini/config/rules/acg-global.md`
+when the data repo or this machine has Claude instructions. Its always-on
+rule imports `~/.claude/CLAUDE.md` each session. If only the repository has
+it, apply Claude too. agy truncates expanded rules after 24,000 bytes.
+`status agy` reports missing or changed imports and warns about truncation.
+
 `claude/skills/` mirrors verbatim to Claude Code and also projects to Codex/agy
 with frontmatter normalized for their stricter parsers. Tool-specific
 `codex/skills/` and `agy/skills/` are also sources. Projection precedence is
@@ -1338,8 +1344,10 @@ write it again, and `--force` overrides.
 `{entrypoint} memory enable` turns `<data-repo>/memory/` into a notebook every
 tool reads: it links `~/.claude/shared-memory` to it, appends an instruction
 block to `~/.claude/CLAUDE.md` (and to the data repo's copy so other machines
-manage it with memory enable), and drops the same block into `~/.gemini/config/rules/` for
-agy. Codex's own AGENTS.md also receives the block; an existing link to
+manage it with memory enable), and installs the global import when
+`~/.gemini` exists. agy needs both the import and the live memory block.
+Disabling memory leaves the import in place for other global rules.
+Codex's own AGENTS.md also receives the block; an existing link to
 Claude's rules is preserved. The notebook has a global
 layer (`MEMORY.md`, `topics/`) and a per-project layer under
 `projects/<owner--repo>/`, keyed by the project's `origin` URL so the key is

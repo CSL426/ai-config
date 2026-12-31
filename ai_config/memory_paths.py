@@ -40,7 +40,18 @@ WRITE_OBSERVER: ContextVar = ContextVar("memory_write_observer", default=None)
 INDEX_NAME = "MEMORY.md"
 TOPICS_NAME = "topics"
 PROJECTS_NAME = "projects"
-AGY_RULES_NAME = "acg-memory.md"
+AGY_RULES_NAME = "acg-global.md"
+AGY_RULES_LABEL = f"~/.gemini/config/rules/{AGY_RULES_NAME}"
+AGY_MARKER = "<!-- acg:global -->"
+AGY_INCLUDE = "@[全域規則](~/.claude/CLAUDE.md)"
+AGY_FILE_LIMIT = 24_000
+AGY_RULES = f"""---
+trigger: always_on
+description: "Global rules shared with Claude Code."
+---
+{AGY_INCLUDE}
+{AGY_MARKER}
+"""
 JOURNAL_DIR_NAME = "journal"
 # remember plugin 只讀使用者全域設定裡的 data_dir,{slug} 是它能給的唯一專案變數
 REMEMBER_USER_CONFIG = HOME / ".remember" / "config.json"
@@ -164,6 +175,14 @@ def agy_rules_path() -> Path:
     return AGY_CONFIG_RULES / AGY_RULES_NAME
 
 
+def legacy_agy_rules_path() -> Path:
+    return AGY_CONFIG_RULES / "acg-memory.md"
+
+
+def agy_present() -> bool:
+    return AGY_CONFIG_RULES.parent.parent.is_dir()
+
+
 def codex_override_path() -> Path:
     return CODEX_HOME / "AGENTS.override.md"
 
@@ -274,12 +293,11 @@ def preflight_rules(*, enabling: bool) -> None:
     for path in instruction_paths():
         target = rules_target(path)
         _validate_block(_read_text(target))
-    path = agy_rules_path()
-    assert_plain_path(path, directory=False)
-    text = _read_text(path)
-    _validate_block(text)
-    if enabling and path.exists() and not has_block(text):
-        raise RuntimeError(f"Refusing unmanaged agy rules file: {path}")
+    if enabling:
+        preflight_agy_rules()
+    else:
+        assert_plain_path(agy_rules_path(), directory=False)
+    _validate_block(_read_text(rules_target(legacy_agy_rules_path())))
     assert_plain_path(REMEMBER_USER_CONFIG, directory=False)
     _read_user_config()
     assert_plain_path(MEMORY_LINK.parent, directory=True)
@@ -508,21 +526,68 @@ def remove_block(path: Path) -> bool:
     return True
 
 
+def preflight_agy_rules() -> None:
+    path = rules_target(agy_rules_path())
+    if path.exists() and AGY_MARKER.encode() not in path.read_bytes().splitlines():
+        raise RuntimeError(f"Refusing unmanaged agy rules file: {AGY_RULES_LABEL}")
+
+
+def agy_rules_current() -> bool:
+    path = rules_target(agy_rules_path())
+    return path.is_file() and path.read_bytes() == AGY_RULES.encode()
+
+
+def live_memory_enabled() -> bool:
+    text = _read_text(rules_target(live_rules_path()))
+    _validate_block(text)
+    return has_block(text)
+
+
+def agy_size_warning() -> str:
+    live = rules_target(live_rules_path())
+    # agy 是把引入的內容展開後才算大小,外層這幾行也算在內
+    limit = AGY_FILE_LIMIT - len(AGY_RULES.encode()) + len(AGY_INCLUDE.encode())
+    size = live.stat().st_size if live.exists() else 0
+    if size > limit:
+        return f"~/.claude/CLAUDE.md 有 {size} bytes，agy 會截斷超過 {limit} bytes 的尾端內容"
+    return ""
+
+
 def install_agy_rules() -> bool:
-    path = agy_rules_path()
-    assert_plain_path(path, directory=False)
-    if path.exists() and not has_block(_read_text(path)):
-        raise RuntimeError(f"Refusing unmanaged agy rules file: {path}")
-    return install_block(path)
+    if not agy_present():
+        return False
+    preflight_agy_rules()
+    changed = not agy_rules_current()
+    if changed:
+        _write_text_atomic(agy_rules_path(), AGY_RULES)
+    if live_memory_enabled() and agy_rules_current():
+        remove_agy_rules()
+    return changed
+
+
+def without_legacy_agy_block(text: str) -> str:
+    # Unlike Claude's managed instructions, the surrounding text belongs to
+    # the user. Consume only the block and its own LF or CRLF.
+    _validate_block(text)
+    match = _BLOCK_RE.search(text)
+    if not match:
+        return text
+    tail = text[match.end():]
+    if not match.group().endswith("\n"):
+        tail = tail.removeprefix("\r\n")
+    return text[:match.start()] + tail
 
 
 def remove_agy_rules() -> bool:
-    path = agy_rules_path()
-    assert_plain_path(path, directory=False)
-    if not path.is_file() or not has_block(_read_text(path)):
+    """Retire only the old standalone memory block."""
+    path = rules_target(legacy_agy_rules_path())
+    current = _read_text(path)
+    updated = without_legacy_agy_block(current)
+    if current == updated:
         return False
-    remove_block(path)
-    if not _read_text(path).strip():
+    if updated.strip():
+        _write_text_atomic(path, updated)
+    else:
         _unlink_file(path)
     return True
 

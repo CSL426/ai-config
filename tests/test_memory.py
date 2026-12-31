@@ -148,6 +148,7 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
 def test_enable_links_and_installs_rules_then_disable_restores(tmp_path: Path) -> None:
     repo_dir, home_dir = make_full_repo(tmp_path)
     live_rules = home_dir / ".claude" / "CLAUDE.md"
+    (home_dir / ".gemini").mkdir()
     write(live_rules, "# live rules\n")
 
     result = run_ai_config(repo_dir, home_dir, "memory", "enable")
@@ -161,8 +162,9 @@ def test_enable_links_and_installs_rules_then_disable_restores(tmp_path: Path) -
     assert memory_paths.BLOCK_BEGIN in live_rules.read_text(encoding="utf-8")
     source_rules = repo_dir / "claude" / "CLAUDE.md"
     assert memory_paths.BLOCK_BEGIN in source_rules.read_text(encoding="utf-8")
-    agy_rules = home_dir / ".gemini" / "config" / "rules" / "acg-memory.md"
-    assert memory_paths.BLOCK_BEGIN in agy_rules.read_text(encoding="utf-8")
+    agy_rules = home_dir / ".gemini/config/rules/acg-global.md"
+    assert "trigger: always_on" in agy_rules.read_text(encoding="utf-8")
+    assert "~/.claude/CLAUDE.md" in agy_rules.read_text(encoding="utf-8")
 
     # 第二次啟用不能疊出第二個區塊
     again = run_ai_config(repo_dir, home_dir, "memory", "enable")
@@ -182,7 +184,8 @@ def test_enable_links_and_installs_rules_then_disable_restores(tmp_path: Path) -
     assert not link.exists() and not is_reparse_point(link)
     assert live_rules.read_text(encoding="utf-8") == "# live rules\n"
     assert source_rules.read_text(encoding="utf-8") == "repo instructions\n"
-    assert not agy_rules.exists()
+    assert agy_rules.is_file()
+    assert "agy 規則未安裝" in run_ai_config(repo_dir, home_dir, "memory", "status").stdout
     # 停用保留筆記
     assert (repo_dir / "memory" / "MEMORY.md").is_file()
 

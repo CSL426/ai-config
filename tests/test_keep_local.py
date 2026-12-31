@@ -63,6 +63,7 @@ _PLACES = {
     "CODEX_HOME": lambda m: m.codex, "AGY_HOME": lambda m: m.agy,
     "CODEX_CANONICAL_SKILLS": lambda m: m.agents, "CODEX_LEGACY_SKILLS": lambda m: m.codex / "skills",
     "AGY_CANONICAL_SKILLS": lambda m: m.agy_skills,
+    "AGY_CONFIG_RULES": lambda m: m.agy_skills.parent / "rules",
     "AGY_LEGACY_SKILLS": lambda m: m.agy.parent / "antigravity/skills",
 }
 

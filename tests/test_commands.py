@@ -193,6 +193,11 @@ def test_apply_agy_fresh_copy_excludes_repo_trusted_workspaces(
 
 def test_status_agy_ignores_trusted_workspaces(tmp_path: Path) -> None:
     repo_dir, home_dir = make_full_repo(tmp_path)
+    from ai_config.memory_paths import AGY_RULES
+
+    rule = home_dir / ".gemini/config/rules/acg-global.md"
+    rule.parent.mkdir(parents=True)
+    rule.write_bytes(AGY_RULES.encode())
     write(
         repo_dir / "agy/settings.json",
         '{"theme":"same","trustedWorkspaces":["/repo/path"]}\n',

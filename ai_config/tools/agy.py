@@ -5,6 +5,7 @@ import os
 import shutil
 from pathlib import Path
 
+from .. import memory_paths
 from ..categories import includes
 from ..console import log_header, log_info, log_success, log_warn
 from ..fsops import copy_file_to_stage, first_existing_file, mirror_dir
@@ -171,6 +172,11 @@ def apply_internal(src: Path, dst: Path, *, category: str = "all") -> None:
         prepare_agy_canonical_skills()
 
     if includes(category, "settings"):
+        if (src / memory_paths.AGY_RULES_NAME).is_file():
+            if memory_paths.install_agy_rules():
+                log_success(memory_paths.AGY_RULES_LABEL)
+            if warning := memory_paths.agy_size_warning():
+                log_warn(warning)
         if (src / "mcp_config.json").is_file():
             shutil.copy2(src / "mcp_config.json", dst / "mcp_config.json")
             log_success("mcp_config.json")

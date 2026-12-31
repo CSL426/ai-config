@@ -84,6 +84,16 @@ def prepare_instruction_blocks(
     """Called after destination preflight, before any backup or live mutation."""
     if not includes(category, "settings"):
         return
+    if "agy" in stages:
+        from . import memory_paths
+
+        live = memory_paths.rules_target(memory_paths.live_rules_path())
+        if live.is_file() or memory_paths.source_rules_path().is_file():
+            memory_paths.preflight_agy_rules()
+            if memory_paths.live_memory_enabled():
+                memory_paths.rules_target(memory_paths.legacy_agy_rules_path())
+            # The preview worker has no data repo. Stage the decision alongside settings.
+            (stages["agy"] / memory_paths.AGY_RULES_NAME).write_bytes(memory_paths.AGY_RULES.encode())
     for tool, name in (("claude", "CLAUDE.md"), ("codex", "AGENTS.md")):
         if tool not in stages:
             continue

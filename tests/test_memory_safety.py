@@ -44,7 +44,7 @@ def test_enable_rejects_memory_links_before_any_mutation(tmp_path, name):
 
 def test_foreign_agy_rules_refused_before_creating_memory(tmp_path):
     repo, home = make_full_repo(tmp_path)
-    rule = home / ".gemini/config/rules/acg-memory.md"
+    rule = home / ".gemini/config/rules/acg-global.md"
     write(rule, "My independent rules\n")
     result = run_ai_config(repo, home, "memory", "enable")
     assert result.returncode == 1

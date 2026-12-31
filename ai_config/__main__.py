@@ -55,6 +55,8 @@ def usage() -> None:
     print("                  installed claude/codex/agy (every CODEX_HOME + hook trust)")
     print("                  Codex's AGENTS.md becomes a link to ~/.claude/CLAUDE.md when")
     print("                  they match; otherwise it is copied")
+    print("                  agy settings import ~/.claude/CLAUDE.md through")
+    print("                  ~/.gemini/config/rules/acg-global.md (24000-byte limit)")
     print("  apply mode [soft|hard]")
     print("                  show or set this machine's default; the desktop app and")
     print("                  status follow it")

@@ -61,3 +61,7 @@ apply Codex 時,`~/.codex/AGENTS.md` 會被改成連到 `~/.claude/CLAUDE.md` �
 同一份指示;`CLAUDE.md` 有還沒推的修改時照舊複製,並提示先 apply claude。連結建不起來
 (Windows 沒開開發人員模式)也照舊複製,輸出會附上手動建連結的指令,可以交給使用者或
 在他同意後代跑。
+
+`acg apply agy` 套用設定時會在 `~/.gemini/config/rules/acg-global.md` 引入
+`~/.claude/CLAUDE.md`。之後修改全域規則，開新會話就會讀到。agy 會截斷超過
+24,000 bytes 的尾端內容，請用 `acg status agy` 檢查。

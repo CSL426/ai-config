@@ -9,6 +9,8 @@ allowed-tools: Bash(acg status:*), Bash(ai-config status:*)
 # status:看這台與資料庫差在哪(唯讀)
 
 執行 `acg status [claude|codex|agy|all]`,沒指定工具就不帶。
+若 agy 顯示全域規則入口缺少或不同，請檢查 `~/.gemini/config/rules/acg-global.md`。
+若 `~/.claude/CLAUDE.md` 超過 24,000 bytes，提醒使用者 agy 會截斷尾端內容。
 只看 Herdr 時執行 `acg status --category herdr`。全部範圍也會檢查已安裝的 Herdr，
 包含 `config.toml`、外掛（只在本機的會列出並保留），以及本機已裝工具（`claude`、`codex` 各個 `CODEX_HOME`、`antigravity-cli`）的 Herdr agent integration 狀態。
 

@@ -139,6 +139,16 @@ def managed_destinations(
                 target = codex_agents_shared_target(destination)
                 if target is not None:
                     result.append((tool, "shared-CLAUDE.md", target))
+        if tool == "agy" and includes(category, "settings"):
+            from . import memory_paths
+
+            if (stages[tool] / memory_paths.AGY_RULES_NAME).is_file():
+                memory_paths.preflight_agy_rules()
+                rule = memory_paths.agy_rules_path()
+                result.append((tool, f"rules/{rule.name}", rule))
+                if memory_paths.live_memory_enabled():
+                    legacy = memory_paths.rules_target(memory_paths.legacy_agy_rules_path())
+                    result.append((tool, f"rules/{legacy.name}", legacy))
         if tool == "agy" and includes(category, "skills"):
             from .links import AGY_MARKER, AGY_STATE
             from .paths import WINDOWS_MODE

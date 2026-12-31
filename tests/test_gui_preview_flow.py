@@ -123,6 +123,7 @@ def test_apply_confirm_refuses_when_live_changed_after_preview(tmp_path: Path) -
 
 def test_memory_enable_preview_then_confirm_installs_entries(tmp_path: Path) -> None:
     repo_dir, home_dir = make_full_repo(tmp_path)
+    (home_dir / ".gemini").mkdir()
     write(home_dir / ".claude/CLAUDE.md", "live rules\n")
 
     out = _drive(

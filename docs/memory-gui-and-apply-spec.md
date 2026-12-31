@@ -98,7 +98,7 @@ Bash／PowerShell 補全。GUI 空集合不得轉成 CLI 的預設 all。
 | --- | --- | --- |
 | Claude | `CLAUDE.md`、`mcp.json`、`settings.json`、`statusline.sh`、`rules/`、`agents/`、`commands/` | Claude home 的 `skills/` |
 | Codex | `AGENTS.md`、`config.toml`、`rules/` | canonical `~/.agents/skills/`，必要的 legacy 遷移與管理標記 |
-| agy | CLI home 的 `settings.json`、`mcp_config.json`、`plugins/` | `~/.gemini/config/skills/`、CLI skills 表面及必要鏡像／連結狀態 |
+| agy | CLI home 的 `settings.json`、`mcp_config.json`、`plugins/`、`~/.gemini/config/rules/acg-global.md` 與舊記憶區塊遷移 | `~/.gemini/config/skills/`、CLI skills 表面及必要鏡像／連結狀態 |
 
 Claude apply 目前不管理 `plugins/`，此分類不新增這項能力。agy 外掛
 整體歸 settings，保留 registry 路徑改寫與快取排除；Codex plugin

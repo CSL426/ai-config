@@ -394,7 +394,7 @@ class ManagementApi:
                                ("codex", memory_paths.codex_rules_path()),
                                ("agy", memory_paths.agy_rules_path())):
                 entry = memory_index.entry_status(path)
-                entries.append({"tool": tool, "path": str(path),
+                entries.append({"tool": tool, "path": path.as_posix(),
                                 "status": entry["status"], "reason": entry["reason"],
                                 "cli_installed": bool(shutil.which(tool))})
             from .memory_plan import plan

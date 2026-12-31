@@ -45,7 +45,7 @@ _GUARDED += _real_data_tools()
 # apply 就把真的 ~/.agents/skills 清到只剩兩個假技能。事後比對救不回檔案,所以動手前就擋
 _NEVER_WRITTEN = tuple(str(_REAL_HOME / name) for name in (
     ".agents/skills", ".gemini/config/skills", ".codex/skills", ".claude/skills",
-    ".claude/agents", ".claude/commands", ".claude/rules",
+    ".claude/agents", ".claude/commands", ".claude/rules", ".gemini/config/rules",
 ))
 _WRITES = {
     "os.mkdir": 1, "os.remove": 1, "os.rmdir": 1, "os.rename": 2, "os.symlink": 2, "os.link": 2,
