@@ -136,6 +136,27 @@ def test_timeout_checks_running_agent_and_hooks_never_get_input(herdr, wording):
     assert not helpers._state_path(HELPER).exists()
 
 
+@pytest.mark.parametrize(("env", "account"), [({"CODEX_HOME": "/x/.codex-a"}, ".codex-a"), ({}, ".codex")])
+def test_a_review_screen_names_the_account_and_the_hooks(herdr, monkeypatch, env, account):
+    asked = []
+    monkeypatch.setattr(helpers.pane_agents, "pane_pid", lambda *_: 42)
+    monkeypatch.setattr(helpers.pane_agents, "_is_proc_available", lambda _: True)
+    monkeypatch.setattr(helpers.pane_agents, "codex_env", lambda pid: env)
+    monkeypatch.setattr(helpers.codex_hook_trust, "unapproved",
+                        lambda home: asked.append(home.name) or ["外掛 tool@market（stop）"])
+    herdr.screens[HELPER] = "Hooks need review"
+    with pytest.raises(helpers.HelperError, match=re.escape(f"帳號 {account}）。待審：外掛 tool@market（stop）")):
+        helpers.spawn("codex", prompt="task")
+    assert asked == [account]
+
+
+def test_a_review_screen_of_an_unknown_account_is_not_guessed(herdr, monkeypatch):
+    monkeypatch.setattr(helpers.codex_hook_trust, "unapproved", lambda home: pytest.fail("猜了帳號"))
+    herdr.screens[HELPER] = "Hooks need review"
+    with pytest.raises(helpers.HelperError, match="hooks list"):
+        helpers.spawn("codex", prompt="task")
+
+
 @pytest.mark.parametrize("fail_enter", [False, True])
 def test_spawn_tries_plain_prompt_after_encoding_refusal(herdr, monkeypatch, fail_enter):
     prompt = "這是 acg spawn 的測試。請只回覆 PONG,不要做其他事。"

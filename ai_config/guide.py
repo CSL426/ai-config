@@ -993,7 +993,8 @@ the rollout header and pane working directory to verify the Codex thread
 before archiving with the helper's Codex home and SQLite settings.
 Wait for its work to finish before closing it, and check pane working
 directories before removing a worktree. A Codex Hooks need review screen
-requires the user's review.
+requires the user's review; the error names the account and the hooks or
+plugins that wait.
 
 On a machine with two or more Codex accounts, `{entrypoint} agents
 switch-account <pane>` can resume an exhausted Codex conversation under
@@ -1284,7 +1285,9 @@ shared hooks and uses the hash reported by Codex to record trust. This also
 covers verified Herdr integration hooks. If automatic trust is unavailable,
 review the affected hooks in Codex with `/hooks`. `hooks list` and the
 desktop app's automation page show which homes lack a shared hook's trust
-record. Other hooks follow Codex's normal review process.
+record. Other hooks follow Codex's normal review process; `hooks list` and
+that page also ask each account's Codex which enabled hooks still wait for
+review, a plugin's under the plugin's name (a plugin update asks again).
 
 ### The journal on every host
 

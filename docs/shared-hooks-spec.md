@@ -63,7 +63,8 @@ A shared hook is written once, in Claude Code's format, and acg projects it.
   reported by Codex's `hooks/list`. The same process covers verified Herdr
   integration hooks. Other hooks follow Codex's normal review process. If
   automatic trust fails, review the affected hooks in `/hooks`. `hooks list`
-  shows which homes lack trust records for shared hooks.
+  shows which homes lack trust records for shared hooks, and asks each
+  account's Codex which enabled hooks still wait for review, plugins included.
 - A hook's script cannot count on the tool's output: Antigravity sends
   none. It should fall back on `cwd`.
 

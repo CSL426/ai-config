@@ -119,6 +119,19 @@ function renderSharedHooks(info: MemoryInfo): void {
   }
 }
 
+/** Every hook Codex holds back, a plugin's included; the rows above only know acg's own. */
+async function refreshCodexReview(): Promise<void> {
+  const accounts = await api()?.codex_hook_review();
+  $("#codex-review-list").replaceChildren(...(accounts ?? []).flatMap(({ home, waiting }) => {
+    if (waiting?.length === 0) return [];
+    const item = document.createElement("li");
+    item.textContent = waiting
+      ? `Codex（${home}）有 hook 待審：${waiting.join("、")}。請在這個帳號的 Codex 用 /hooks 審查。`
+      : `Codex（${home}）問不到 hook 的核准狀態。`;
+    return [item];
+  }));
+}
+
 function renderKeepalive(info: MemoryInfo): void {
   const toggle = $<HTMLInputElement>("#keepalive-toggle");
   const state = info.keepalive ?? {
@@ -516,6 +529,10 @@ onMemoryInfo((info) => {
   renderSharedHooks(info);
 });
 
-$("#automation-open").addEventListener("click", () => { showView("automation"); void refreshMemory(); });
+$("#automation-open").addEventListener("click", () => {
+  showView("automation");
+  void refreshMemory();
+  void refreshCodexReview();
+});
 $("#automation-back").addEventListener("click", goBack);
-$("#automation-refresh").addEventListener("click", () => { void refreshMemory(); });
+$("#automation-refresh").addEventListener("click", () => { void refreshMemory(); void refreshCodexReview(); });
