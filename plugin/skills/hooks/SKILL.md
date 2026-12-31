@@ -58,7 +58,8 @@ PostToolUse、SessionStart、UserPromptSubmit。Antigravity 的 UserPromptSubmit
 
 acg 部署後會逐一驗證各 CODEX_HOME 的共用 hook 與 Herdr 整合 hook，並用 Codex 回報的
 hash 記錄信任。自動信任無法完成時，請到對應的 Codex 輸入 `/hooks` 審查。`acg hooks list`
-會列出沒有共用 hook 信任紀錄的 home。其他 hook 由使用者在 Codex 審查。
+會列出沒有共用 hook 信任紀錄的 home，並直接問每個 Codex 帳號還有哪些 hook 待審（外掛的列外掛名稱，
+外掛更新後常要重審）。其他 hook 由使用者在 Codex 審查，不要代按。
 
 Windows 上 Codex 拿到的是 `acg __agy-hook --run <名稱> <hash>`,由 acg 用 Git Bash 跑。
 定義變更時，acg 部署後會重新驗證並記錄信任。hook 沒反應時看

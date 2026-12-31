@@ -75,6 +75,7 @@ export async function boot(page: Page, replies: Record<string, Reply[]> = {}, co
       set_reload_plugins: success,
       set_remote_control: success,
       set_keepalive: success,
+      codex_hook_review: [],
       memory_info: {
         ...success, data_root: "/tmp/data/memory", shared_path: "/tmp/shared-memory",
         shared_status: "ok", tracked: true, git_status: "dirty", changed_paths: ["memory/MEMORY.md"],

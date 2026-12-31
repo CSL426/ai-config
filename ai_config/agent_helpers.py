@@ -17,6 +17,7 @@ from typing import TypeVar
 from . import (
     agy_accounts,
     codex_archive,
+    codex_hook_trust,
     handoff,
     keepalive_limits,
     keepalive_runner,
@@ -304,6 +305,19 @@ def _launch_options(kind: str, model: str | None, effort: str | None) -> tuple[s
     return tuple(args)
 
 
+def _hooks_review(pane: str, home: Path | None = None) -> str:
+    """Which account's hooks wait and whose they are; the pane is gone by the time anyone reads this."""
+    if home is None:
+        pid = pane_agents.pane_pid(pane, pane_agents.CODEX)
+        # 讀不到行程就不知道是哪個帳號:不要猜成預設的那個
+        if not pid or not pane_agents._is_proc_available(pane_agents.PROC_ROOT):
+            return f"停在 Hooks need review，請先審查後再試。執行 {paths.ENTRYPOINT} hooks list 看是哪個帳號的哪些 hook"
+        home = Path(pane_agents.codex_env(pid).get("CODEX_HOME") or str(paths.CODEX_HOME))
+    waiting = codex_hook_trust.unapproved(home)
+    which = f"待審：{'、'.join(waiting)}。" if waiting else ""
+    return f"停在 Hooks need review（帳號 {home.name}）。{which}請由使用者在這個帳號的 Codex 用 /hooks 審查後再試"
+
+
 def _start_helper(
     pane: str, terminal: str, kind: str, label: str, initial: str, *, command: str = "",
     options: tuple[str, ...] = (),
@@ -351,7 +365,7 @@ def _start_helper(
 
     def check_hooks() -> None:
         if kind == "codex" and _HOOKS_REVIEW.search(_screen(pane)):
-            raise HelperError(f"{label} [{pane}] 停在 Hooks need review，請先審查後再試。")
+            raise HelperError(f"{label} [{pane}] {_hooks_review(pane)}。")
 
     def ready() -> bool | None:
         current = _pane(pane)
@@ -789,7 +803,7 @@ def _switch(
         if row.get("terminal_id") != terminal:
             raise HelperError(f"窗格 {pane} 的終端已更換")
         if _HOOKS_REVIEW.search(_screen(pane)):
-            raise HelperError(f"窗格 {pane} 停在 Hooks need review，請由使用者審查。")
+            raise HelperError(f"窗格 {pane} {_hooks_review(pane, new)}。")
         pid = pane_agents.pane_pid(pane, codex)
         env = pane_agents.codex_env(pid)
         if not (

@@ -267,6 +267,8 @@ interface AcgApi {
   select_project(path?: string): Promise<ProjectSelection>;
   onboarding_info(): Promise<OnboardingInfo>;
   memory_info(projectToken?: string): Promise<MemoryInfo>;
+  /** Asks every Codex account, so it takes a second or so; null = Codex could not say. */
+  codex_hook_review(): Promise<{ home: string; waiting: string[] | null }[]>;
   set_autopush(wanted: boolean): Promise<OperationResult>;
   set_handoff_reminder(enabled: boolean, threshold: number): Promise<OperationResult>;
   set_remember_host(host: RememberHost, enabled: boolean): Promise<OperationResult>;

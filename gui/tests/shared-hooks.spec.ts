@@ -45,3 +45,19 @@ test("側欄 hook 顯示 herdr 安裝條件", async ({ page }) => {
   await expect(item).toContainText("找得到 herdr 時依 context／用量更新側欄顏色");
   await expect(item).not.toContainText("跟著記憶開關");
 });
+
+test("待審的 hook 列出帳號與外掛名稱，核准完的帳號不列", async ({ page }) => {
+  await boot(page);
+  await page.evaluate(() => {
+    window.pywebview!.api.codex_hook_review = async () => [
+      { home: ".codex-set", waiting: ["外掛 tool@market（sessionStart、stop）"] },
+      { home: ".codex-csl", waiting: [] },
+      { home: ".codex", waiting: null },
+    ];
+  });
+  await page.locator("#automation-open").click();
+  const items = page.locator("#codex-review-list li");
+  await expect(items).toHaveCount(2);
+  await expect(items.nth(0)).toContainText("Codex（.codex-set）有 hook 待審：外掛 tool@market（sessionStart、stop）");
+  await expect(items.nth(1)).toContainText("Codex（.codex）問不到");
+});

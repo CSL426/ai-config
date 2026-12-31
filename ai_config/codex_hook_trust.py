@@ -423,14 +423,32 @@ def approve(hooks_path: Path, hooks_bytes: bytes, selected: list[Candidate],
 
 
 def unapproved(home: Path) -> "list[str] | None":
-    """The enabled hooks Codex will not run until someone approves them; None when it cannot say."""
+    """The enabled hooks Codex will not run until someone approves them; None when it cannot say.
+
+    A plugin's hooks are one item under the plugin's name: its update is what
+    asks for the review, and its command lines do not say whose they are.
+    """
     try:
         with _server(home.absolute(), _ASK_LIMIT) as (rpc, cwd):
             rows = _inventory(rpc, cwd)
     except _SERVER_ERRORS:
         return None
-    return [
-        f"{row.get('eventName') or '?'}:{str(row.get('command') or row.get('key') or '')[:80]}"
-        for row in rows
-        if row.get("enabled") is not False and row.get("trustStatus") in ("untrusted", "modified")
-    ]
+    found: list[str] = []
+    plugins: dict[str, list[str]] = {}
+    for row in rows:
+        if row.get("enabled") is False or row.get("trustStatus") not in ("untrusted", "modified"):
+            continue
+        event = str(row.get("eventName") or "?")
+        if row.get("pluginId"):
+            plugins.setdefault(str(row["pluginId"]), []).append(event)
+        else:
+            found.append(f"{event}:{str(row.get('command') or row.get('key') or '')[:80]}")
+    return [f"外掛 {name}（{'、'.join(events)}）" for name, events in plugins.items()] + found
+
+
+def review_state() -> list[dict]:
+    """What each Codex account still waits on: `waiting` is None when Codex cannot say."""
+    from .shared_hooks import codex_homes
+
+    return [{"home": home.name, "waiting": unapproved(home)}
+            for home in codex_homes() if (home / "config.toml").is_file()]

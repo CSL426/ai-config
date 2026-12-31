@@ -8,7 +8,7 @@ import sqlite3
 import tempfile
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -418,3 +418,38 @@ def test_snapshot_handles_extended_length_home(tmp_path):
     _state(tmp_path / "state_5.sqlite")
     trust._snapshot_states(Path("\\\\?\\" + str(tmp_path.resolve())), cwd)
     assert (cwd / "state_5.sqlite").is_file()
+
+
+@contextmanager
+def _says(rows):
+    yield _server(Path("config.toml"), rows), Path()
+
+
+def test_waiting_plugin_hooks_are_named_by_plugin(monkeypatch):
+    """2026-12-30: a plugin update asked for review again and nothing said which plugin it was."""
+    def row(event, status, plugin=None, **more):
+        return {"eventName": event, "trustStatus": status, "pluginId": plugin,
+                "command": "bash run.sh", "enabled": True, **more}
+
+    rows = [
+        row("sessionStart", "modified", "tool@market"), row("stop", "modified", "tool@market"),
+        row("stop", "trusted", "other@market"), row("stop", "untrusted", "off@market", enabled=False),
+        row("preToolUse", "untrusted"),
+    ]
+    monkeypatch.setattr(trust, "_server", lambda home, limit=None: _says(rows))
+    assert trust.unapproved(Path("/x/.codex")) == [
+        "外掛 tool@market（sessionStart、stop）", "preToolUse:bash run.sh",
+    ]
+
+
+def test_review_state_covers_every_account_with_a_config(tmp_path, monkeypatch):
+    homes = [tmp_path / name for name in (".codex", ".codex-a", ".codex-b")]
+    for home in homes:
+        home.mkdir()
+    for home in homes[1:]:
+        (home / "config.toml").write_text("", encoding="utf-8")
+    monkeypatch.setattr(shared_hooks, "codex_homes", lambda: homes)
+    monkeypatch.setattr(trust, "unapproved", lambda home: None if home.name == ".codex-b" else ["x"])
+    assert trust.review_state() == [
+        {"home": ".codex-a", "waiting": ["x"]}, {"home": ".codex-b", "waiting": None},
+    ]

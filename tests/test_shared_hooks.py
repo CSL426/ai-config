@@ -1202,3 +1202,20 @@ def test_a_hook_whose_script_is_gone_is_named(home: Path) -> None:
 ])
 def test_only_plain_absolute_script_paths_are_judged(home: Path, command: object) -> None:
     assert shared_hooks._missing_script(command) == ""
+
+
+def test_the_list_says_what_each_codex_account_still_waits_on(
+    world: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+) -> None:
+    from ai_config.commands.hooks import run_hooks
+
+    monkeypatch.setattr(codex_hook_trust, "review_state", lambda: [
+        {"home": ".codex-a", "waiting": ["外掛 tool@market（stop）"]},
+        {"home": ".codex-b", "waiting": []}, {"home": ".codex-c", "waiting": None},
+    ])
+    assert run_hooks(["list"]) == 0
+    captured = capsys.readouterr()
+    text = captured.out + captured.err
+    assert "Codex(.codex-a)有 hook 待審:外掛 tool@market（stop）" in text
+    assert ".codex-b" not in text
+    assert "Codex(.codex-c)問不到" in text

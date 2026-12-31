@@ -454,6 +454,19 @@ class ManagementApi:
         finally:
             self._lock.release()
 
+    def codex_hook_review(self):
+        """The hooks each Codex account still waits on.
+
+        Apart from memory_info because it starts Codex once per account;
+        read-only, so it does not take the action lock.
+        """
+        from .codex_hook_trust import review_state
+
+        try:
+            return review_state()
+        except (OSError, RuntimeError, ValueError):
+            return []
+
     def set_handoff_reminder(self, enabled, threshold=70):
         """Configure the Claude Code reminder under the GUI action lock."""
         if (not isinstance(enabled, bool) or type(threshold) is not int

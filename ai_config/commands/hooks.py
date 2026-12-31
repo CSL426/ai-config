@@ -66,6 +66,7 @@ def _list() -> int:
     )
     log_info(f"安裝:{ENTRYPOINT} hooks enable <名稱>")
     _list_shared()
+    _list_waiting()
     return 0
 
 
@@ -110,6 +111,18 @@ def _list_shared() -> None:
             f"Codex({home.name})尚無這些 hook 的信任紀錄。"
             f"執行 {ENTRYPOINT} apply codex 後可用 /hooks 檢查"
         )
+
+
+def _list_waiting() -> None:
+    """Every hook Codex holds back, a plugin's included; the shared list above only knows acg's own."""
+    from ..codex_hook_trust import review_state
+
+    for account in review_state():
+        if account["waiting"] is None:
+            log_warn(f"Codex({account['home']})問不到 hook 的核准狀態")
+        elif account["waiting"]:
+            log_warn(f"Codex({account['home']})有 hook 待審:{'、'.join(account['waiting'])}。"
+                     "在這個帳號的 Codex 用 /hooks 審查;沒審查前派工會停在那個畫面")
 
 
 def _sync(*, dry_run: bool, accept: "str | None" = None) -> int:
