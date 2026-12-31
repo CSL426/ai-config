@@ -1,6 +1,7 @@
 """Exercise the global rule through the real CLI with a disposable home."""
 
 import os
+from pathlib import Path
 
 import pytest
 from test_apply_projection import run_ai_config, write
@@ -248,3 +249,33 @@ def test_a_plain_file_named_gemini_does_not_block_memory(tmp_path):
         assert result.returncode == 0, result.stderr
     assert memory_paths.BLOCK_BEGIN not in (home / ".claude/CLAUDE.md").read_text(encoding="utf-8")
     assert (home / ".gemini").read_text() == "not a folder"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a symlink")
+def test_the_preview_works_when_the_temp_folder_is_reached_through_a_link(tmp_path, monkeypatch):
+    """macOS: /var is a link to /private/var, so every temporary folder there is."""
+    from test_gui_preview_flow import _drive
+
+    repo, home = make_full_repo(tmp_path)
+    (home / ".gemini").mkdir(exist_ok=True)
+    (tmp_path / "real-temp").mkdir()
+    (tmp_path / "temp").symlink_to(tmp_path / "real-temp", target_is_directory=True)
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "temp"))
+    out = _drive(repo, home, [["preview_apply", ["agy", "settings"]], ["confirm_apply", "preview_apply"]])
+    assert out["confirm_apply"]["code"] == 0, out
+    assert (home / GLOBAL).is_file()
+
+
+@pytest.mark.parametrize("name", [".claude/CLAUDE.md", OLD])
+def test_status_names_a_file_that_is_not_utf8_and_goes_on(tmp_path, name):
+    repo, home = make_full_repo(tmp_path)
+    write(home / ".claude/CLAUDE.md", memory_paths.RULES_BLOCK)
+    write(home / GLOBAL, "")
+    (home / GLOBAL).write_bytes(memory_paths.AGY_RULES.encode())
+    write(home / OLD, memory_paths.RULES_BLOCK)
+    (home / name).write_bytes("規則".encode("big5"))
+    result = run_ai_config(repo, home, "status")
+    text = result.stdout + result.stderr
+    assert "Traceback" not in text
+    assert Path(name).name in text and "UTF-8" in text
+    assert "Plugin versions" in text

@@ -160,7 +160,8 @@ def plan(tools: list[str], category: str, *, include_herdr: bool = False) -> App
     validate_category(category)
     if (not tools and not include_herdr) or any(tool not in paths.ALL_TOOLS for tool in tools):
         raise ValueError("Unknown tool")
-    temporary = Path(tempfile.mkdtemp(prefix="acg-apply-review-"))
+    # macOS 的暫存目錄經過 /var 這個連結,當成 HOME 時路徑檢查會拒絕:先換成真的位置
+    temporary = Path(tempfile.mkdtemp(prefix="acg-apply-review-")).resolve()
     shadow = temporary / "home"
     shadow.mkdir()
     try:

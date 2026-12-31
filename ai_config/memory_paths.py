@@ -538,8 +538,18 @@ def agy_rules_current() -> bool:
     return path.is_file() and path.read_bytes() == AGY_RULES.encode()
 
 
+def _text_as_it_is(path: Path) -> str:
+    """Unlike `_read_text` a BOM stays, since it is the user's, and another encoding names the file."""
+    if not path.is_file():
+        return ""
+    try:
+        return path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise RuntimeError(f"{path.as_posix()} 不是 UTF-8，無法讀取") from exc
+
+
 def live_memory_enabled() -> bool:
-    text = _read_text(rules_target(live_rules_path()))
+    text = _text_as_it_is(rules_target(live_rules_path()))
     _validate_block(text)
     return has_block(text)
 
@@ -567,15 +577,9 @@ def install_agy_rules() -> bool:
     return changed
 
 
-def _legacy_agy_text() -> str:
-    """The old rule as it is on disk: a BOM is the user's, so it is not dropped like elsewhere."""
-    path = rules_target(legacy_agy_rules_path())
-    return path.read_bytes().decode("utf-8") if path.is_file() else ""
-
-
 def legacy_agy_change() -> "tuple[str, str | None] | None":
     """(now, after) for the old rule file, after None when nothing of the user's is left; raises if unreadable."""
-    current = _legacy_agy_text()
+    current = _text_as_it_is(rules_target(legacy_agy_rules_path()))
     updated = without_legacy_agy_block(current)
     if current == updated:
         return None
