@@ -10,6 +10,7 @@ on:
     paths:
       - "ai_config/**"
       - "tests/**"
+      - "scripts/ci_tests.py"
       - "pytest.ini"
       - "pyproject.toml"
       - "install.sh"
@@ -20,6 +21,7 @@ on:
     paths:
       - "ai_config/**"
       - "tests/**"
+      - "scripts/ci_tests.py"
       - "pytest.ini"
       - "pyproject.toml"
       - "install.sh"
@@ -30,7 +32,7 @@ on:
 
 jobs:
   test:
-    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}${{ matrix.share && format(' ({0})', matrix.share) || '' }}
     runs-on: ${{ matrix.os }}
     # 卡住時別空等到 GitHub 預設的六小時上限
     timeout-minutes: 30
@@ -39,8 +41,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest]
         python-version: ["3.11", "3.12"]
+        # Windows 開程式慢,同一批測試要 Linux 的八倍時間:分三台跑
+        include:
+          - {os: windows-latest, python-version: "3.11", share: 1/3}
+          - {os: windows-latest, python-version: "3.11", share: 2/3}
+          - {os: windows-latest, python-version: "3.11", share: 3/3}
+          - {os: windows-latest, python-version: "3.12", share: 1/3}
+          - {os: windows-latest, python-version: "3.12", share: 2/3}
+          - {os: windows-latest, python-version: "3.12", share: 3/3}
 
     steps:
       - name: Check out repository
@@ -63,7 +73,7 @@ jobs:
           echo "ACG_HOOK_BIN=hook/target/release/acg-hook${{ runner.os == 'Windows' && '.exe' || '' }}" >> "$GITHUB_ENV"
 
       - name: Run tests
-        run: python -m pytest tests/
+        run: python scripts/ci_tests.py ${{ matrix.share || '1/1' }}
 
       - name: Run static checks
         run: ruff check ai_config tests scripts
