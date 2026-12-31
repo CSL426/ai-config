@@ -51,3 +51,15 @@ def test_a_failing_file_fails_the_share(tmp_path, monkeypatch) -> None:
     assert script.main() == 0
     (tmp_path / "tests/test_bad.py").write_text("def test_b(): assert 0\n", encoding="utf-8")
     assert script.main() == 1
+
+
+def test_a_file_that_hangs_is_stopped_and_named(tmp_path, monkeypatch, capsys) -> None:
+    script = _script()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_hangs.py").write_text(
+        "import time\nprint('got this far', flush=True)\ndef test_a(): time.sleep(60)\n", encoding="utf-8")
+    monkeypatch.setattr(script, "ROOT", tmp_path)
+    monkeypatch.setattr(script, "LIMIT_SECONDS", 5)
+    assert script.main() == 1
+    printed = capsys.readouterr().out
+    assert "FAIL" in printed and "test_hangs.py" in printed and "stopped after 5 seconds" in printed

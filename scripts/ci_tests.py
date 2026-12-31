@@ -9,13 +9,15 @@ import os
 import subprocess
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 # 一份比對整個原始碼資料夾,會看到別的測試寫出來的快取;一份掃真的家目錄
 ALONE = ("test_windows_apply_skills.py", "test_memory_rekey.py")
 NOTHING_COLLECTED = 5
+# 比 workflow 的 30 分鐘短:卡住時由這裡停掉,記錄裡才留得下是哪一支、停在哪一行
+LIMIT_SECONDS = 15 * 60
 
 
 def share(index: int, count: int) -> list[Path]:
@@ -26,11 +28,25 @@ def share(index: int, count: int) -> list[Path]:
 
 def run(path: Path) -> tuple[Path, int, str, float]:
     started = time.monotonic()
-    done = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(path)],
-        cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", check=False,
-    )
-    return path, done.returncode, done.stdout, time.monotonic() - started
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(path)]
+    try:
+        done = subprocess.run(
+            command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False, timeout=LIMIT_SECONDS,
+        )
+        code, output = done.returncode, done.stdout
+    except subprocess.TimeoutExpired as exc:
+        code, output = 1, (exc.stdout or b"") + f"\nstopped after {LIMIT_SECONDS} seconds".encode()
+    return path, code, output.decode("utf-8", "replace"), time.monotonic() - started
+
+
+def report(result: tuple[Path, int, str, float]) -> bool:
+    """Say how the file went as soon as it is done; whether it passed."""
+    path, code, output, took = result
+    passed = code in (0, NOTHING_COLLECTED)
+    print(f"{'ok  ' if passed else 'FAIL'} {took:4.0f}s  {path.name}", flush=True)
+    if not passed:
+        print(f"{output}\n{'=' * 60}", flush=True)
+    return passed
 
 
 def main(argument: str = "1/1") -> int:
@@ -38,17 +54,14 @@ def main(argument: str = "1/1") -> int:
     if not 1 <= index <= count:
         raise SystemExit(f"no such share: {argument}")
     files = share(index, count)
-    together = [path for path in files if path.name not in ALONE]
+    # 有些測試複製整個 ai_config 再比對資料夾:先把快取寫齊,才不會剛好看到別的行程正在寫
+    subprocess.run([sys.executable, "-m", "compileall", "-q", "ai_config"], cwd=ROOT, check=False)
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 2) as pool:
-        results = list(pool.map(run, together))
-    results += [run(path) for path in files if path.name in ALONE]
-    failed = [row for row in results if row[1] not in (0, NOTHING_COLLECTED)]
-    for path, _code, output, _took in failed:
-        print(f"\n{'=' * 20} {path.name}\n{output}")
-    for path, _code, _output, took in sorted(results, key=lambda row: -row[3])[:5]:
-        print(f"{took:6.0f}s  {path.name}")
-    print(f"share {argument}: {len(results)} files, {len(failed)} failed")
-    return 1 if failed or not results else 0
+        waiting = [pool.submit(run, path) for path in files if path.name not in ALONE]
+        passed = [report(done.result()) for done in as_completed(waiting)]
+    passed += [report(run(path)) for path in files if path.name in ALONE]
+    print(f"share {argument}: {len(passed)} files, {passed.count(False)} failed")
+    return 0 if passed and all(passed) else 1
 
 
 if __name__ == "__main__":
