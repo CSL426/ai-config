@@ -293,11 +293,12 @@ def preflight_rules(*, enabling: bool) -> None:
     for path in instruction_paths():
         target = rules_target(path)
         _validate_block(_read_text(target))
-    if enabling:
-        preflight_agy_rules()
-    else:
-        assert_plain_path(agy_rules_path(), directory=False)
-    _validate_block(_read_text(rules_target(legacy_agy_rules_path())))
+    if agy_present():
+        if enabling:
+            preflight_agy_rules()
+        else:
+            assert_plain_path(agy_rules_path(), directory=False)
+        legacy_agy_change()
     assert_plain_path(REMEMBER_USER_CONFIG, directory=False)
     _read_user_config()
     assert_plain_path(MEMORY_LINK.parent, directory=True)
@@ -543,8 +544,9 @@ def live_memory_enabled() -> bool:
     return has_block(text)
 
 
-def agy_size_warning() -> str:
-    live = rules_target(live_rules_path())
+def agy_size_warning(live: "Path | None" = None) -> str:
+    """`live` is the preview's copy of CLAUDE.md, which already holds what the apply will write."""
+    live = live or rules_target(live_rules_path())
     # agy 是把引入的內容展開後才算大小,外層這幾行也算在內
     limit = AGY_FILE_LIMIT - len(AGY_RULES.encode()) + len(AGY_INCLUDE.encode())
     size = live.stat().st_size if live.exists() else 0
@@ -561,8 +563,23 @@ def install_agy_rules() -> bool:
     if changed:
         _write_text_atomic(agy_rules_path(), AGY_RULES)
     if live_memory_enabled() and agy_rules_current():
-        remove_agy_rules()
+        changed = remove_agy_rules() or changed
     return changed
+
+
+def _legacy_agy_text() -> str:
+    """The old rule as it is on disk: a BOM is the user's, so it is not dropped like elsewhere."""
+    path = rules_target(legacy_agy_rules_path())
+    return path.read_bytes().decode("utf-8") if path.is_file() else ""
+
+
+def legacy_agy_change() -> "tuple[str, str | None] | None":
+    """(now, after) for the old rule file, after None when nothing of the user's is left; raises if unreadable."""
+    current = _legacy_agy_text()
+    updated = without_legacy_agy_block(current)
+    if current == updated:
+        return None
+    return current, updated if updated.strip("\ufeff \t\r\n") else None
 
 
 def without_legacy_agy_block(text: str) -> str:
@@ -580,15 +597,16 @@ def without_legacy_agy_block(text: str) -> str:
 
 def remove_agy_rules() -> bool:
     """Retire only the old standalone memory block."""
-    path = rules_target(legacy_agy_rules_path())
-    current = _read_text(path)
-    updated = without_legacy_agy_block(current)
-    if current == updated:
+    if not agy_present():
         return False
-    if updated.strip():
-        _write_text_atomic(path, updated)
-    else:
+    change = legacy_agy_change()
+    if change is None:
+        return False
+    path = legacy_agy_rules_path()
+    if change[1] is None:
         _unlink_file(path)
+    else:
+        _write_text_atomic(path, change[1])
     return True
 
 

@@ -188,11 +188,8 @@ def _rules(result: MemoryPlan, *, enabling: bool) -> None:
             "modify" if path.exists() else "add", path, "引入 Claude 全域規則",
             tool="agy", source=path if path.exists() else None,
         )
-    legacy = memory_paths.legacy_agy_rules_path()
-    text = memory_paths._read_text(legacy)
-    remaining = memory_paths.without_legacy_agy_block(text)
-    if remaining != text:
-        _text_change(result, legacy, remaining if remaining.strip() else None,
+    if memory_paths.agy_present() and (change := memory_paths.legacy_agy_change()):
+        _text_change(result, memory_paths.legacy_agy_rules_path(), change[1],
                      "移除舊版記憶區塊，保留其他內容", tool="agy")
 
 

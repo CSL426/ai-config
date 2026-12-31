@@ -177,3 +177,74 @@ def test_no_claude_instructions_and_skills_only_leave_rules_alone(tmp_path):
     assert result.returncode == 0, result.stderr
     assert (home / GLOBAL).read_bytes() == b"foreign"
     assert (home / OLD).read_bytes() == before
+
+
+@pytest.mark.parametrize("broken", [memory_paths.BLOCK_BEGIN.encode(), b"\xff\xfe not utf-8"])
+def test_a_broken_old_file_stops_before_anything_is_written(tmp_path, broken):
+    repo, home = make_full_repo(tmp_path)
+    write(home / ".claude/CLAUDE.md", memory_paths.RULES_BLOCK)
+    write(home / OLD, "")
+    (home / OLD).write_bytes(broken)
+    before = {p: p.read_bytes() for p in home.rglob("*") if p.is_file()}
+    result = run_ai_config(repo, home, "apply", "all", "--category", "settings")
+    assert result.returncode != 0
+    after = {p: p.read_bytes() for p in home.rglob("*") if p.is_file() and ".ai-config-backup" not in p.parts}
+    assert {p: after.get(p) for p in before} == before
+    assert not (home / GLOBAL).exists()
+
+
+def test_the_users_bom_stays_and_a_bom_alone_is_nothing(tmp_path):
+    repo, home = make_full_repo(tmp_path)
+    write(home / ".claude/CLAUDE.md", memory_paths.RULES_BLOCK)
+    block = memory_paths.RULES_BLOCK.replace("\n", "\r\n").encode()
+    for own, left in ((b"mine\r\n", b"\xef\xbb\xbfmine\r\n"), (b"", None)):
+        write(home / OLD, "")
+        (home / OLD).write_bytes(b"\xef\xbb\xbf" + own + block)
+        result = run_ai_config(repo, home, "apply", "agy", "--category", "settings")
+        assert result.returncode == 0, result.stderr
+        assert ((home / OLD).read_bytes() if (home / OLD).exists() else None) == left
+
+
+@pytest.mark.parametrize("live, shared, warned", [("small", "large", True), ("large", "small", False)])
+def test_the_preview_measures_what_will_be_there(tmp_path, live, shared, warned):
+    from test_gui_preview_flow import _drive
+
+    text = {"small": "short\n", "large": "x" * 24_500}
+    repo, home = make_full_repo(tmp_path)
+    (home / ".gemini").mkdir(exist_ok=True)
+    write(home / ".claude/CLAUDE.md", text[live])
+    write(repo / "claude/CLAUDE.md", text[shared])
+    out = _drive(repo, home, [["preview_apply", ["all", "settings"]]])
+    assert any("截斷" in line for line in out["preview_apply"]["warnings"]) == warned
+
+
+def test_the_desktop_app_leaves_agy_out_where_it_is_not_installed(tmp_path):
+    from test_gui_preview_flow import _drive
+
+    repo, home = make_full_repo(tmp_path)
+    assert run_ai_config(repo, home, "memory", "enable").returncode == 0
+    tools = [e["tool"] for e in _drive(repo, home, [["memory_info", None]])["memory_info"]["entries"]]
+    assert tools == ["claude", "codex"]
+
+
+def test_an_old_block_left_beside_the_import_is_reported_and_removed(tmp_path):
+    repo, home = make_full_repo(tmp_path)
+    write(home / ".claude/CLAUDE.md", memory_paths.RULES_BLOCK)
+    write(home / GLOBAL, "")
+    (home / GLOBAL).write_bytes(memory_paths.AGY_RULES.encode())
+    write(home / OLD, memory_paths.RULES_BLOCK)
+    status = run_ai_config(repo, home, "status", "agy")
+    assert "acg-memory.md" in status.stdout + status.stderr
+    applied = run_ai_config(repo, home, "apply", "agy", "--category", "settings")
+    assert "acg-memory.md" in applied.stdout + applied.stderr
+    assert not (home / OLD).exists()
+
+
+def test_a_plain_file_named_gemini_does_not_block_memory(tmp_path):
+    repo, home = make_full_repo(tmp_path)
+    write(home / ".gemini", "not a folder")
+    for action in ("enable", "disable"):
+        result = run_ai_config(repo, home, "memory", action)
+        assert result.returncode == 0, result.stderr
+    assert memory_paths.BLOCK_BEGIN not in (home / ".claude/CLAUDE.md").read_text(encoding="utf-8")
+    assert (home / ".gemini").read_text() == "not a folder"

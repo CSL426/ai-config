@@ -354,7 +354,9 @@ def plan(tools: list[str], category: str, *, include_herdr: bool = False) -> App
         if herdr_change:
             warnings = list(herdr_change.notes)
             _add_herdr_preview(herdr_change, temporary, before, after, files, changes)
-        if "agy" in tools and category != "skills" and (warning := memory_paths.agy_size_warning()):
+        if "agy" in tools and category != "skills" and (warning := memory_paths.agy_size_warning(
+            shadow / memory_paths.rules_target(memory_paths.live_rules_path()).relative_to(paths.HOME)
+        )):
             warnings.append(warning)
         result = ApplyPlan(
             temporary,

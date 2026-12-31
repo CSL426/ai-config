@@ -367,7 +367,10 @@ def _report_agy_rules() -> bool:
         if not (memory_paths.live_rules_path().is_file() or memory_paths.source_rules_path().is_file()):
             return False
         if memory_paths.agy_rules_current():
-            return False
+            if not (memory_paths.live_memory_enabled() and memory_paths.legacy_agy_change()):
+                return False
+            log_warn("- ~/.gemini/config/rules/acg-memory.md 的舊記憶區塊 (apply 會移除)")
+            return True
         label = memory_paths.AGY_RULES_LABEL
         if memory_paths.agy_rules_path().exists():
             log_warn(f"~ {label} (不同)")

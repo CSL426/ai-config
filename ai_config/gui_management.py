@@ -393,6 +393,8 @@ class ManagementApi:
             for tool, path in (("claude", memory_paths.live_rules_path()),
                                ("codex", memory_paths.codex_rules_path()),
                                ("agy", memory_paths.agy_rules_path())):
+                if tool == "agy" and not memory_paths.agy_present():
+                    continue
                 entry = memory_index.entry_status(path)
                 entries.append({"tool": tool, "path": path.as_posix(),
                                 "status": entry["status"], "reason": entry["reason"],

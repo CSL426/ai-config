@@ -91,7 +91,7 @@ def prepare_instruction_blocks(
         if live.is_file() or memory_paths.source_rules_path().is_file():
             memory_paths.preflight_agy_rules()
             if memory_paths.live_memory_enabled():
-                memory_paths.rules_target(memory_paths.legacy_agy_rules_path())
+                memory_paths.legacy_agy_change()
             # The preview worker has no data repo. Stage the decision alongside settings.
             (stages["agy"] / memory_paths.AGY_RULES_NAME).write_bytes(memory_paths.AGY_RULES.encode())
     for tool, name in (("claude", "CLAUDE.md"), ("codex", "AGENTS.md")):

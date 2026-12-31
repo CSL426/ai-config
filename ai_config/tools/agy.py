@@ -173,8 +173,11 @@ def apply_internal(src: Path, dst: Path, *, category: str = "all") -> None:
 
     if includes(category, "settings"):
         if (src / memory_paths.AGY_RULES_NAME).is_file():
+            retired = memory_paths.live_memory_enabled() and memory_paths.legacy_agy_change()
             if memory_paths.install_agy_rules():
                 log_success(memory_paths.AGY_RULES_LABEL)
+                if retired:
+                    log_success("移除 ~/.gemini/config/rules/acg-memory.md 的舊記憶區塊")
             if warning := memory_paths.agy_size_warning():
                 log_warn(warning)
         if (src / "mcp_config.json").is_file():
