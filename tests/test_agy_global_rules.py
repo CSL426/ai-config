@@ -279,3 +279,31 @@ def test_status_names_a_file_that_is_not_utf8_and_goes_on(tmp_path, name):
     assert "Traceback" not in text
     assert Path(name).name in text and "UTF-8" in text
     assert "Plugin versions" in text
+
+
+@pytest.mark.parametrize("whole", [False, True])
+@pytest.mark.parametrize("desktop", [False, True])
+def test_a_linked_claude_file_is_read_and_never_stops_agy(tmp_path, whole, desktop):
+    """Dotfile managers link it. agy only reads it, so the rest of agy must still be applied."""
+    from test_gui_preview_flow import _drive
+
+    repo, home = make_full_repo(tmp_path)
+    (home / ".gemini").mkdir(exist_ok=True)
+    dotfiles = tmp_path / "dotfiles"
+    write(dotfiles / "CLAUDE.md", memory_paths.RULES_BLOCK)
+    link = home / ".claude" if whole else home / ".claude/CLAUDE.md"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    symlink(link, dotfiles if whole else dotfiles / "CLAUDE.md", directory=whole)
+    before = (dotfiles / "CLAUDE.md").read_bytes()
+    if desktop:
+        out = _drive(repo, home, [["preview_apply", ["agy", "settings"]], ["confirm_apply", "preview_apply"]])
+        assert out["confirm_apply"]["code"] == 0, out
+    else:
+        write(home / OLD, memory_paths.RULES_BLOCK)
+        result = run_ai_config(repo, home, "apply", "agy")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert not (home / OLD).exists()
+        assert "acg-global" not in run_ai_config(repo, home, "status", "agy").stdout
+    assert (home / GLOBAL).read_bytes() == memory_paths.AGY_RULES.encode()
+    assert (home / ".gemini/antigravity-cli/settings.json").is_file()
+    assert link.is_symlink() and (dotfiles / "CLAUDE.md").read_bytes() == before

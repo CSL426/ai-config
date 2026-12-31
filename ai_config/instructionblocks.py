@@ -87,8 +87,7 @@ def prepare_instruction_blocks(
     if "agy" in stages:
         from . import memory_paths
 
-        live = memory_paths.rules_target(memory_paths.live_rules_path())
-        if live.is_file() or memory_paths.source_rules_path().is_file():
+        if memory_paths.live_rules_path().is_file() or memory_paths.source_rules_path().is_file():
             memory_paths.preflight_agy_rules()
             if memory_paths.live_memory_enabled():
                 memory_paths.legacy_agy_change()

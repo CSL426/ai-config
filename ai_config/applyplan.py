@@ -109,7 +109,8 @@ def _sources(tools: list[str], category: str) -> list[Path]:
                 for p in ("settings.json", "mcp_config.json")
             ]
             roots += [claude / "mcp.json", claude / "plugins", claude / "CLAUDE.md"]
-            roots.append(memory_paths.rules_target(memory_paths.live_rules_path()))
+            if live := memory_paths.plain_live_rules():
+                roots.append(live)
     if category in ("all", "skills"):
         roots.append(claude / "skills")
         for tool in tools:
@@ -195,8 +196,8 @@ def plan(tools: list[str], category: str, *, include_herdr: bool = False) -> App
             destinations = managed_destinations(tools, stages, category=category)
             roots = list(dict.fromkeys(row[2] for row in destinations))
             # agy reads the live block even in an agy-only preview.
-            if "agy" in tools and category != "skills":
-                roots.append(memory_paths.live_rules_path())
+            if "agy" in tools and category != "skills" and (live := memory_paths.plain_live_rules()):
+                roots.append(live)
             # Include the shared alias itself as well as its physical destination.
             if "codex" in tools and category != "skills":
                 roots.append(paths.CODEX_HOME / "AGENTS.md")
@@ -356,7 +357,7 @@ def plan(tools: list[str], category: str, *, include_herdr: bool = False) -> App
             warnings = list(herdr_change.notes)
             _add_herdr_preview(herdr_change, temporary, before, after, files, changes)
         if "agy" in tools and category != "skills" and (warning := memory_paths.agy_size_warning(
-            shadow / memory_paths.rules_target(memory_paths.live_rules_path()).relative_to(paths.HOME)
+            shadow / live.relative_to(paths.HOME) if (live := memory_paths.plain_live_rules()) else None
         )):
             warnings.append(warning)
         result = ApplyPlan(

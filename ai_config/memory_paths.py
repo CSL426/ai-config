@@ -548,15 +548,22 @@ def _text_as_it_is(path: Path) -> str:
         raise RuntimeError(f"{path.as_posix()} 不是 UTF-8，無法讀取") from exc
 
 
+def plain_live_rules() -> "Path | None":
+    """CLAUDE.md for the preview's copy of the home; None when it is reached through a link."""
+    path = live_rules_path()
+    return None if any(is_reparse_point(part) for part in (path, *path.parents)) else path
+
+
 def live_memory_enabled() -> bool:
-    text = _text_as_it_is(rules_target(live_rules_path()))
+    # 這裡只讀,agy 引入時也會跟著連結走:用 dotfiles 連結過來的 CLAUDE.md 照讀,不要擋
+    text = _text_as_it_is(live_rules_path())
     _validate_block(text)
     return has_block(text)
 
 
 def agy_size_warning(live: "Path | None" = None) -> str:
     """`live` is the preview's copy of CLAUDE.md, which already holds what the apply will write."""
-    live = live or rules_target(live_rules_path())
+    live = live or live_rules_path()
     # agy 是把引入的內容展開後才算大小,外層這幾行也算在內
     limit = AGY_FILE_LIMIT - len(AGY_RULES.encode()) + len(AGY_INCLUDE.encode())
     size = live.stat().st_size if live.exists() else 0
