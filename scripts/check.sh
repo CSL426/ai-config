@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 fails=0
 
-ruff check ai_config tests >"$work/ruff" 2>&1 & ruff=$!
+ruff check ai_config tests scripts >"$work/ruff" 2>&1 & ruff=$!
 pyright >"$work/pyright" 2>&1 & types=$!
 # 跟 CI 同一支:整套,或只跑指名的幾份
 python scripts/ci_tests.py "$@" >"$work/tests" 2>&1 || { fails=1; grep -E "^(FAIL |E  |FAILED|ERROR)" "$work/tests" | head -60; }

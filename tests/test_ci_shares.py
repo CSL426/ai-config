@@ -22,9 +22,11 @@ def _script():
     return module
 
 
+@pytest.mark.parametrize("cores", ["4", "16"])
 @pytest.mark.parametrize("count", [1, 3])
-def test_every_part_of_every_file_is_in_exactly_one_share(count: int) -> None:
+def test_every_part_of_every_file_is_in_exactly_one_share(count: int, cores: str, monkeypatch) -> None:
     script = _script()
+    monkeypatch.setenv("ACG_CHECK_JOBS", cores)
     dealt = Counter((path.name, part) for index in range(1, count + 1) for path, part in script.share(index, count))
     assert set(dealt.values()) == {1}
     parts: dict[str, list[str]] = {}

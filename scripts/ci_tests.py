@@ -21,23 +21,29 @@ NOTHING_COLLECTED = 5
 LIMIT_SECONDS = 15 * 60
 # 每這麼多位元組拆一份;檔案大小只是粗估時間,夠用
 PART_BYTES = 25_000
+# 核心少的時候大家都在排 CPU,拆開只是多付啟動的時間(4 核實測慢 14 秒)
+PARTS_NEED_JOBS = 8
 
 Unit = tuple[Path, str]
 
 
-def units() -> list[Unit]:
+def units(split: bool = True) -> list[Unit]:
     """(file, part) for everything there is to run, the largest pieces first."""
     found = []
     for path in (ROOT / "tests").glob("test_*.py"):
         size = path.stat().st_size
-        parts = 1 + size // PART_BYTES
+        parts = 1 + size // PART_BYTES if split else 1
         found += [(-size // parts, path.name, path, f"{index}/{parts}") for index in range(1, parts + 1)]
     return [(path, part) for _size, _name, path, part in sorted(found)]
 
 
+def jobs() -> int:
+    return int(os.environ.get("ACG_CHECK_JOBS") or min(os.cpu_count() or 2, 16))
+
+
 def share(index: int, count: int) -> list[Unit]:
-    """Every part of every file lands in exactly one share."""
-    return units()[index - 1::count]
+    """Every part of every file lands in exactly one share; a long file is spread over the machines."""
+    return units(split=count > 1 or jobs() >= PARTS_NEED_JOBS)[index - 1::count]
 
 
 def run(unit: Unit) -> tuple[Unit, int, str, float]:
@@ -80,17 +86,17 @@ def choose(arguments: "tuple[str, ...]") -> list[Unit]:
 
 def main(*arguments: str) -> int:
     chosen = choose(arguments)
-    jobs = int(os.environ.get("ACG_CHECK_JOBS") or min(os.cpu_count() or 2, 16))
     # 有些測試複製整個 ai_config 再比對資料夾:先把快取寫齊,才不會剛好看到別的行程正在寫
     subprocess.run([sys.executable, "-m", "compileall", "-q", "ai_config"], cwd=ROOT, check=False)
     passed: list[bool] = []
     tests = 0
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
+    with ThreadPoolExecutor(max_workers=jobs()) as pool:
         waiting = [pool.submit(run, unit) for unit in chosen]
         for done in as_completed(waiting):
             passed.append(report(done.result()))
             tests += sum(int(number) for number in re.findall(r"(\d+) passed", done.result()[2][-300:]))
-    print(f"{len(passed)} parts of {len({path for path, _part in chosen})} test files, {passed.count(False)} failed, {tests} tests passed")
+    files = len({path for path, _part in chosen})
+    print(f"{len(passed)} parts of {files} test files, {passed.count(False)} failed, {tests} tests passed")
     return 0 if passed and all(passed) else 1
 
 
