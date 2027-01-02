@@ -20,7 +20,7 @@ scripts/check.sh                          # 全部：ruff、pyright、每份測�
 scripts/check.sh tests/test_messaging.py  # 改到一半，只跑相關的
 ```
 
-過的樣子：最後一行是 `✓ all checks passed`，結束碼 0。它會列出沒跑的那一份，回報時照講。
+過的樣子：最後一行是 `✓ all checks passed`，結束碼 0，上一行是跑了幾份、幾項。
 改到 `hook/` 或 `launcher/` 再加：
 
 ```

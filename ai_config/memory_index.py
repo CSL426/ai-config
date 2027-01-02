@@ -323,7 +323,7 @@ def inspect(cwd: "Path | None" = None) -> MemoryStatus:
         live_block=memory_paths.has_block(memory_paths._read_text(memory_paths.live_rules_path())),
         source_block=memory_paths.has_block(memory_paths._read_text(memory_paths.source_rules_path())),
         source_exists=memory_paths.source_rules_path().is_file(),
-        agy_rules=memory_paths.has_block(memory_paths._read_text(memory_paths.agy_rules_path())),
+        agy_rules=entry_status(memory_paths.agy_rules_path())["status"] == "installed",
         codex_block=memory_paths.has_block(memory_paths._read_text(memory_paths.codex_rules_path())),
         codex_override=memory_paths.codex_override_path().is_file(),
         changes=git_changes(),
@@ -352,16 +352,20 @@ def entry_status(path: Path) -> dict:
     target = path
     try:
         target = memory_paths.rules_target(path)
-        text = memory_paths._read_text(target)
-        memory_paths._validate_block(text)
-        installed = memory_paths.has_block(text)
+        if path == memory_paths.agy_rules_path():
+            memory_paths.preflight_agy_rules()
+            installed = memory_paths.agy_rules_current() and memory_paths.live_memory_enabled()
+        else:
+            text = memory_paths._read_text(target)
+            memory_paths._validate_block(text)
+            installed = memory_paths.has_block(text)
         reason = "規則已安裝，請開新會話驗證" if installed else "尚未安裝 acg 記憶規則"
         status = "installed" if installed else "missing"
         if path == memory_paths.codex_rules_path() and memory_paths.codex_override_path().is_file():
             status = "blocked"
             reason = "AGENTS.override.md 會遮蔽共用規則"
-        if path == memory_paths.agy_rules_path() and target.exists() and not installed:
-            status, reason = "blocked", "既有 agy 規則未由 acg 管理"
+        if path == memory_paths.agy_rules_path() and not installed:
+            reason = "需要正確的 acg-global.md 及 CLAUDE.md 記憶區塊"
     except (OSError, RuntimeError, ValueError) as exc:
         status, reason = "blocked", str(exc)
     return {

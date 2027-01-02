@@ -174,7 +174,10 @@ Claude 使用 acg 的 `HOME/.claude/CLAUDE.md`；Codex 使用 acg 的
 不可假設所有使用者已建立規則連結，也不掃描或改寫所有命名帳號 home。
 `AGENTS.override.md` 遮蔽須分別回報，不能以「區塊存在」當成確定載入。
 
-agy 目前候選入口為 `~/.gemini/config/rules/acg-memory.md`。
+agy 透過 `~/.gemini/config/rules/acg-global.md` 的 `trigger: always_on` 規則引入
+`~/.claude/CLAUDE.md`。入口正確且即時檔有記憶區塊，才列為已安裝。
+新入口和區塊都就位後，才清除舊檔 `acg-memory.md` 的管理區塊。停用記憶保留新入口。
+agy 會截斷展開後超出 24,000 bytes 的內容，status 和 apply agy 會提示即時檔大小。
 **檔案已安裝不等於 CLI 會載入**；需以實際支援版本的新會話驗證。
 Antigravity IDE 的 GEMINI.md 文件不構成 agy CLI 的驗收證據。
 

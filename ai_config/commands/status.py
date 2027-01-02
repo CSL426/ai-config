@@ -356,6 +356,34 @@ def _codex_model_notices() -> None:
                 seen.add(key)
 
 
+def _report_agy_rules() -> bool:
+    from .. import memory_paths
+
+    if not memory_paths.agy_present():
+        return False
+    try:
+        if warning := memory_paths.agy_size_warning():
+            log_warn(warning)
+        if not (memory_paths.live_rules_path().is_file() or memory_paths.source_rules_path().is_file()):
+            return False
+        if not memory_paths.live_rules_path().is_file():
+            log_info("還沒有 ~/.claude/CLAUDE.md，agy 引入的全域規則是空的；先執行 apply claude")
+        if memory_paths.agy_rules_current():
+            if not (memory_paths.live_memory_enabled() and memory_paths.legacy_agy_change()):
+                return False
+            log_warn("- ~/.gemini/config/rules/acg-memory.md 的舊記憶區塊 (apply 會移除)")
+            return True
+        label = memory_paths.AGY_RULES_LABEL
+        if memory_paths.agy_rules_path().exists():
+            log_warn(f"~ {label} (不同)")
+            memory_paths.preflight_agy_rules()
+        else:
+            log_warn(f"+ {label} (缺少)")
+    except (OSError, RuntimeError) as exc:
+        log_warn(str(exc))
+    return True
+
+
 def status_tool(tool: str) -> None:
     module = _TOOLS[tool]
     home_dir = tool_home(tool)
@@ -363,6 +391,7 @@ def status_tool(tool: str) -> None:
     try:
         module.stage_projection(stage_dir)
         log_header(f"Status: {tool}")
+        has_diff = tool == "agy" and _report_agy_rules()
         if keep_local.is_soft() and dir_has_files(stage_dir) and tool_home(tool).is_dir():
             try:
                 keep_local.report(tool, *keep_local.fold(tool, stage_dir))
@@ -383,7 +412,6 @@ def status_tool(tool: str) -> None:
             log_warn(f"Tool home directory not found: {home_dir}")
             return
 
-        has_diff = False
         new_files: list[tuple[str, Path]] = []
         for ai_file in sorted(p for p in stage_dir.rglob("*") if p.is_file()):
             rel = ai_file.relative_to(stage_dir)

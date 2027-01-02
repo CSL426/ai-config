@@ -43,7 +43,8 @@ def _status() -> int:
         _report_entry("Claude 規則(資料庫)", state.source_block)
     else:
         log_warn("資料庫沒有 claude/CLAUDE.md,規則區塊無法同步到其他機器")
-    _report_entry("agy 規則", state.agy_rules)
+    if memory_paths.agy_present():
+        _report_entry("agy 規則", state.agy_rules)
     _report_entry("Codex 規則", state.codex_block)
     if state.codex_override:
         log_warn(f"{tilde(memory_paths.codex_override_path())} 存在,會遮蔽 Codex 的共用規則")
@@ -294,7 +295,8 @@ def _mutation(
         memory_paths.preflight_rules(enabling=enabling)
         paths = [memory_paths.rules_target(path) for path in memory_paths.instruction_paths()]
         paths.extend([
-            memory_paths.agy_rules_path(),
+            *([memory_paths.agy_rules_path()] if enabling else []),
+            memory_paths.legacy_agy_rules_path(),
             memory_paths.REMEMBER_USER_CONFIG,
             memory_paths.index_path(),
             memory_paths.memory_dir() / ".gitignore",
@@ -420,7 +422,7 @@ def _enable() -> int:
             f"資料庫沒有 claude/CLAUDE.md,先執行 {ENTRYPOINT} init claude 再重跑一次"
         )
     if memory_paths.install_agy_rules():
-        log_success(f"agy 規則寫入 {tilde(memory_paths.agy_rules_path())}")
+        log_success(f"agy 規則寫入 {memory_paths.AGY_RULES_LABEL}")
     for path in memory_paths.instruction_paths():
         if (
             path not in (memory_paths.live_rules_path(), memory_paths.source_rules_path())
@@ -582,7 +584,7 @@ def _disable() -> int:
         if memory_paths.remove_block(path):
             log_success(f"移除規則區塊 {tilde(path)}")
     if memory_paths.remove_agy_rules():
-        log_success(f"移除 {tilde(memory_paths.agy_rules_path())}")
+        log_success("移除 ~/.gemini/config/rules/acg-memory.md 的記憶區塊")
     if memory_paths.remove_link():
         log_success(f"移除連結 {tilde(MEMORY_LINK)}")
     if memory_journal.remove_journal_config():

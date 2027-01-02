@@ -14,7 +14,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import apply_consent, herdr, keep_local, paths, review
+from . import apply_consent, herdr, keep_local, memory_paths, paths, review
 from .categories import validate_category
 from .safety import is_reparse_point
 
@@ -108,7 +108,9 @@ def _sources(tools: list[str], category: str) -> list[Path]:
                 paths.SCRIPT_DIR / "agy" / p
                 for p in ("settings.json", "mcp_config.json")
             ]
-            roots += [claude / "mcp.json", claude / "plugins"]
+            roots += [claude / "mcp.json", claude / "plugins", claude / "CLAUDE.md"]
+            if live := memory_paths.plain_live_rules():
+                roots.append(live)
     if category in ("all", "skills"):
         roots.append(claude / "skills")
         for tool in tools:
@@ -159,7 +161,8 @@ def plan(tools: list[str], category: str, *, include_herdr: bool = False) -> App
     validate_category(category)
     if (not tools and not include_herdr) or any(tool not in paths.ALL_TOOLS for tool in tools):
         raise ValueError("Unknown tool")
-    temporary = Path(tempfile.mkdtemp(prefix="acg-apply-review-"))
+    # macOS 的暫存目錄經過 /var 這個連結,當成 HOME 時路徑檢查會拒絕:先換成真的位置
+    temporary = Path(tempfile.mkdtemp(prefix="acg-apply-review-")).resolve()
     shadow = temporary / "home"
     shadow.mkdir()
     try:
@@ -192,6 +195,9 @@ def plan(tools: list[str], category: str, *, include_herdr: bool = False) -> App
             ))
             destinations = managed_destinations(tools, stages, category=category)
             roots = list(dict.fromkeys(row[2] for row in destinations))
+            # agy reads the live block even in an agy-only preview.
+            if "agy" in tools and category != "skills" and (live := memory_paths.plain_live_rules()):
+                roots.append(live)
             # Include the shared alias itself as well as its physical destination.
             if "codex" in tools and category != "skills":
                 roots.append(paths.CODEX_HOME / "AGENTS.md")
@@ -350,6 +356,10 @@ def plan(tools: list[str], category: str, *, include_herdr: bool = False) -> App
         if herdr_change:
             warnings = list(herdr_change.notes)
             _add_herdr_preview(herdr_change, temporary, before, after, files, changes)
+        if "agy" in tools and category != "skills" and (warning := memory_paths.agy_size_warning(
+            shadow / live.relative_to(paths.HOME) if (live := memory_paths.plain_live_rules()) else None
+        )):
+            warnings.append(warning)
         result = ApplyPlan(
             temporary,
             tools,
@@ -554,7 +564,13 @@ def execute(plan: ApplyPlan) -> Path | None:
     )
     pending_write = None
     try:
-        for name in removals + writes:
+        # Keep the old block until both the import and its target are in place.
+        legacy = str(memory_paths.legacy_agy_rules_path())
+        for name in sorted(removals + writes, key=lambda name: name == legacy):
+            if name == legacy and not (
+                memory_paths.agy_rules_current() and memory_paths.live_memory_enabled()
+            ):
+                raise StalePreview("agy 全域規則或記憶區塊已變動，請重新預覽。")
             expected = plan.before.get(name, {"kind": "missing"})
             if review.node(Path(name)) != expected:
                 raise StalePreview(f"檔案在套用時已有變動：{name}")

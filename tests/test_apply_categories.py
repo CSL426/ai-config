@@ -151,7 +151,14 @@ def test_settings_does_not_create_skill_roots(checkout, tool):
     result = run_ai_config(repo, home, "apply", tool, "--category", "settings")
     assert result.returncode == 0, result.stdout + result.stderr
     assert not (home / ".agents").exists()
-    assert not (home / ".gemini/config").exists()
+    config = home / ".gemini/config"
+    assert not (config / "skills").exists()
+    if tool == "agy":
+        assert {p.relative_to(config).as_posix() for p in config.rglob("*")} == {
+            "rules", "rules/acg-global.md",
+        }
+    else:
+        assert not config.exists()
     assert not (home / ".codex/skills").exists()
     assert not (home / ".gemini/antigravity-cli/skills").exists()
 

@@ -165,7 +165,7 @@ def _journal_config(result: MemoryPlan, *, remove: bool = False) -> None:
 
 
 def _rules(result: MemoryPlan, *, enabling: bool) -> None:
-    for path in [*memory_paths.instruction_paths(), memory_paths.agy_rules_path()]:
+    for path in memory_paths.instruction_paths():
         target = memory_paths.rules_target(path)
         current = memory_paths._read_text(target)
         if enabling:
@@ -174,21 +174,23 @@ def _rules(result: MemoryPlan, *, enabling: bool) -> None:
             continue
         else:
             updated = memory_paths.without_block(current)
-            if path == memory_paths.agy_rules_path() and not updated.strip():
-                updated = None
-        tool = (
-            "agy"
-            if path == memory_paths.agy_rules_path()
-            else "codex"
-            if path.name == "AGENTS.md"
-            else "claude"
-        )
+        tool = "codex" if path.name == "AGENTS.md" else "claude"
         reason = "安裝 acg 管理規則" if enabling else "移除 acg 管理規則，保留其他內容"
         if target != path:
             reason += "；此檔案亦由 Claude 使用"
         if path.is_relative_to(memory_paths.SCRIPT_DIR):
             reason += "；修改資料來源，不包含在 memory push"
         _text_change(result, path, updated, reason, tool=tool, target=target)
+
+    if enabling and memory_paths.agy_present() and not memory_paths.agy_rules_current():
+        path = memory_paths.agy_rules_path()
+        result.change(
+            "modify" if path.exists() else "add", path, "引入 Claude 全域規則",
+            tool="agy", source=path if path.exists() else None,
+        )
+    if memory_paths.agy_present() and (change := memory_paths.legacy_agy_change()):
+        _text_change(result, memory_paths.legacy_agy_rules_path(), change[1],
+                     "移除舊版記憶區塊，保留其他內容", tool="agy")
 
 
 def _journal(result: MemoryPlan) -> None:
@@ -427,6 +429,7 @@ def plan(action: str, project: Path | None = None, *, old_journals: bool = True)
         memory_paths.source_rules_path(),
         memory_paths.SCRIPT_DIR / "codex" / "AGENTS.md",
         memory_paths.agy_rules_path(),
+        memory_paths.legacy_agy_rules_path(),
         memory_paths.codex_override_path(),
         memory_paths.REMEMBER_USER_CONFIG,
     ]

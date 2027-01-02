@@ -10,6 +10,8 @@ allowed-tools: Bash(acg memory status), Bash(ai-config memory status), Bash(acg 
 執行 `acg memory status`,把結果整理給使用者。重點看這幾件事:
 
 - **共用連結與各工具入口**是否都已安裝。沒裝的話開新會話讀不到記憶。
+  agy 需要正確的 `~/.gemini/config/rules/acg-global.md`，且 `~/.claude/CLAUDE.md`
+  要有記憶區塊。停用記憶後仍保留全域規則入口。
 - **Codex 與 Antigravity 有沒有裝 Remember**。安裝後才會把工作記入專案日誌。Codex 透過本機
   marketplace 安裝固定 Git commit 的快照，快照只包含 Git 追蹤的檔案。首次安裝或從 Git checkout
   遷移後，acg 若列出還沒核准的 hook，用 Codex 的 `/hooks` 審查。缺少的工具可由使用者執行
