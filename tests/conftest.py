@@ -1,9 +1,12 @@
 """Make the in-repo ai_config package importable regardless of whether (or
 how) ai-config is installed — tests must not depend on a pip/pipx install."""
 
+import atexit
 import hashlib
 import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -11,6 +14,13 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+
+# 不吃這台的全域 git 設定:2027-01-02 量到測試裡上千次 commit 都跑了使用者自己的 pre-commit 掃描,
+# 每次 170 毫秒。別人的 hook 或簽章設定也會讓測試在某些機器上才壞
+_GIT_CONFIG = Path(tempfile.mkdtemp(prefix="acg-tests-git-")) / "gitconfig"
+_GIT_CONFIG.write_text("", encoding="utf-8")
+os.environ["GIT_CONFIG_GLOBAL"] = str(_GIT_CONFIG)
+atexit.register(shutil.rmtree, _GIT_CONFIG.parent, ignore_errors=True)
 
 # 在任何 fixture 改 HOME 或 SCRIPT_DIR 之前就記下真的位置
 _REAL_SETTINGS = (
@@ -92,6 +102,15 @@ def _settings_fingerprint() -> "tuple[str | None, ...]":
         except OSError:
             prints.append(None)
     return tuple(prints)
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: "list[pytest.Item]") -> None:
+    """Run one part of a long file; scripts/ci_tests.py starts the other parts beside it."""
+    # 拿掉它:有些測試會再開一個 pytest,那一個要跑完整的
+    part = os.environ.pop("ACG_TEST_PART", "")
+    if part:
+        index, count = (int(number) for number in part.split("/"))
+        items[:] = items[index - 1::count]
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:

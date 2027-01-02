@@ -20,6 +20,9 @@ def notebook(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (root / memory_paths.PROJECTS_NAME).mkdir(parents=True)
     monkeypatch.setattr(memory_paths, "memory_dir", lambda: root)
     monkeypatch.setenv("AI_CONFIG_CONFIG", str(tmp_path / "config.json"))
+    # status 會從家目錄往下找還沒收進來的日誌:不換掉就是掃這台真的整個家目錄
+    monkeypatch.setattr(memory_paths, "HOME", tmp_path / "home")
+    monkeypatch.setattr(memory_paths, "CLAUDE_HOME", tmp_path / "home/.claude")
     return root
 
 
