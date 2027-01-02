@@ -294,10 +294,9 @@ def preflight_rules(*, enabling: bool) -> None:
         target = rules_target(path)
         _validate_block(_read_text(target))
     if agy_present():
+        # 停用時不寫這個檔,它是什麼都不該擋住停用
         if enabling:
             preflight_agy_rules()
-        else:
-            assert_plain_path(agy_rules_path(), directory=False)
         legacy_agy_change()
     assert_plain_path(REMEMBER_USER_CONFIG, directory=False)
     _read_user_config()

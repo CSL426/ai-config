@@ -307,3 +307,27 @@ def test_a_linked_claude_file_is_read_and_never_stops_agy(tmp_path, whole, deskt
     assert (home / GLOBAL).read_bytes() == memory_paths.AGY_RULES.encode()
     assert (home / ".gemini/antigravity-cli/settings.json").is_file()
     assert link.is_symlink() and (dotfiles / "CLAUDE.md").read_bytes() == before
+
+
+def test_disabling_memory_leaves_a_linked_global_rule_alone(tmp_path):
+    repo, home = make_full_repo(tmp_path)
+    (home / ".gemini").mkdir()
+    assert run_ai_config(repo, home, "memory", "enable").returncode == 0
+    own = tmp_path / "own.md"
+    own.write_bytes(b"mine")
+    (home / GLOBAL).unlink()
+    symlink(home / GLOBAL, own)
+    result = run_ai_config(repo, home, "memory", "disable")
+    assert result.returncode == 0, result.stderr
+    assert memory_paths.BLOCK_BEGIN not in (home / ".claude/CLAUDE.md").read_text(encoding="utf-8")
+    assert (home / GLOBAL).is_symlink() and own.read_bytes() == b"mine"
+
+
+def test_status_says_when_the_imported_file_is_not_there(tmp_path):
+    repo, home = make_full_repo(tmp_path)
+    (home / ".gemini").mkdir()
+    write(repo / "claude/CLAUDE.md", "rules")
+    assert run_ai_config(repo, home, "apply", "agy", "--category", "settings").returncode == 0
+    assert "還沒有 ~/.claude/CLAUDE.md" in run_ai_config(repo, home, "status", "agy").stdout
+    write(home / ".claude/CLAUDE.md", "rules")
+    assert "還沒有 ~/.claude/CLAUDE.md" not in run_ai_config(repo, home, "status", "agy").stdout

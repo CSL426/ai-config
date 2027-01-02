@@ -366,6 +366,8 @@ def _report_agy_rules() -> bool:
             log_warn(warning)
         if not (memory_paths.live_rules_path().is_file() or memory_paths.source_rules_path().is_file()):
             return False
+        if not memory_paths.live_rules_path().is_file():
+            log_info("還沒有 ~/.claude/CLAUDE.md，agy 引入的全域規則是空的；先執行 apply claude")
         if memory_paths.agy_rules_current():
             if not (memory_paths.live_memory_enabled() and memory_paths.legacy_agy_change()):
                 return False

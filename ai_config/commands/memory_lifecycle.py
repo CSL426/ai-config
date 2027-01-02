@@ -295,7 +295,7 @@ def _mutation(
         memory_paths.preflight_rules(enabling=enabling)
         paths = [memory_paths.rules_target(path) for path in memory_paths.instruction_paths()]
         paths.extend([
-            memory_paths.agy_rules_path(),
+            *([memory_paths.agy_rules_path()] if enabling else []),
             memory_paths.legacy_agy_rules_path(),
             memory_paths.REMEMBER_USER_CONFIG,
             memory_paths.index_path(),

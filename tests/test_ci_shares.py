@@ -11,7 +11,11 @@ import pytest
 import yaml
 from data_repo_helpers import REPO_ROOT
 
-WORKFLOWS = ("python-cli.yml", "standalone-release.yml")
+SYSTEMS = ("ubuntu-latest", "windows-latest", "macos-latest")
+WORKFLOWS = {
+    "python-cli.yml": {(system, version) for system in SYSTEMS for version in ("3.11", "3.12")},
+    "standalone-release.yml": {(system, None) for system in SYSTEMS},
+}
 
 
 def _script():
@@ -55,18 +59,21 @@ def test_the_parts_of_a_file_run_every_test_once(tmp_path) -> None:
 @pytest.mark.parametrize("name", WORKFLOWS)
 def test_a_workflow_runs_all_of_its_shares(name: str) -> None:
     jobs = yaml.safe_load((REPO_ROOT / ".github/workflows" / name).read_text(encoding="utf-8"))["jobs"]
-    checked = 0
+    seen = set()
     for job in jobs.values():
         if not any("ci_tests.py" in str(step.get("run")) for step in job.get("steps", [])):
             continue
-        checked += 1
+        matrix = job["strategy"]["matrix"]
+        versions = matrix.get("python-version", [None])
+        seen |= {(system, version) for system in matrix.get("os", []) for version in versions}
         machines: dict[tuple, list[str]] = {}
-        for row in job["strategy"]["matrix"].get("include", []):
+        for row in matrix.get("include", []):
             machines.setdefault((row["os"], row.get("python-version")), []).append(row.get("share", "1/1"))
+        seen |= set(machines)
         for shares in machines.values():
             total = int(re.fullmatch(r"\d+/(\d+)", shares[0]).group(1))  # type: ignore[union-attr]
             assert sorted(shares) == [f"{index}/{total}" for index in range(1, total + 1)]
-    assert checked
+    assert seen == WORKFLOWS[name]
 
 
 def test_a_failing_file_fails_the_share(tmp_path, monkeypatch) -> None:
